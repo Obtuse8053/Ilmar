@@ -1,0 +1,141 @@
+name: Cap drill access check and billing reconciliation (read-only)
+
+# The read-only companion of cap-drill.yml (#93, docs/operations/cap-drill-workflow.md §6a).
+#
+# mode `check`, before the drill: can the drill's preflight pass today? It checks
+#   that all three secrets are present (presence only), and reads the workspace,
+#   the key's binding (one free token count), the Spend Limits API (is it
+#   accessible to the organization?), the accepted monthly limit and the cost
+#   report. No paid request; the one-time authorization is not used.
+# The environment is the drill's single-maintainer `cap-drill`: no required
+# reviewers, no administrator bypass, `main` only; the guard refuses otherwise.
+# mode `reconcile`, after a drill whose billing was still pending: it reads
+#   the cost report again for the drill's month and settles the billing of that
+#   drill's own record (downloaded from the drill run). It has no model key.
+#
+# Neither mode writes to Anthropic, reads or writes the `cap-drill: started`
+# marker, or changes the drill's evidence checks. Nothing runs on push or
+# pull_request. The same concurrency group as the drill: never in parallel.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "check (before the drill) or reconcile (after it)"
+        required: true
+        type: choice
+        options: [check, reconcile]
+      expected_sha:
+        description: "The full commit SHA on main that you reviewed"
+        required: true
+        type: string
+      drill_run_id:
+        description: "For reconcile only: the run ID of the cap drill"
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: cap-drill
+  cancel-in-progress: false
+
+env:
+  # Untrusted inputs: only ever read from the environment, never expanded in `run:`.
+  CAP_DRILL_RECONCILE_MODE: ${{ inputs.mode }}
+  CAP_DRILL_EXPECTED_SHA: ${{ inputs.expected_sha }}
+  CAP_DRILL_DRILL_RUN_ID: ${{ inputs.drill_run_id }}
+
+jobs:
+  guard:
+    name: Guard (no secrets)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      drill_sha: ${{ steps.guard.outputs.drill_sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Check the context, the environment, main and the drill run
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cap_drill_reconcile.py guard
+
+  read:
+    name: Read (read-only)
+    needs: guard
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: cap-drill
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.CAP_DRILL_EXPECTED_SHA }}
+          persist-credentials: false
+      - name: Download the drill's record (reconcile only)
+        if: inputs.mode == 'reconcile'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cap-drill-record
+          run-id: ${{ env.CAP_DRILL_DRILL_RUN_ID }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/drill-record
+      - name: Secrets present (check only; presence, never values)
+        if: inputs.mode == 'check'
+        env:
+          CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
+          CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
+          CAP_DRILL_GITHUB_TOKEN: ${{ secrets.CAP_DRILL_GITHUB_TOKEN }}
+        run: exec python3 scripts/cap_drill_reconcile.py presence "$RUNNER_TEMP/presence.json"
+      - name: Access check (read-only, free token count only)
+        if: inputs.mode == 'check'
+        env:
+          CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
+          CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
+        run: exec python3 scripts/cap_drill_reconcile.py check "$RUNNER_TEMP/out/cap-drill-read.json" "$RUNNER_TEMP/presence.json"
+      - name: Reconcile the drill's billing (read-only, no model key)
+        if: inputs.mode == 'reconcile'
+        env:
+          CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
+          CAP_DRILL_DRILL_SHA: ${{ needs.guard.outputs.drill_sha }}
+        run: exec python3 scripts/cap_drill_reconcile.py reconcile "$RUNNER_TEMP/drill-record/cap-drill-record.json" "$RUNNER_TEMP/out/cap-drill-read.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cap-drill-read
+          path: ${{ runner.temp }}/out/cap-drill-read.json
+          if-no-files-found: error
+          retention-days: 90
+
+  post:
+    name: Post on #93
+    needs: read
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.CAP_DRILL_EXPECTED_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: cap-drill-read
+          path: ${{ runner.temp }}/out
+      - name: Post (only a checked output of this commit)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/cap_drill_reconcile.py post "$RUNNER_TEMP/out/cap-drill-read.json"

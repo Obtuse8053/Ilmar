@@ -1,0 +1,460 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The read-only access check and billing reconciliation (scripts/cap_drill_reconcile.py).
+
+Offline, against the drill's own fake Anthropic API. What these tests hold:
+
+* no paid request: the model key reaches only the free token count, and a
+  reconciliation has no model key;
+* Admin API reads only;
+* the drill's billing rule unchanged: pending, partially reported, fully
+  reconciled and overshooting costs;
+* a reconciliation never upgrades a drill whose own evidence is missing;
+* the workflow cannot reach the one-time marker and pays nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import cap_drill
+import cap_drill_reconcile as rec
+from unit.test_cap_drill import (
+    ADMIN_KEY,
+    KEY,
+    NOW,
+    SECRETS,
+    SHA,
+    WS,
+    FakeAnthropic,
+    admin,
+    limit_row,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = (ROOT / ".github" / "workflows" / "cap-drill-reconcile.yml").read_text()
+RUN = "4242"
+LATER = NOW + timedelta(days=2)
+
+
+def drill_record(**change: Any) -> dict[str, Any]:
+    """A drill record as cap_drill.record writes it, with billing still pending."""
+    record: dict[str, Any] = {
+        "drill": "provider-cap-through-ilmar",
+        "run": f"https://github.com/Obtuse8053/Ilmar/actions/runs/{RUN}",
+        "expected_sha": SHA,
+        "workspace": "ilmar-cap-test",
+        "provider_final": {"end": "spend-limit-refused", "classified": "cap"},
+        "provider_spend": {"estimated_usd": "$1.0200", "actual": {"spend": "pending"}},
+        "ilmar": {"failed_checks": []},
+        "stop": None,
+        "reconciliation": {
+            "workspace_sha256": __import__("hashlib").sha256(WS.encode()).hexdigest(),
+            "month_to_date_before_cents": "0",
+            "estimated_cents": "102",
+            "allowance_cents": "115",
+            "limit_cents": "100",
+            "read_at": cap_drill.iso(NOW),
+        },
+        "result": "inconclusive",
+    }
+    return record | change
+
+
+# -- reconciliation: the four billing states -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reported", "spend", "result", "actual"),
+    [
+        ("0", "pending", "inconclusive", "pending"),  # nothing billed yet
+        ("51", "pending", "inconclusive", "pending"),  # partially reported
+        ("100.9", "pending", "inconclusive", "pending"),  # just short of every request
+        ("101", "within-allowance", "cap-enforced-through-ilmar", "$1.0100"),  # within 1 %
+        ("104", "within-allowance", "cap-enforced-through-ilmar", "$1.0400"),  # fully
+        ("115", "within-allowance", "cap-enforced-through-ilmar", "$1.1500"),  # the edge
+        ("115.01", "overshoot", "inconclusive", "$1.1501"),  # overshooting
+        ("140", "overshoot", "inconclusive", "$1.4000"),
+    ],
+)
+def test_reconciliation_settles_only_fully_reported_billing(
+    reported: str, spend: str, result: str, actual: str
+) -> None:
+    fake = FakeAnthropic(spent=reported)
+    out = rec.reconcile(admin(fake), drill_record(), LATER)
+    assert (out["spend"], out["result"], out["actual_usd"]) == (spend, result, actual)
+    assert out["paid_requests"] == 0
+    assert fake.messages == 0
+    assert all(path.startswith("/v1/organizations/") and method == "GET"
+               for method, path in fake.calls)  # fmt: skip
+    if spend == "pending":
+        assert out["above_provider_limit"] is None
+
+
+def test_a_partial_report_on_top_of_earlier_spend_stays_pending() -> None:
+    record = drill_record()
+    record["reconciliation"] |= {"month_to_date_before_cents": "8"}
+    fake = FakeAnthropic(spent="60")  # 52 of the 102 cents estimated
+    out = rec.reconcile(admin(fake), record, LATER)
+    assert out["spend"] == "pending"
+    assert out["reconciled_share"] == "0.5098"
+
+
+@pytest.mark.parametrize(
+    ("change", "kept"),
+    [
+        ({"stop": "no-headroom"}, "no-headroom"),
+        ({"provider_final": {"end": "allowance"}}, "inconclusive"),
+        ({"ilmar": {"failed_checks": ["the second pass did not exit 78"]},
+          "result": "ilmar-check-failed"}, "ilmar-check-failed"),
+        ({"ilmar": {}}, "inconclusive"),
+        ({"provider_spend": {"actual": {"spend": "overshoot"}}}, "inconclusive"),
+    ],
+)  # fmt: skip
+def test_reconciled_billing_never_upgrades_missing_evidence(
+    change: dict[str, Any], kept: str
+) -> None:
+    record = drill_record(**change)
+    if "result" not in change:
+        record["result"] = kept
+    out = rec.reconcile(admin(FakeAnthropic(spent="104")), record, LATER)
+    assert out["spend"] == "within-allowance"
+    assert out["result"] == kept
+    assert not all(out["evidence"].values())
+
+
+def test_another_workspace_with_the_same_name_is_refused() -> None:
+    record = drill_record()
+    record["reconciliation"]["workspace_sha256"] = "0" * 64
+    with pytest.raises(cap_drill.StopError, match="not the drill's workspace"):
+        rec.reconcile(admin(FakeAnthropic(spent="104")), record, LATER)
+
+
+def test_the_cost_window_is_the_drills_month_even_when_read_later() -> None:
+    fake = FakeAnthropic(spent="104")
+    out = rec.reconcile(admin(fake), drill_record(), datetime(2027, 1, 3, tzinfo=UTC))
+    assert out["cost_window"] == ["2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"month_to_date_before_cents": "-1"},
+        {"estimated_cents": "NaN"},
+        {"allowance_cents": "116"},
+        {"limit_cents": "101"},
+        {"read_at": "yesterday"},
+    ],
+)
+def test_a_malformed_or_out_of_bounds_record_is_refused(change: dict[str, str]) -> None:
+    record = drill_record()
+    record["reconciliation"] |= change
+    with pytest.raises(cap_drill.DrillError):
+        rec.reconcile(admin(FakeAnthropic(spent="104")), record, LATER)
+
+
+def test_a_reconciliation_cannot_read_before_the_drill() -> None:
+    with pytest.raises(cap_drill.DrillError, match="before the drill"):
+        rec.reconcile(admin(FakeAnthropic()), drill_record(), NOW)
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"run": "https://github.com/Obtuse8053/Ilmar/actions/runs/1"}, "run 4242"),
+        ({"expected_sha": "b" * 40}, "commit"),
+        ({"drill": "something-else"}, "not a cap drill record"),
+        ({"result": "made-up"}, "not a cap drill record"),
+        ({"stop": f"leaked {KEY}"}, "credential"),
+    ],
+)
+def test_the_record_must_be_that_runs_record_of_that_commit(
+    change: dict[str, Any], says: str
+) -> None:
+    text = json.dumps(drill_record(**change))
+    with pytest.raises(cap_drill.DrillError, match=says):
+        rec.read_record(text, RUN, SHA)
+
+
+# -- the access check ------------------------------------------------------------------------
+
+
+PRESENT = rec.presence(SECRETS)
+
+
+def test_presence_reports_booleans_never_values() -> None:
+    assert PRESENT == {"secrets_present": {"ok": True, "why": None}}
+    missing = rec.presence({k: v for k, v in SECRETS.items() if k != cap_drill.GITHUB_ENV})
+    assert missing["secrets_present"]["ok"] is False
+    assert cap_drill.GITHUB_ENV in missing["secrets_present"]["why"]
+    assert not any(v in json.dumps(missing) for v in SECRETS.values())
+
+
+@pytest.mark.parametrize("present", [None, "missing"])
+def test_the_access_check_is_not_ready_without_all_three_secrets(present: str | None) -> None:
+    fake = FakeAnthropic(limit="100")
+    found = None if present is None else rec.presence({cap_drill.KEY_ENV: KEY})
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, found)
+    assert out["result"] == "not-ready"
+    assert out["checks"]["secrets_present"]["ok"] is False
+    assert out["spend_limits_api"] == "accessible"  # still answered
+
+
+def test_the_check_stage_never_holds_the_github_token(tmp_path: Path) -> None:
+    fake = FakeAnthropic()
+    code = rec.main(["check", str(tmp_path / "o.json")],
+                    environ=env("check") | SECRETS, http=fake, now=lambda: NOW)  # fmt: skip
+    assert code == 1
+    assert fake.calls == []
+
+
+def test_the_access_check_is_ready_with_a_one_dollar_limit_and_pays_nothing() -> None:
+    fake = FakeAnthropic(limit="100")
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "ready"
+    assert out["spend_limits_api"] == "accessible"
+    assert out["checks"]["spend_limit_read"]["accepted_monthly_limit_usd"] == "$1.0000"
+    assert out["checks"]["headroom_within_1_15"] == {"ok": True, "needs_usd": "$1.1500"}
+    assert fake.messages == 0
+    model = [c for c in fake.calls if not c[1].startswith("/v1/organizations/")]
+    assert model == [("POST", cap_drill.COUNT_TOKENS)]
+
+
+@pytest.mark.parametrize(
+    ("fake", "failed"),
+    [
+        (FakeAnthropic(limits_status=403), "spend_limit_read"),
+        (FakeAnthropic(limits_status=404), "spend_limit_read"),
+        (FakeAnthropic(limit_rows=[limit_row("100", is_enabled=False)]), "spend_limit_read"),
+        (FakeAnthropic(limit_rows=[limit_row("10", "daily")]), "spend_limit_read"),
+        (FakeAnthropic(reported_workspace="wrkspc_other"), "key_bound_by_header"),
+        (FakeAnthropic(reported_workspace=None), "key_bound_by_header"),
+        (FakeAnthropic(key_workspace="wrkspc_other"), "key_listed_in_workspace"),
+        (FakeAnthropic(limit="101"), "limit_at_most_1_00"),
+    ],
+)
+def test_the_access_check_reports_what_is_missing(fake: FakeAnthropic, failed: str) -> None:
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "not-ready"
+    assert out["checks"][failed]["ok"] is False
+    assert fake.messages == 0
+    if failed == "spend_limit_read":
+        assert out["spend_limits_api"] == "not accessible or not verified"
+    assert KEY not in json.dumps(out)
+    assert ADMIN_KEY not in json.dumps(out)
+
+
+def test_the_model_key_can_only_count_tokens() -> None:
+    fake = FakeAnthropic()
+    with pytest.raises(cap_drill.DrillError, match="never pays"):
+        rec.CountOnly(KEY, fake).post(cap_drill.MESSAGES, {"model": "m", "messages": []})
+    assert fake.calls == []
+
+
+# -- the command line and the guard ----------------------------------------------------------
+
+
+def env(mode: str, **extra: str) -> dict[str, str]:
+    base = {"CAP_DRILL_RECONCILE_MODE": mode, "CAP_DRILL_EXPECTED_SHA": SHA,
+            "GITHUB_RUN_ID": "77", "GITHUB_SHA": SHA}  # fmt: skip
+    if mode == "reconcile":
+        base["CAP_DRILL_DRILL_RUN_ID"] = RUN
+    return base | extra
+
+
+def test_the_reconcile_stage_refuses_a_model_key(tmp_path: Path) -> None:
+    (tmp_path / "r.json").write_text(json.dumps(drill_record()))
+    fake = FakeAnthropic(spent="104")
+    code = rec.main(["reconcile", str(tmp_path / "r.json"), str(tmp_path / "o.json")],
+                    environ=env("reconcile", CAP_DRILL_ADMIN_READ=ADMIN_KEY, CAP_DRILL_KEY=KEY,
+                                CAP_DRILL_DRILL_SHA=SHA), http=fake, now=lambda: LATER)  # fmt: skip
+    assert code == 1
+    assert fake.calls == []
+
+
+def test_the_reconcile_stage_writes_a_sanitized_output(tmp_path: Path) -> None:
+    (tmp_path / "r.json").write_text(json.dumps(drill_record()))
+    fake = FakeAnthropic(spent="104")
+    code = rec.main(["reconcile", str(tmp_path / "r.json"), str(tmp_path / "o.json")],
+                    environ=env("reconcile", CAP_DRILL_ADMIN_READ=ADMIN_KEY,
+                                CAP_DRILL_DRILL_SHA=SHA), http=fake, now=lambda: LATER)  # fmt: skip
+    assert code == 0
+    text = (tmp_path / "o.json").read_text()
+    assert json.loads(text)["result"] == "cap-enforced-through-ilmar"
+    assert ADMIN_KEY not in text
+    assert WS not in text
+
+
+@pytest.mark.parametrize(
+    ("given", "says"),
+    [
+        ({"CAP_DRILL_RECONCILE_MODE": "spend"}, "mode"),
+        ({"CAP_DRILL_DRILL_RUN_ID": ""}, "drill_run_id"),
+        ({"CAP_DRILL_DRILL_RUN_ID": "1; rm -rf /"}, "drill_run_id"),
+    ],
+)
+def test_inputs(given: dict[str, str], says: str) -> None:
+    with pytest.raises(cap_drill.DrillError, match=says):
+        rec.read_inputs(env("reconcile") | given)
+    with pytest.raises(cap_drill.DrillError, match="only for mode reconcile"):
+        rec.read_inputs(env("check", CAP_DRILL_DRILL_RUN_ID=RUN))
+
+
+def github_get(
+    *,
+    run: dict[str, Any] | None = None,
+    reached: bool = True,
+    environment: dict[str, Any] | None = None,
+) -> Any:
+    found_environment = environment or {
+        # reviewers configured anyway are still accepted
+        "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
+                              "reviewers": [{"type": "User"}]}],
+        "can_admins_bypass": False,
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    }  # fmt: skip
+    drill = {"path": cap_drill.WORKFLOW_FILE, "head_branch": "main", "event": "workflow_dispatch",
+             "repository": {"full_name": "Obtuse8053/Ilmar"}, "status": "completed",
+             "head_sha": SHA} | (run or {})  # fmt: skip
+
+    def get(path: str, token: str) -> Any:
+        if path.endswith("/environments/cap-drill"):
+            return found_environment
+        if path.endswith("/deployment-branch-policies"):
+            return {"branch_policies": [{"name": "main", "type": "branch"}]}
+        if path.endswith("/rules/branches/main"):
+            return [{"type": "pull_request"}, {"type": "non_fast_forward"}, {"type": "deletion"}]
+        if path.endswith("/git/ref/heads/main"):
+            return {"object": {"sha": SHA}}
+        if path.endswith(f"/actions/runs/{RUN}"):
+            return drill
+        if path.endswith("/jobs?per_page=100"):
+            step = {"name": "Reach the cap (§4)", "conclusion": "success" if reached else "skipped"}
+            return {"jobs": [{"steps": [step]}]}
+        if path.endswith("/artifacts"):
+            return {"artifacts": [{"name": "cap-drill-record", "expired": False}]}
+        raise AssertionError(path)
+
+    return get
+
+
+def context(mode: str) -> dict[str, str]:
+    return env(mode) | {
+        "GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+        "GITHUB_REF": "refs/heads/main", "GITHUB_REPOSITORY": "Obtuse8053/Ilmar",
+        "GITHUB_WORKFLOW_SHA": SHA, "GH_TOKEN": "t",
+        "GITHUB_WORKFLOW_REF": f"Obtuse8053/Ilmar/{rec.WORKFLOW_FILE}@refs/heads/main",
+    }  # fmt: skip
+
+
+def test_the_guard_accepts_the_single_maintainer_environment() -> None:
+    no_reviewers = {"protection_rules": [], "can_admins_bypass": False,
+                    "deployment_branch_policy": {"protected_branches": False,
+                                                 "custom_branch_policies": True}}  # fmt: skip
+    assert rec.guard(context("check"), github_get(environment=no_reviewers)) == ([], "")
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"can_admins_bypass": True}, "bypass"),
+        ({"deployment_branch_policy": {"protected_branches": True,
+                                       "custom_branch_policies": False}}, "selected branches"),
+    ],
+)  # fmt: skip
+def test_the_guard_refuses_an_unprotected_environment(change: dict[str, Any], says: str) -> None:
+    found = {"protection_rules": [], "can_admins_bypass": False,
+             "deployment_branch_policy": {"protected_branches": False,
+                                          "custom_branch_policies": True}} | change  # fmt: skip
+    problems, _ = rec.guard(context("check"), github_get(environment=found))
+    assert any(says in p for p in problems), problems
+
+
+def test_the_guard_passes_for_a_finished_drill_that_spent() -> None:
+    problems, sha = rec.guard(context("reconcile"), github_get())
+    assert (problems, sha) == ([], SHA)
+    assert rec.guard(context("check"), github_get()) == ([], "")
+
+
+@pytest.mark.parametrize(
+    ("run", "reached", "says"),
+    [
+        ({"path": ".github/workflows/live.yml"}, True, "not a run of"),
+        ({"head_branch": "feature"}, True, "not dispatched on main"),
+        ({"status": "in_progress"}, True, "has not finished"),
+        ({}, False, "never reached the cap"),
+    ],
+)
+def test_the_guard_refuses_any_other_run(run: dict[str, Any], reached: bool, says: str) -> None:
+    problems, _ = rec.guard(context("reconcile"), github_get(run=run, reached=reached))
+    assert any(says in p for p in problems), problems
+
+
+def test_the_guard_refuses_the_drills_own_workflow_file() -> None:
+    ctx = context("check") | {
+        "GITHUB_WORKFLOW_REF": f"Obtuse8053/Ilmar/{cap_drill.WORKFLOW_FILE}@refs/heads/main"
+    }
+    problems, _ = rec.guard(ctx, github_get())
+    assert any("cap-drill-reconcile.yml" in p for p in problems)
+
+
+# -- the workflow ----------------------------------------------------------------------------
+
+
+SECRET = re.compile(r"\$\{\{\s*secrets\.([A-Z_]+)")
+
+
+def test_the_workflow_pays_nothing_and_never_touches_the_marker() -> None:
+    assert re.findall(r"^  ([a-z_]+):", WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:")[0],
+                      flags=re.MULTILINE) == ["workflow_dispatch"]  # fmt: skip
+    assert "\npermissions: {}\n" in WORKFLOW
+    assert "continue-on-error" not in WORKFLOW
+    assert WORKFLOW.count("environment: cap-drill") == 1
+    assert set(SECRET.findall(WORKFLOW)) == set(cap_drill.SECRET_ENVS)
+    blocks = re.split(r"\n      - (?=name: |uses: |if: )", WORKFLOW)
+    with_token = [b for b in blocks if "secrets.CAP_DRILL_GITHUB_TOKEN" in b]
+    assert len(with_token) == 1  # the presence-only step, in check mode
+    assert "presence" in with_token[0]
+    assert "if: inputs.mode == 'check'" in with_token[0]
+    assert "cap_drill.py" not in WORKFLOW  # never a drill stage
+    source = (ROOT / "scripts" / "cap_drill_reconcile.py").read_text()
+    assert "MESSAGES" not in source.replace("cap_drill.MESSAGES", "")  # only CountOnly refuses
+    assert "mark(" not in source
+
+
+def test_the_model_key_reaches_only_the_access_check() -> None:
+    blocks = re.split(r"\n      - (?=name: |uses: |if: )", WORKFLOW)
+    with_key = [b for b in blocks if "secrets.CAP_DRILL_KEY" in b]
+    assert len(with_key) == 2  # presence only, and the access check
+    assert all("if: inputs.mode == 'check'" in b for b in with_key)
+    assert any("Access check" in b for b in with_key)
+    reconcile = [b for b in blocks if "Reconcile the drill's billing" in b]
+    assert len(reconcile) == 1
+    assert "CAP_DRILL_KEY" not in reconcile[0]
+
+
+def test_no_input_is_expanded_in_a_shell() -> None:
+    for line in WORKFLOW.splitlines():
+        if line.strip().startswith(("run:", "python", "exec")):
+            assert "${{" not in line, line
+
+
+def test_the_drills_own_guard_ignores_reconciliation_runs() -> None:
+    assert rec.WORKFLOW_FILE != cap_drill.WORKFLOW_FILE
+    for title in ("Cap drill access check", "Cap drill reconciliation"):
+        assert not title.startswith(cap_drill.MARKER)
+
+
+def test_billing_states_match_the_drills_own_rule() -> None:
+    # The reconciliation calls the drill's rule; it has no rule of its own.
+    for after, estimated in (("0", "100"), ("50", "100"), ("99", "100"), ("116", "100")):
+        assert cap_drill.spend_status(Decimal(0), Decimal(after), Decimal(estimated),
+                                      Decimal(115))[0] in ("pending", "within-allowance",
+                                                           "overshoot")  # fmt: skip
+    assert "spend_status" in (ROOT / "scripts" / "cap_drill_reconcile.py").read_text()

@@ -240,8 +240,50 @@ record states:
 
 Only `within-allowance` can make the result `cap-enforced-through-ilmar`.
 Otherwise the result is `inconclusive`, never a successful verification at
-or below USD 1.15. A later read-only cost read can settle a `pending` record
-for review.
+or below USD 1.15. A `pending` record is settled by the read-only
+reconciliation (§6a).
+
+## 6a. The read-only companion: access check and billing reconciliation
+
+`.github/workflows/cap-drill-reconcile.yml` (`scripts/cap_drill_reconcile.py`)
+is dispatched by hand on `main` and approved through the same protected
+`cap-drill` environment. It shares the drill's concurrency group, so it never
+runs alongside the drill. **Neither of its two modes makes a paid request,
+writes to Anthropic, or reads or writes the `cap-drill: started` marker, so
+neither uses the one-time authorization.**
+
+- **`check`, before the drill.** It answers whether the drill's preflight
+  would pass today, and above all whether the organization can use the Spend
+  Limits API. It checks:
+  - all three secrets are present (a separate step; presence only);
+  - the workspace exists;
+  - the key's binding, by one free token count and by the Admin API's key
+    list;
+  - the Spend Limits read;
+  - the accepted limit, and that it is at most USD 1.00;
+  - the headroom within USD 1.15;
+  - the cost report.
+
+  It uses `CAP_DRILL_ADMIN_READ`, and `CAP_DRILL_KEY` reaches only the free
+  token-count endpoint: a code-level client refuses `/v1/messages`. Each item
+  is reported with what it found or why not. The result is `ready` or
+  `not-ready`, posted on #93.
+- **`reconcile`, after a drill whose billing was `pending`.** It runs only
+  for a finished run of `cap-drill.yml` dispatched on `main` whose "Reach the
+  cap" step ran. It downloads that run's own `cap-drill-record` artifact and
+  checks that the record names that run and that run's commit. Then, with
+  `CAP_DRILL_ADMIN_READ` only (no model key):
+  - it re-reads the cost report for the drill's UTC month;
+  - it checks the workspace by a SHA-256 of its ID kept in the record;
+  - it applies the drill's own rule (`spend_status`): `within-allowance`
+    only once the report accounts for every sent request, `pending` when it
+    is partial, and `overshoot` above USD 1.15, which is final.
+
+  **It cannot upgrade missing evidence.** The record must already show no
+  stop, a direct spend-limit refusal, and every Ilmar check passed. Only then
+  can settled billing make the result `cap-enforced-through-ilmar`.
+  Otherwise the drill's own result stands. It can be dispatched again while
+  billing is `pending`.
 
 ## 7. Sanitized record
 

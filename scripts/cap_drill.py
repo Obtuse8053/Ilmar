@@ -40,6 +40,7 @@ Rules this file keeps (tests/unit/test_cap_drill.py checks them):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -121,6 +122,11 @@ PRICES: dict[str, tuple[Decimal, Decimal]] = {
     "claude-haiku-4-5-20251001": (Decimal(1), Decimal(5)),
 }
 """The allow-list: the drill uses only these models, at these reviewed prices."""
+DEFAULT_MODEL = "claude-haiku-4-5"
+DEFAULT_MAX_REQUEST = Decimal(5)
+"""The largest worst case of one sized request, in cents."""
+DEFAULT_RESERVE = Decimal(10)
+"""The accounting reservation for Ilmar's own attempt, in cents."""
 CREDENTIAL_SHAPES = live_ci.CREDENTIAL_SHAPES
 RESULTS = (
     "cap-enforced-through-ilmar",
@@ -403,11 +409,17 @@ def month_start(now: datetime) -> datetime:
     return now.astimezone(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
-def month_to_date(admin: Admin, workspace: str, now: datetime) -> Decimal:
-    """The workspace's cost this UTC month, in cents, from the cost report."""
+def month_to_date(
+    admin: Admin, workspace: str, now: datetime, *, until: datetime | None = None
+) -> Decimal:
+    """The workspace's cost in ``now``'s UTC month, in cents, from the cost report.
+
+    ``until`` ends the window (the reconciliation reads a past month)."""
     start = month_start(now).strftime("%Y-%m-%dT%H:%M:%SZ")
     params = [("starting_at", start), ("bucket_width", "1d"), ("group_by[]", "workspace_id"),
               ("limit", "31")]  # fmt: skip
+    if until is not None:
+        params.append(("ending_at", iso(until)))
     total = Decimal(0)
     for bucket in pages(admin, COST_REPORT, params):
         for row in (bucket.get("results") or []) if isinstance(bucket, dict) else []:
@@ -908,6 +920,16 @@ def record(
                                                     "classified", "end")},
         "ilmar": dict(ilmar),
         "stop": (state.get("stop") or {}).get("message"),
+        "reconciliation": {
+            # What a later, read-only reconciliation needs, exactly; no ID in clear.
+            "workspace_sha256": hashlib.sha256(pre["workspace_id"].encode()).hexdigest()
+            if pre.get("workspace_id") else None,
+            "month_to_date_before_cents": pre.get("month_to_date_before_cents"),
+            "estimated_cents": ex.get("estimated_cents"),
+            "allowance_cents": pre.get("allowance_cents"),
+            "limit_cents": pre.get("limit_cents"),
+            "read_at": pre.get("read_at"),
+        },
         "result": result,
     }  # fmt: skip
 
@@ -940,8 +962,9 @@ def read_inputs(env: Mapping[str, str]) -> dict[str, Any]:
     numbers = {"attested_cap_usd": ("0.01", "1.00"),
                "allowance_cents": ("1", str(ALLOWANCE_CENTS)), "max_request_cents": ("0.1", "10"),
                "ilmar_reserve_cents": ("1", "50"), "issue": ("1", "100000")}  # fmt: skip
-    defaults = {"allowance_cents": str(ALLOWANCE_CENTS), "max_request_cents": "5",
-                "ilmar_reserve_cents": "10"}  # fmt: skip
+    defaults = {"allowance_cents": str(ALLOWANCE_CENTS),
+                "max_request_cents": str(DEFAULT_MAX_REQUEST),
+                "ilmar_reserve_cents": str(DEFAULT_RESERVE)}  # fmt: skip
     for name, (low, high) in numbers.items():
         raw = env.get(f"CAP_DRILL_{name.upper()}", "") or defaults.get(name, "")
         try:
