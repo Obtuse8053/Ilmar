@@ -40,6 +40,7 @@ from unit.test_cap_drill import (
     FakeAnthropic,
     FakeGitHub,
     admin,
+    parse_ilmar,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -298,7 +299,8 @@ def ilmar_run(log: list[dict[str, Any]], calls: list[list[str]]) -> Any:
         assert cap_drill.ADMIN_ENV not in (kwargs.get("env") or {})
         command = argv[3]
         if command == "config":
-            config = Path(argv[argv.index("--config") + 1]).read_text()
+            # Read where Ilmar's own parser reads it: run 46176906328 passed --config here.
+            config = Path(parse_ilmar(argv[3:]).path).read_text()
             assert "daily_usd = 0.10" in config
             assert "monthly_usd = 0.10" in config
             assert "max_turns = 1" in config

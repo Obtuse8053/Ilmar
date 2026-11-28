@@ -13,6 +13,7 @@ Offline: the Anthropic and GitHub APIs are fakes. What these tests hold:
 
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import urllib.parse
@@ -26,7 +27,17 @@ from typing import Any
 import pytest
 
 import cap_drill
+from ilmar.cli import _build_parser
 from ilmar.config import load_config
+
+
+def parse_ilmar(argv: list[str]) -> argparse.Namespace:
+    """``argv`` as Ilmar's own command-line parser reads it; a usage error fails the test."""
+    try:
+        return _build_parser().parse_args(argv)
+    except SystemExit as stop:
+        raise AssertionError(f"Ilmar does not accept: ilmar {' '.join(argv)}") from stop
+
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = (ROOT / ".github" / "workflows" / "cap-drill.yml").read_text()
@@ -473,6 +484,7 @@ def test_through_ilmar_runs_the_coordinator_twice_and_cleans_up(tmp_path: Path) 
         assert env.get(cap_drill.KEY_ENV) == KEY
         assert cap_drill.ADMIN_ENV not in env  # the Admin key never reaches Ilmar
         command = argv[3]
+        parse_ilmar(argv[3:])  # Ilmar's own parser accepts every command
         if command == "config":
             return SimpleNamespace(returncode=0, stdout="OK", stderr="")
         if command == "run":

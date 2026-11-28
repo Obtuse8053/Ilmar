@@ -452,3 +452,23 @@ marker was never posted.
   path, without an installed copy.
 - **Crashes:** an unexpected error now stops the run as `inconclusive`, with
   its type and redacted text in the record, instead of an empty stop reason.
+
+**Fixed after run 46176906328.** Every free check passed and the marker was
+posted (comment 7243961750). The coordinator step then stopped at its first
+Ilmar command, `ilmar config validate`, with `unrecognized arguments:
+--config`. Ilmar made no request, and the test sent no paid request.
+- **The cause:** the drill added `--config FILE` to every Ilmar command, but
+  `config validate` takes the file as its argument. The unit tests faked the
+  subprocess and accepted any arguments.
+- **The commands:** `ILMAR_COMMANDS` in `scripts/cap_drill.py` lists the four
+  commands both drills run, and `ilmar_argv` puts the file where each one
+  reads it. `tests/unit/test_cap_drill_cli.py` parses each one with Ilmar's
+  own parser, checks the exact sequence the coordinator step sends, and runs
+  `config validate`, `budget` and `events` offline with the real CLI against
+  both drills' configurations. The fakes in the drills' own tests now also
+  parse every command.
+- **The stop:** a refusal or failure in the coordinator step is now the run's
+  stop (`inconclusive`, with its redacted text), so the record no longer shows
+  `"stop": null`.
+- **The marker stays.** This test's one-time rule now refuses another run;
+  whether one more attempt may run is a separate decision.
