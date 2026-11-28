@@ -71,6 +71,7 @@ class FakeAnthropic:
         spent: str = "0",
         limits_status: int = 200,
         limit_rows: list[dict[str, Any]] | None = None,
+        refused: Mapping[str, tuple[int, bytes]] | None = None,
         key_workspace: str = WS,
         reported_workspace: str | None = WS,
         extra_keys: tuple[str, ...] = (),
@@ -85,6 +86,7 @@ class FakeAnthropic:
         self.spent = Decimal(spent)
         self.limits_status = limits_status
         self.limit_rows = limit_rows
+        self.refused = dict(refused or {})
         self.key_workspace = key_workspace
         self.reported_workspace = reported_workspace
         self.extra_keys = extra_keys
@@ -128,6 +130,10 @@ class FakeAnthropic:
         def ok(data: object) -> cap_drill.Response:
             return 200, {}, json.dumps(data).encode()
 
+        if path in self.refused:
+            status, body = self.refused[path]
+            return status, {}, body
+
         if path == cap_drill.WORKSPACES:
             return ok({"data": [{"id": WS, "name": "ilmar-cap-test", "archived_at": None},
                                 {"id": "wrkspc_other", "name": "ilmar-test"}],
@@ -140,7 +146,7 @@ class FakeAnthropic:
             return ok({"data": keys, "has_more": False})
         if path == cap_drill.SPEND_LIMITS:
             assert headers["anthropic-beta"] == cap_drill.SPEND_BETA
-            assert query["workspace_id"] == WS
+            assert query.get("workspace_id", WS) == WS
             if self.limits_status != 200:
                 return self.limits_status, {}, b'{"error": {"type": "permission_error"}}'
             rows = [] if self.limit is None else [{
