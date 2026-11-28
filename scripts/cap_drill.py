@@ -97,6 +97,9 @@ SECRET_ENVS = (KEY_ENV, ADMIN_ENV, GITHUB_ENV)
 
 ANTHROPIC = "https://api.anthropic.com"
 ANTHROPIC_VERSION = "2023-06-01"
+ANTHROPIC_VERSIONS = frozenset({ANTHROPIC_VERSION, "2026-10-21"})
+"""API versions a read may name: the drill's, and the one the List Spend Limits reference
+shows in its example (R34), tried only by the free diagnosis."""
 SPEND_BETA = "spend-limit-reads-2026-09-26"
 WORKSPACES = "/v1/organizations/workspaces"
 API_KEYS = "/v1/organizations/api_keys"
@@ -245,6 +248,25 @@ def error_of(body: bytes) -> tuple[str, str]:
     return str(error.get("type", "unknown")), str(error.get("message", ""))
 
 
+ID_SHAPES = re.compile(
+    r"\b[a-z][a-z0-9]*_[A-Za-z0-9]{6,}\b"  # tagged IDs: wrkspc_..., org_..., apikey_...
+    r"|\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"
+    r"|[\w.+-]+@[\w-]+\.[\w.-]+"  # e-mail addresses
+    r"|https?://\S+"
+    r"|\b\d{6,}\b"
+)
+DIAGNOSIS_CHARS = 200
+
+
+def diagnosis(message: str, secrets: Sequence[str]) -> str:
+    """A provider error message fit to keep: no credentials, IDs, addresses or long numbers.
+
+    Kept only for the free diagnosis of a failed read, never for a success."""
+    text = redact(message, secrets, 2000)
+    text = ID_SHAPES.sub("[redacted]", text)
+    return text[:DIAGNOSIS_CHARS]
+
+
 ERROR_TYPE = re.compile(r"[a-z][a-z_]{0,39}")
 """An error type as the provider names them (``permission_error``); anything else is not kept."""
 
@@ -257,11 +279,17 @@ class Admin:
         self._http = http
 
     def _send(
-        self, path: str, params: Sequence[tuple[str, str]], beta: str | None
+        self,
+        path: str,
+        params: Sequence[tuple[str, str]],
+        beta: str | None,
+        version: str = ANTHROPIC_VERSION,
     ) -> tuple[int, bytes]:
         if path not in ADMIN_PATHS:
             raise DrillError(f"refused: {path} is not a read this drill makes")
-        headers = {"x-api-key": self._key, "anthropic-version": ANTHROPIC_VERSION}
+        if version not in ANTHROPIC_VERSIONS:
+            raise DrillError(f"refused: API version {version} is not one this drill names")
+        headers = {"x-api-key": self._key, "anthropic-version": version}
         if beta:
             headers["anthropic-beta"] = beta
         url = f"{ANTHROPIC}{path}?{urllib.parse.urlencode(params)}"
@@ -269,23 +297,42 @@ class Admin:
         return status, body
 
     def probe(
-        self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None
+        self,
+        path: str,
+        params: Sequence[tuple[str, str]],
+        *,
+        beta: str | None = None,
+        version: str = ANTHROPIC_VERSION,
+        explain: bool = False,
     ) -> dict[str, Any]:
-        """One read, for diagnosis only: its HTTP status and error type, nothing else.
+        """One read, for diagnosis only: its HTTP status and error type.
 
-        The body of a success is discarded unread; of a failure only the
-        provider's error ``type`` is kept, and only if it is a plain identifier.
-        Messages, IDs and data are never kept: they may echo the request."""
+        The body of a success is discarded unread. Of a failure, the provider's
+        error ``type`` and ``code`` are kept only if they are plain identifiers.
+        With ``explain``, the message is kept too, through ``diagnosis``: no key,
+        credential shape, tagged ID, UUID, address, URL or long number survives,
+        and at most 200 characters do."""
         try:
-            status, body = self._send(path, params, beta)
+            status, body = self._send(path, params, beta, version)
         except DrillError as error:
             if str(error).startswith("refused:"):
                 raise
             return {"status": None, "error_type": "network-error"}
         if status == 200:
             return {"status": 200, "error_type": None}
-        kind, _ = error_of(body)
-        return {"status": status, "error_type": kind if ERROR_TYPE.fullmatch(kind) else "other"}
+        kind, message = error_of(body)
+        found: dict[str, Any] = {
+            "status": status,
+            "error_type": kind if ERROR_TYPE.fullmatch(kind) else "other",
+        }
+        data = decode(body)
+        detail = data.get("error") if isinstance(data, dict) else None
+        code = detail.get("code") if isinstance(detail, dict) else None
+        if isinstance(code, str) and ERROR_TYPE.fullmatch(code):
+            found["error_code"] = code
+        if explain:
+            found["message"] = diagnosis(message, [self._key])
+        return found
 
     def get(self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None) -> Any:
         status, body = self._send(path, params, beta)

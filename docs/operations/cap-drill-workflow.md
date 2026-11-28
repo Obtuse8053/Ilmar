@@ -261,7 +261,14 @@ neither uses the one-time authorization.**
     item, and needs no workspace ID, so one blocked read does not hide the
     others. Only each read's HTTP status and the provider's error `type`
     (a plain identifier, such as `permission_error`) are kept; messages,
-    IDs and data never are. Any blocked read makes the result `not-ready`;
+    IDs and data never are, except a failed read's message, kept through a
+    sanitizer: no credential, tagged ID, UUID, address, URL or long number,
+    and at most 200 characters. A failed Spend Limits read is then retried,
+    once each, in four documented variants ([R34]): no query, the newer API
+    version that the reference's example names, `scope_type[]`, and `limit`
+    only. All are reads. If some variants succeed, the cause is request
+    formatting; if all fail alike, it is access. Diagnosis never makes a
+    result `ready`. Any blocked read makes the result `not-ready`;
   - the workspace exists;
   - the key's binding, by one free token count and by the Admin API's key
     list;
