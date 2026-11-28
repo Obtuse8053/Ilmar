@@ -470,5 +470,39 @@ Ilmar command, `ilmar config validate`, with `unrecognized arguments:
 - **The stop:** a refusal or failure in the coordinator step is now the run's
   stop (`inconclusive`, with its redacted text), so the record no longer shows
   `"stop": null`.
-- **The marker stays.** This test's one-time rule now refuses another run;
-  whether one more attempt may run is a separate decision.
+- **The marker stays.** This test's one-time rule now refuses another run.
+  One retry is allowed under §9a.
+
+## 9a. One retry of the second test, after run 46176906328
+
+Run 46176906328 used up the second test's one-time marker without Ilmar
+running. Its coordinator step stopped at `ilmar config validate`, before any
+issue was labelled, so Ilmar sent no request. The test itself never sends a
+paid one. This allows **one retry of that run, and of no other**. It uses the
+same workflow (`cap-drill-refusal.yml`), with the same checks, allowance and
+steps. The code is `RETRY_OF`, `RETRY_EVIDENCE`, `RETRY_MARKER` and
+`check_retry` in `scripts/cap_drill_refusal.py`, with offline tests in
+`tests/unit/test_cap_drill_retry.py`.
+
+- **Its own authorization.** It is a new #93 comment that names the retried
+  run, with a fresh attestation as in §9:
+
+      cap-drill-refusal: authorize <expected_sha> workspace=ilmar-cap-test allowance=<USD, at most 0.25> after=46153946879 retry-of=46176906328
+      cap-drill: attest workspace=ilmar-cap-test workspace_limit=1.00 workspace_spent=<read> org_limit=<read> org_spent=<read> resets=2026-12-01 observed=<UTC>
+
+  Any other `retry-of` is refused. It must be written after the retried run's
+  record. An authorization without `retry-of` is refused, because that run's
+  marker exists.
+- **The evidence must be intact.** These must be on #93 exactly as posted,
+  unedited:
+  - the retried run's marker (comment 7243961750), which must be the only
+    `cap-drill-refusal: started` marker;
+  - its record (comment 7243965743): `inconclusive`, naming that run, with
+    `"ilmar": {}`.
+
+  No other run of the workflow may have started a paid step. The first
+  drill's marker is checked as before.
+- **Once.** The retry posts its own marker, `cap-drill-refusal: retry
+  started <run>`, after every free check. Any existing retry marker refuses
+  it, and nothing removes or edits the earlier markers.
+- **The record** names the retried run in `retry_of`.
