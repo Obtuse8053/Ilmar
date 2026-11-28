@@ -376,3 +376,25 @@ def test_a_stop_kills_every_process_in_the_sandbox_and_nothing_writes_afterwards
     time.sleep(6)
     assert not (workspace / "late.txt").exists()
     assert runtime.find(NAME) is None
+
+
+def test_an_image_pulled_by_digest_is_not_known_by_its_tag(tmp_path: Path) -> None:
+    """Why run 46180732788's one attempt could not start (#93).
+
+    The live jobs pull the proxy image by its pinned digest
+    (``scripts/live_ci.py``), and the adapter runs every image with
+    ``--pull=never``. Pulled that way, Podman keeps no tag: the image is known
+    by the digest reference only. A configuration that names the tag alone
+    therefore names an image that is not there. Isolated storage, so the
+    images this suite pulled by tag do not hide the effect."""
+    import live_ci
+
+    require(("podman", PODMAN))
+    tag_only = live_ci.PROXY_IMAGE.split("@", 1)[0]
+    store = ["--root", str(tmp_path / "root"), "--runroot", str(tmp_path / "run"),
+             "--storage-driver", "vfs"]  # fmt: skip
+    pulled = podman(*store, "pull", "--quiet", live_ci.PROXY_IMAGE, check=False)
+    if pulled.returncode != 0:
+        require(("a registry to pull the proxy image from", False))
+    assert podman(*store, "image", "exists", live_ci.PROXY_IMAGE, check=False).returncode == 0
+    assert podman(*store, "image", "exists", tag_only, check=False).returncode != 0

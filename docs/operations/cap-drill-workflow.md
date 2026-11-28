@@ -506,3 +506,34 @@ steps. The code is `RETRY_OF`, `RETRY_EVIDENCE`, `RETRY_MARKER` and
   started <run>`, after every free check. Any existing retry marker refuses
   it, and nothing removes or edits the earlier markers.
 - **The record** names the retried run in `retry_of`.
+
+**Diagnosed after run 46180732788 (the retry).** Every free check passed,
+Anthropic refused the key twice, and Ilmar ran, but its checks failed
+(`ilmar-check-failed`, record comment 7244511141):
+- **The first pass found no eligible task.** The label had just been added,
+  and GitHub's label listing lagged. The drill now waits, after labelling and
+  before Ilmar runs, until the issue is listed as Ilmar lists eligible work
+  (`wait_until_listed`). If it never is, Ilmar does not run.
+- **The one attempt failed retryably, not `provider-refused`.** The drill
+  configuration took the Gate 1 file's tag-only reference for the egress-proxy
+  and verification image (`python:3.12-alpine`). The live job pulls that image
+  only by its pinned digest, Podman keeps no tag for an image pulled by digest,
+  and Ilmar runs every image with `--pull=never`. So the sandbox's egress proxy
+  could not start, which Ilmar retries. The drill now names every image
+  exactly as the live job loads it, and checks with `podman image exists` that
+  each one is there before any label is added.
+  `tests/integration/test_podman_runtime.py` checks Podman's behaviour on
+  isolated storage.
+- **Not the classifier.** The pinned Claude Code's API refusals already end
+  as `provider-refused` through the same sealed, allow-listed sandbox
+  (gateway-compat run 43648244399). The gateway-compat workflow now also
+  serves the exact workspace-limit refusal to the real Claude Code and checks
+  that the runner calls it a provider refusal for a spend or usage limit.
+- **Ilmar's USD 0.10 budget hides nothing.** A provider refusal writes the
+  `provider-cap` suspension in the same commit as the failure, before the
+  budget check after the pass. `budget-daily` follows only when nothing is
+  suspended, as here after a retryable failure.
+- **The record** now keeps Ilmar's events reduced to codes: type, reason,
+  attempt and state names, never a message, identifier or path.
+- The drill also closed ilmar-disposable#16: another attempt needs a new
+  issue, its own authorization rule and authorization.

@@ -46,6 +46,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -955,6 +957,17 @@ def drill_config(
         ("reserve_per_execution_usd = 2\n", f"reserve_per_execution_usd = {reserve_usd}\n"),
         ("provider_cap_attested_usd = 10 ", f"provider_cap_attested_usd = {limit_usd} "),
         ('"/var/tmp/ilmar-gate1-KILL"', f'"{state_dir}-KILL"'),
+        # The images exactly as the live job loads them: the proxy and verification
+        # image by its pinned digest. Pulled by digest, it has no tag, and Podman
+        # runs it with --pull=never (run 46180732788's one attempt failed to start).
+        (
+            'options = { proxy_image = "docker.io/library/python:3.12-alpine" }',
+            f'options = {{ proxy_image = "{live_ci.PROXY_IMAGE}" }}',
+        ),
+        (
+            '\nimage = "docker.io/library/python:3.12-alpine"\n',
+            f'\nimage = "{live_ci.PROXY_IMAGE}"\n',
+        ),
     ]
     text = gate1
     for old, new in edits:
@@ -1007,6 +1020,73 @@ def ilmar_argv(config: Path, *command: str) -> list[str]:
     if command[:2] == ("config", "validate"):
         return [*command[:2], str(config), *command[2:]]
     return [*command, "--config", str(config)]
+
+
+def drill_images(config_text: str) -> list[str]:
+    """Every image the drill configuration makes Ilmar run: agent, proxy, verification."""
+    data = tomllib.loads(config_text)
+    adapters = data["adapters"]
+    return [str(adapters["agent_runner"]["options"]["image"]),
+            str(adapters["container_runtime"]["options"]["proxy_image"]),
+            str(data["verification"]["image"])]  # fmt: skip
+
+
+def missing_images(run: Run, images: Sequence[str]) -> list[str]:
+    """The images Podman does not have under exactly these names (it never pulls)."""
+    return [image for image in dict.fromkeys(images)
+            if run(["podman", "image", "exists", image], capture_output=True, text=True,
+                   check=False).returncode != 0]  # fmt: skip
+
+
+LABEL_WAIT_TRIES = 20
+LABEL_WAIT_SECONDS = 3.0
+
+
+def wait_until_listed(http: Http, token: str, issue: int, sleep: Callable[[float], None]) -> int:
+    """Wait until the labelled issue is listed as Ilmar lists eligible work.
+
+    Run 46180732788's first pass found ``no eligible task`` just after the
+    label was added: the listing lags. Returns the number of waits; raises if
+    the issue is never listed, and then Ilmar does not run."""
+    query = urllib.parse.urlencode({"state": "open", "labels": READY, "per_page": "100"})
+    for waited in range(LABEL_WAIT_TRIES):
+        listed = github(http, token, "GET", f"/repos/{DISPOSABLE}/issues?{query}")
+        if any(isinstance(item, dict) and item.get("number") == issue
+               for item in listed or []):  # fmt: skip
+            return waited
+        sleep(LABEL_WAIT_SECONDS)
+    raise DrillError(f"{DISPOSABLE}#{issue} was never listed as {READY}: Ilmar did not run")
+
+
+_CODE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+TRAIL_DATA = ("from", "to", "state", "kind", "status", "decision", "verdict")
+TRAIL_LIMIT = 60
+
+
+def event_trail(log: Sequence[Any]) -> list[dict[str, Any]]:
+    """Ilmar's events, reduced to codes: type, reason, attempt and state names.
+
+    Never a message, an identifier, a path or free text: only values that
+    match a short lower-case code, so nothing from a prompt, a log or a
+    credential can reach the record. The last :data:`TRAIL_LIMIT` events."""
+    trail = []
+    for event in log:
+        if not isinstance(event, Mapping):
+            continue
+        item: dict[str, Any] = {}
+        for key in ("type", "reason"):
+            if isinstance(event.get(key), str) and _CODE.fullmatch(event[key]):
+                item[key] = event[key]
+        if isinstance(event.get("attempt"), int) and not isinstance(event["attempt"], bool):
+            item["attempt"] = event["attempt"]
+        found = event.get("data")
+        data: Mapping[str, Any] = found if isinstance(found, Mapping) else {}
+        for key in TRAIL_DATA:
+            value = data.get(key)
+            if isinstance(value, str) and _CODE.fullmatch(value):
+                item[key] = value
+        trail.append(item)
+    return trail[-TRAIL_LIMIT:]
 
 
 def events(run: Run, ilmar: Sequence[str], config: Path, env: Mapping[str, str]) -> list[Any]:
@@ -1083,6 +1163,7 @@ def through_ilmar(
     refused: bool | None = None,
     ilmar_limit_cents: Decimal | None = None,
     before_run: Callable[[], None] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """§5: one labelled issue, ``ilmar run --once`` twice, ``ilmar budget``; then clean up.
 
@@ -1106,12 +1187,13 @@ def through_ilmar(
     pulls = len(github(http, token, "GET", f"/repos/{DISPOSABLE}/pulls?state=all&per_page=100"))
     state_dir = work / "state"
     config = work / "ilmar.cap-drill.toml"
-    config.write_text(drill_config(
+    text = drill_config(
         GATE1_CONFIG.read_text(), state_dir=state_dir, repository_id=int(repository["id"]),
         model=inputs["model"],
         limit_cents=ilmar_limit_cents or Decimal(state["preflight"]["limit_cents"]),
         reserve_cents=Decimal(inputs["ilmar_reserve_cents"]),
-    ))  # fmt: skip
+    )  # fmt: skip
+    config.write_text(text)
     child = {name: env[name] for name in ("PATH", "HOME", "XDG_RUNTIME_DIR", "PYTHONPATH",
              "TMPDIR") if env.get(name)} | {KEY_ENV: key, GITHUB_ENV: token}  # fmt: skip
     ilmar = [sys.executable, "-m", "ilmar"]  # PYTHONPATH: the locked, checked wheels
@@ -1125,17 +1207,22 @@ def through_ilmar(
     code, output = call("config", "validate", "--check-environment")
     if code != 0:
         raise DrillError(f"the drill configuration is invalid: {output}")
+    if missing := missing_images(run, drill_images(text)):
+        raise DrillError(f"not loaded, so Ilmar could not start them: {', '.join(missing)}")
     out: dict[str, Any] = {}
     if before_run is not None:
         before_run()  # may raise: then nothing is labelled and Ilmar does not run
     github(http, token, "POST", f"/repos/{DISPOSABLE}/issues/{issue}/labels", {"labels": [READY]})
     try:
+        out["label_waits"] = wait_until_listed(http, token, issue, sleep)
         out["run1_exit"], out["run1_output"] = call("run", "--once")
         first = facts_of(events(run, ilmar, config, child))
         out["budget_exit"], out["budget_output"] = call("budget")
         before = containers(run)
         out["run2_exit"], out["run2_output"] = call("run", "--once")
-        second = facts_of(events(run, ilmar, config, child))
+        log = events(run, ilmar, config, child)
+        second = facts_of(log)
+        out["events"] = event_trail(log)
         after = containers(run)
     finally:
         for label in ILMAR_LABELS:

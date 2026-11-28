@@ -18,6 +18,9 @@ A second test (C1) runs the real topology: the gateway in a separate sidecar
 container on the sandbox's private network, the provider on the host. A pass
 of the first test alone shows loopback compatibility only.
 
+A third test serves the real API's answer to the capped Gate 1 workspace
+(#93) and checks that Ilmar's runner calls it a provider refusal.
+
 It also records the shape of every request (paths, models, ``max_tokens``,
 thinking budgets, tool and content-block types, sizes and beta headers; never
 prompt text). ADR-0037's request limits and model allow-list are set from that
@@ -150,6 +153,65 @@ def test_pinned_claude_code_works_through_a_plain_http_gateway(tmp_path: Path) -
     assert all(r["auth_ok"] for r in requests), "a request without the throwaway token"
     assert result.outcome is AgentOutcome.COMPLETED, result.summary
     assert any(r["path"].split("?")[0] == "/v1/messages" for r in requests)
+
+
+# -- #93: the workspace spend limit, as the pinned Claude Code reports it -----------------
+
+CAP_NAME = "ilmar-it-gateway-cap"
+
+
+def test_pinned_claude_code_reports_a_workspace_limit_as_a_provider_refusal(
+    tmp_path: Path,
+) -> None:
+    """The real API's answer to the capped workspace (Gate 1 test, #93), served by
+    the stand-in: the pinned Claude Code must end so that Ilmar's runner calls it
+    a provider refusal for a spend or usage limit, never a retryable failure."""
+    pinned = version()
+    assert pinned is not None
+    remove_everything(CAP_NAME)
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "cap")
+    helper = workspace / HERE
+    helper.mkdir()
+    (helper / "stub.py").write_text(STUB.read_text())
+    (helper / "refuse-cap").write_text("")
+    (helper / "claude-via-gateway").write_text(WRAPPER)
+    (helper / "claude-via-gateway").chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwcap", attempt=1, token="tok-gwcap")
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=IMAGE, host_workspace=workspace, name=CAP_NAME, owner=owner,
+                      workspace_identity=identity_of(workspace), network=NetworkPolicy.NONE,
+                      sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    try:
+        runner = ClaudeCodeRunner(
+            api_key=TOKEN,
+            settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude-via-gateway",
+                                        max_turns=1, expected_version=pinned),
+        )  # fmt: skip
+        result = runner.run(
+            runtime, handle,
+            AgentRequest(task=task("cap"), instructions="Reply with OK.",
+                         timeout_seconds=180, stall_timeout_seconds=120),
+        )  # fmt: skip
+    finally:
+        runtime.stop(handle, owner=owner)
+        remove_everything(CAP_NAME)
+    log = helper / "requests.jsonl"
+    requests = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    directory = os.environ.get("ILMAR_LIVE_REPORT_DIR")
+    if directory:
+        write_report(Path(directory), "issue-93-cap-refusal-stream", {
+            "provenance": "recorded", "claude_code_version": pinned, "image": IMAGE,
+            "at": datetime.now(UTC).isoformat(), "outcome": result.outcome.value,
+            "summary": result.summary[:300], "exit_code": result.exit_code,
+            "requests": requests,
+        }, [Secret("throwaway token", TOKEN)])  # fmt: skip
+    assert requests, f"Claude Code sent nothing to the stand-in: {result.summary}"
+    assert result.outcome is AgentOutcome.PROVIDER_REFUSED, result.summary
+    assert "spend or usage limit" in result.summary, result.summary
 
 
 # -- C1: the same, through a separate gateway sidecar (ADR-0037 §1, P4) ----------------
