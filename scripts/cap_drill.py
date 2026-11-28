@@ -984,11 +984,36 @@ def github(
     return decode(raw) if raw else None
 
 
+ILMAR_COMMANDS = (
+    ("config", "validate", "--check-environment"),
+    ("run", "--once"),
+    ("budget",),
+    ("events",),
+)
+"""Every Ilmar command the drills run, without the configuration path.
+
+tests/unit/test_cap_drill_cli.py parses each one, as :func:`ilmar_argv` builds
+it, with Ilmar's own command-line parser."""
+
+
+def ilmar_argv(config: Path, *command: str) -> list[str]:
+    """One of :data:`ILMAR_COMMANDS`, with the configuration where Ilmar takes it.
+
+    ``ilmar config validate`` takes the file as its argument; every other
+    command needs ``--config FILE`` (run 46176906328 passed ``--config`` to
+    ``config validate`` and stopped there)."""
+    if command not in ILMAR_COMMANDS:
+        raise DrillError(f"not one of the drill's Ilmar commands: {' '.join(command)}")
+    if command[:2] == ("config", "validate"):
+        return [*command[:2], str(config), *command[2:]]
+    return [*command, "--config", str(config)]
+
+
 def events(run: Run, ilmar: Sequence[str], config: Path, env: Mapping[str, str]) -> list[Any]:
     """Ilmar's own event log, read-only (``ilmar events``)."""
-    done = run([*ilmar, "events", "--config", str(config)], capture_output=True, text=True,
+    done = run([*ilmar, *ilmar_argv(config, "events")], capture_output=True, text=True,
                env=dict(env), check=False)  # fmt: skip
-    if done.returncode == 2:  # no store yet
+    if done.returncode == 2:  # no event coverage yet (exit 3: no store at all)
         return []
     if done.returncode != 0:
         raise DrillError(f"ilmar events exited {done.returncode}")
@@ -1093,7 +1118,7 @@ def through_ilmar(
     secrets = [key, token]
 
     def call(*argv: str) -> tuple[int, str]:
-        done = run([*ilmar, *argv, "--config", str(config)], capture_output=True, text=True,
+        done = run([*ilmar, *ilmar_argv(config, *argv)], capture_output=True, text=True,
                    env=child, check=False, timeout=2700)  # fmt: skip
         return int(done.returncode), redact(f"{done.stdout}\n{done.stderr}", secrets, 1200)
 
@@ -1542,6 +1567,19 @@ STATELESS = ("guard", "prepare", "load-images", "secrets-present", "post")
 """Stages that keep no state: a crash there is reported, and no record is written."""
 
 
+def record_stop(
+    state: dict[str, Any], step: str, error: BaseException, secrets: Sequence[str]
+) -> None:
+    """An expected refusal or failure of a paid step, kept as the run's stop.
+
+    Without it the sanitized record of run 46176906328 showed ``"stop": null``
+    although Ilmar never ran. The result is ``inconclusive``; a stop already
+    recorded is not replaced."""
+    if "stop" not in state:
+        state["stop"] = {"result": "inconclusive",
+                         "message": redact(f"{step} stopped: {error}", secrets, 300)}  # fmt: skip
+
+
 def record_crash(
     state_path: Path, stage: str, error: BaseException, secrets: Sequence[str]
 ) -> None:
@@ -1686,6 +1724,9 @@ def main(
             try:
                 state["ilmar"] = through_ilmar(run=run, http=http, env=env, inputs=inputs,
                                                state=state, work=work)  # fmt: skip
+            except (DrillError, RunError) as error:
+                record_stop(state, "Ilmar's coordinator", error, secrets)
+                raise
             finally:
                 save_state(state_path, state, secrets)
             failed = state["ilmar"]["failed_checks"]

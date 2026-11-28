@@ -510,6 +510,9 @@ def main(
                     work=work, refused=True, ilmar_limit_cents=ILMAR_BUDGET_CENTS,
                     before_run=again,
                 )  # fmt: skip
+            except (cap_drill.DrillError, RunError) as error:
+                cap_drill.record_stop(state, "Ilmar's coordinator", error, secrets)
+                raise
             finally:
                 cap_drill.save_state(state_path, state, secrets)
             failed = state["ilmar"]["failed_checks"]
