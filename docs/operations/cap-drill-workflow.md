@@ -563,3 +563,19 @@ its one retry:
   understood.
 - The new attempt runs on a new disposable issue (ilmar-disposable 17): the
   previous run closed its issue.
+
+## 9c. Result: refusal handled by Ilmar (run 46191429190)
+
+On 2026-11-28 the retry of run 46180732788 passed every check
+(`refusal-handled-by-ilmar`, record comment 7246026821):
+- Anthropic refused the key before the test and again just before Ilmar.
+- The drill waited two listings for the label, then Ilmar claimed
+  ilmar-disposable 17, started the sandbox and ran the pinned Claude Code.
+- Claude Code reported `API Error: 400 You have reached your specified
+  workspace API usage limits`. The runner classified it as a provider refusal
+  for a spend or usage limit. The execution ended `provider-refused`, and
+  `provider-cap` was written in the same commit.
+- `ilmar budget` exited 78 (suspended: provider-cap). A second pass exited 78
+  and started nothing. No PR was opened and no container was left.
+- No paid request was sent, and the cost report showed no change. Billing is
+  settled only by a free read at least a day later.
