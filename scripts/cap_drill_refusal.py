@@ -26,9 +26,10 @@ What it never does (tests/unit/test_cap_drill_refusal.py checks it):
 * run unless a free call is refused, now, for a spend limit, on this workspace;
 * touch the first drill's marker, record or workflow;
 * run twice: its own marker, posted after every free check. The one
-  exception is a single retry of run 46176906328, which stopped at its first
-  Ilmar command before Ilmar ran (:data:`RETRY_OF`): it needs its own
-  authorization and posts its own one-time retry marker;
+  exception is a retry of the latest attempt in :data:`ATTEMPTS`, whose
+  failure is understood and fixed: it needs its own authorization (naming
+  that run), every earlier attempt's marker and record unchanged on #93, and
+  posts its own one-time marker;
 * spend more than its allowance (USD 0.25 at most) without saying so: the
   cost after is compared with the cost before, and above the allowance is a
   final ``overshoot``.
@@ -43,6 +44,7 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -69,16 +71,33 @@ AUTHORIZE = re.compile(
     r"(?: retry-of=(?P<retry>\d{1,20}))?$",
     re.MULTILINE,
 )
-RETRY_OF = "46176906328"
-"""The one run of this test that may be retried, once.
 
-Every free check passed and it posted its marker, then its coordinator step
-stopped at its first Ilmar command (``ilmar config validate`` refused
-``--config``), before any issue was labelled or Ilmar ran: no paid request.
-Its marker and its record must still be on #93 exactly as posted."""
-RETRY_EVIDENCE = {"marker": 7243961750, "record": 7243965743}
-"""The #93 comment IDs of that run's marker and of its sanitized record."""
-RETRY_MARKER = "cap-drill-refusal: retry started"
+
+@dataclass(frozen=True)
+class Attempt:
+    """An earlier run of this test that used up its marker, and its evidence on #93."""
+
+    run: str
+    marker: str  # the marker it posted: "<marker> <run URL>"
+    marker_id: int
+    record_id: int
+    result: str  # its record's result
+    retry_marker: str  # the marker of the one retry of this run
+    ilmar_ran: bool  # whether its record shows Ilmar's output
+
+
+ATTEMPTS = (
+    # Stopped at its first Ilmar command (`config validate` refused `--config`),
+    # before any label or Ilmar run. Fixed by #161.
+    Attempt("46176906328", MARKER, 7243961750, 7243965743, "inconclusive",
+            "cap-drill-refusal: retry started", ilmar_ran=False),
+    # Ilmar ran, but its sandbox could not start: the proxy image was named by
+    # a tag the live job never pulls. Fixed by #163.
+    Attempt("46180732788", "cap-drill-refusal: retry started", 7244503277, 7244511141,
+            "ilmar-check-failed", "cap-drill-refusal: retry 2 started", ilmar_ran=True),
+)  # fmt: skip
+"""Every attempt so far, oldest first. Only the latest may be retried, once."""
+LATEST = ATTEMPTS[-1]
 RESULTS = ("refusal-handled-by-ilmar", "ilmar-check-failed", "not-refused", "inconclusive",
            "cap-unverified")  # fmt: skip
 PAID_STEPS = ("Mark", "Ilmar's coordinator")
@@ -176,8 +195,8 @@ def authorized(
                         f"{cap_drill.usd(ALLOWANCE_MAX_CENTS)}")  # fmt: skip
     if said["run"] != FIRST_DRILL_RUN:
         problems.append(f"the authorization must name the first drill, run {FIRST_DRILL_RUN}")
-    if said["retry"] is not None and said["retry"] != RETRY_OF:
-        problems.append(f"only run {RETRY_OF} may be retried")
+    if said["retry"] is not None and said["retry"] != LATEST.run:
+        problems.append(f"only the latest attempt, run {LATEST.run}, may be retried")
     try:
         attestation = cap_drill.parse_attestation(body)
     except cap_drill.DrillError as error:
@@ -207,25 +226,26 @@ def check_once(
 ) -> list[str]:
     """Refused if this test ran before: a marker, or an earlier run that started a paid step.
 
-    A retry (``retry-of`` in the authorization) is the one exception: the only
-    earlier run may be :data:`RETRY_OF`, whose marker and record must be on #93
-    exactly as posted, and no retry may have started."""
+    A retry (``retry-of`` in the authorization) is the one exception, for the
+    latest attempt only: every earlier attempt's marker and record must be on
+    #93 exactly as posted (:func:`check_attempts`), its own retry marker must
+    not exist yet, and no other run may have started a paid step."""
     retry = (authorization or {}).get("retry_of")
     problems = []
     found = [c for c in cap_drill.comments(get, token) if isinstance(c, dict)]
-    markers = [c for c in found if str(c.get("body", "")).startswith(MARKER)]
-    if [c for c in found if str(c.get("body", "")).startswith(RETRY_MARKER)]:
-        problems.append(f"a '{RETRY_MARKER}' marker is already on #93: the retry ran before")
-    if retry is None and markers:
-        problems.append(f"a '{MARKER}' marker is already on #93: this test ran before")
-    if retry is not None:
-        problems += check_retry(found, markers, authorization or {})
+    if retry is None:
+        if any(str(c.get("body", "")).startswith(MARKER) for c in found):
+            problems.append(f"a '{MARKER}' marker is already on #93: this test ran before")
+    else:
+        if any(str(c.get("body", "")).startswith(LATEST.retry_marker) for c in found):
+            problems.append(f"a '{LATEST.retry_marker}' marker is already on #93: "
+                            f"run {LATEST.run} was retried before")  # fmt: skip
+        problems += check_attempts(found, authorization or {})
+    excused = {a.run for a in ATTEMPTS} if retry is not None else set()
     runs = get(f"/repos/{cap_drill.UPSTREAM}/actions/workflows/cap-drill-refusal.yml/runs"
                "?per_page=100", token)  # fmt: skip
     for run in (runs or {}).get("workflow_runs") or []:
-        if str(run.get("id")) == env.get("GITHUB_RUN_ID"):
-            continue
-        if retry is not None and str(run.get("id")) == RETRY_OF:
+        if str(run.get("id")) == env.get("GITHUB_RUN_ID") or str(run.get("id")) in excused:
             continue
         jobs = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run.get('id')}/jobs?per_page=100",
                    token)  # fmt: skip
@@ -238,33 +258,41 @@ def check_once(
     return problems
 
 
-def check_retry(
-    found: Sequence[Mapping[str, Any]],
-    markers: Sequence[Mapping[str, Any]],
-    authorization: Mapping[str, Any],
+def check_attempts(
+    found: Sequence[Mapping[str, Any]], authorization: Mapping[str, Any]
 ) -> list[str]:
-    """The evidence that :data:`RETRY_OF` stopped before Ilmar ran, unchanged on #93."""
-    run = f"https://github.com/{cap_drill.UPSTREAM}/actions/runs/{RETRY_OF}"
+    """Every earlier attempt's marker and record on #93, exactly as posted.
+
+    Each marker is the only comment with its prefix, unedited; each record is
+    unedited, names its run and shows its result (and, for an attempt Ilmar
+    never ran, no Ilmar output). The authorization must be newer than the
+    latest record."""
     by_id = {c.get("id"): c for c in found}
-    marker, record = by_id.get(RETRY_EVIDENCE["marker"]), by_id.get(RETRY_EVIDENCE["record"])
     problems = []
-    if (
-        [c.get("id") for c in markers] != [RETRY_EVIDENCE["marker"]]
-        or marker is None
-        or str(marker.get("body", "")) != f"{MARKER} {run}"
-        or marker.get("updated_at") != marker.get("created_at")
-    ):
-        problems.append(f"run {RETRY_OF}'s marker must be the only '{MARKER}' marker on #93, "
-                        "as posted")  # fmt: skip
-    body = str((record or {}).get("body", ""))
-    if (record is None or record.get("updated_at") != record.get("created_at")
-            or not body.startswith("Cap refusal test record (inconclusive):")
-            or f'"run": "{run}"' not in body or '"ilmar": {}' not in body):  # fmt: skip
-        problems.append(f"run {RETRY_OF}'s record must be on #93 as posted: inconclusive, "
-                        "with no Ilmar output")  # fmt: skip
+    for attempt in ATTEMPTS:
+        run = f"https://github.com/{cap_drill.UPSTREAM}/actions/runs/{attempt.run}"
+        marker, record = by_id.get(attempt.marker_id), by_id.get(attempt.record_id)
+        same = [c.get("id") for c in found if str(c.get("body", "")).startswith(attempt.marker)]
+        if (
+            same != [attempt.marker_id]
+            or marker is None
+            or str(marker.get("body", "")) != f"{attempt.marker} {run}"
+            or marker.get("updated_at") != marker.get("created_at")
+        ):
+            problems.append(f"run {attempt.run}'s marker must be the only '{attempt.marker}' "
+                            "marker on #93, as posted")  # fmt: skip
+        body = str((record or {}).get("body", ""))
+        if (record is None or record.get("updated_at") != record.get("created_at")
+                or not body.startswith(f"Cap refusal test record ({attempt.result}):")
+                or f'"run": "{run}"' not in body
+                or ('"ilmar": {}' in body) == attempt.ilmar_ran):  # fmt: skip
+            problems.append(f"run {attempt.run}'s record must be on #93 as posted "
+                            f"({attempt.result})")  # fmt: skip
+    record = by_id.get(LATEST.record_id)
     written = str((authorization.get("attestation") or {}).get("written", ""))
     if record is not None and written <= str(record.get("created_at", "")):
-        problems.append(f"the retry needs an authorization written after run {RETRY_OF}'s record")
+        problems.append(f"the retry needs an authorization written after run {LATEST.run}'s "
+                        "record")  # fmt: skip
     return problems
 
 
@@ -423,8 +451,8 @@ def record(
     return {
         "drill": "provider-cap-refusal-through-ilmar",
         "after_first_drill": f"https://github.com/{cap_drill.UPSTREAM}/actions/runs/{FIRST_DRILL_RUN}",
-        "retry_of": f"https://github.com/{cap_drill.UPSTREAM}/actions/runs/{RETRY_OF}"
-        if (state.get("authorization") or {}).get("retry_of") else None,
+        "retry_of": f"https://github.com/{cap_drill.UPSTREAM}/actions/runs/{retried}"
+        if (retried := (state.get("authorization") or {}).get("retry_of")) else None,
         "run": cap_drill.run_url(env),
         "expected_sha": inputs.get("expected_sha"),
         "workspace": cap_drill.WORKSPACE,
@@ -548,17 +576,17 @@ def main(
             ):
                 raise cap_drill.DrillError("; ".join(problems))
             retry = authorization.get("retry_of") is not None
-            mine = f"{RETRY_MARKER if retry else MARKER} {cap_drill.run_url(env)}"
+            prefix = LATEST.retry_marker if retry else MARKER
+            mine = f"{prefix} {cap_drill.run_url(env)}"
             cap_drill.github(http, token, "POST",
                              f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
                              {"body": mine})  # fmt: skip
             seen = [c for c in cap_drill.comments(get, token) if isinstance(c, dict)]
             bodies = [str(c.get("body", "")) for c in seen]
-            ours = [body for body in bodies if body.startswith(RETRY_MARKER if retry else MARKER)]
+            ours = [body for body in bodies if body.startswith(prefix)]
             problems = [] if ours == [mine] else ["another marker of this test is on #93"]
-            if retry:  # the retried run's marker and record are still the only others
-                markers = [c for c in seen if str(c.get("body", "")).startswith(MARKER)]
-                problems += check_retry(seen, markers, authorization)
+            if retry:  # every earlier attempt's marker and record are unchanged
+                problems += check_attempts(seen, authorization)
             if problems:
                 raise cap_drill.DrillError("; ".join(problems))
             state["marked"] = cap_drill.run_url(env)

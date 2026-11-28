@@ -537,3 +537,29 @@ Anthropic refused the key twice, and Ilmar ran, but its checks failed
   attempt and state names, never a message, identifier or path.
 - The drill also closed ilmar-disposable#16: another attempt needs a new
   issue, its own authorization rule and authorization.
+
+## 9b. Retries of the latest attempt
+
+§9a's one retry (run 46180732788) has run, so its marker is used. Every
+attempt that used up a marker is now listed in `ATTEMPTS` in
+`scripts/cap_drill_refusal.py`, with its marker, its record and the marker of
+its one retry:
+
+| Run | Marker | Record | Result | Its retry's marker |
+| --- | --- | --- | --- | --- |
+| 46176906328 | 7243961750 (`cap-drill-refusal: started`) | 7243965743 | `inconclusive`, no Ilmar output | `cap-drill-refusal: retry started` |
+| 46180732788 | 7244503277 (`cap-drill-refusal: retry started`) | 7244511141 | `ilmar-check-failed` | `cap-drill-refusal: retry 2 started` |
+
+- **Only the latest attempt may be retried, once.** The authorization names
+  it, `retry-of=46180732788`, and must be written after that run's record. A
+  retry of an older attempt, or an authorization without `retry-of`, is
+  refused.
+- **Every attempt's evidence must be intact.** Each marker must be the only
+  comment with its prefix, unedited. Each record must be unedited, name its
+  run and show its result. No other run of the workflow may have started a
+  paid step.
+- **Adding an attempt is a reviewed change.** A further retry needs a pull
+  request that adds the new attempt to `ATTEMPTS`, after its failure is
+  understood.
+- The new attempt runs on a new disposable issue (ilmar-disposable 17): the
+  previous run closed its issue.
