@@ -44,12 +44,20 @@ recorded only by `ilmar gate record`.
   - Claude Code 2.1.318;
   - rootless Podman and the digest-pinned agent image, prepared as `live.yml`
     prepares it.
-- **A protected GitHub environment `cap-drill`**, configured like `live`:
-  - a required reviewer with self-review prevented;
-  - no admin bypass;
-  - deployment from `main` only.
+- **A protected GitHub environment `cap-drill`**, set up for a single
+  maintainer:
+  - no required reviewers (one maintainer cannot review their own run);
+  - administrator bypass disabled;
+  - deployment from `main` only (selected branches: exactly `main`).
 
-  It holds three secrets, each given only to the steps that need it:
+  The guard refuses any other setup before a secret is released. Without a
+  reviewer, the gates are the manual dispatch on `main` at the reviewed SHA,
+  the maintainer's written authorization on #93, the one-time marker, and
+  `main` changing only through pull requests.
+
+  It holds three secrets, **all required**. A presence-only step checks
+  them before the preflight, so a missing one stops the run before anything
+  is paid for. Each is then given only to the steps that need it:
 
 | Secret | What it is | Steps |
 | --- | --- | --- |

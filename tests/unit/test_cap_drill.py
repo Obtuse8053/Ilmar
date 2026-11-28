@@ -888,6 +888,94 @@ def test_the_main_flow_stays_pending_while_the_report_lags(tmp_path: Path) -> No
     assert json.loads(state.read_text())["cost"]["spend"] == "within-allowance"
 
 
+# -- the single-maintainer environment ------------------------------------------------------
+
+
+def environment(**change: Any) -> dict[str, Any]:
+    """`cap-drill` as set up for one maintainer: no reviewers, no bypass, main only."""
+    found: dict[str, Any] = {
+        "name": "cap-drill",
+        "protection_rules": [{"type": "branch_policy"}],
+        "can_admins_bypass": False,
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    }
+    return found | change
+
+
+MAIN_ONLY = {"branch_policies": [{"name": "main", "type": "branch"}]}
+
+
+@pytest.mark.parametrize(
+    "found",
+    [
+        environment(),  # no required reviewers at all
+        environment(protection_rules=[]),
+        environment(protection_rules=[{"type": "required_reviewers", "reviewers": [{}],
+                                       "prevent_self_review": True}]),  # still accepted
+    ],
+)  # fmt: skip
+def test_the_single_maintainer_environment_is_accepted(found: dict[str, Any]) -> None:
+    assert cap_drill.check_environment(found, MAIN_ONLY) == []
+
+
+@pytest.mark.parametrize(
+    ("found", "policies", "says"),
+    [
+        (environment(can_admins_bypass=True), MAIN_ONLY, "bypass"),
+        ({k: v for k, v in environment().items() if k != "can_admins_bypass"}, MAIN_ONLY,
+         "bypass"),
+        (environment(deployment_branch_policy=None), MAIN_ONLY, "selected branches"),
+        (environment(deployment_branch_policy={"protected_branches": True,
+                                               "custom_branch_policies": False}), MAIN_ONLY,
+         "selected branches"),
+        (environment(), {"branch_policies": []}, "exactly main"),
+        (environment(), {"branch_policies": [{"name": "main"}, {"name": "dev"}]}, "exactly main"),
+        (environment(), {"branch_policies": [{"name": "*", "type": "branch"}]}, "exactly main"),
+        (environment(), {"branch_policies": [{"name": "main", "type": "tag"}]}, "exactly main"),
+    ],
+)  # fmt: skip
+def test_any_other_environment_is_refused(
+    found: dict[str, Any], policies: dict[str, Any], says: str
+) -> None:
+    assert any(says in p for p in cap_drill.check_environment(found, policies))
+
+
+def test_the_guard_uses_the_single_maintainer_rule() -> None:
+    source = (ROOT / "scripts" / "cap_drill.py").read_text()
+    assert "live_ci.check_environment" not in source
+
+
+SECRETS = {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY, cap_drill.GITHUB_ENV: TOKEN}
+
+
+def test_all_three_secrets_must_be_present() -> None:
+    assert cap_drill.secrets_present(SECRETS) == []
+    for name in cap_drill.SECRET_ENVS:
+        missing = {k: v for k, v in SECRETS.items() if k != name}
+        assert any(name in p for p in cap_drill.secrets_present(missing))
+        assert any(name in p for p in cap_drill.secrets_present(SECRETS | {name: ""}))
+        assert any(name in p for p in cap_drill.secrets_present(SECRETS | {name: "short"}))
+    same = SECRETS | {cap_drill.GITHUB_ENV: KEY}
+    assert any("same value" in p for p in cap_drill.secrets_present(same))
+
+
+def test_a_missing_secret_stops_the_run_before_the_preflight(tmp_path: Path) -> None:
+    missing = DISPATCH | {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY}
+    fake = FakeAnthropic()
+    code = cap_drill.main(["secrets-present", "--state", str(tmp_path / "s.json")],
+                          environ=missing, http=fake)  # fmt: skip
+    assert code == 1
+    assert fake.calls == []
+    assert cap_drill.main(["secrets-present"], environ=DISPATCH | SECRETS, http=fake) == 0
+
+
+def test_the_secrets_check_runs_before_anything_that_reads_or_spends() -> None:
+    order = list(steps())
+    present = order.index("Check that all three secrets are present (presence only)")
+    assert present < order.index("Preflight (§3, read-only, no paid request)")
+    assert "if:" not in steps()["Check that all three secrets are present (presence only)"]
+
+
 # -- the workflow ---------------------------------------------------------------------------
 
 
@@ -915,6 +1003,7 @@ def test_the_workflow_is_manual_only_with_no_default_permissions() -> None:
 
 def test_secrets_reach_only_the_steps_that_need_them() -> None:
     expected = {
+        "Check that all three secrets are present (presence only)": set(cap_drill.SECRET_ENVS),
         "Preflight (§3, read-only, no paid request)": {"CAP_DRILL_ADMIN_READ", "CAP_DRILL_KEY"},
         "Reach the cap (§4)": {"CAP_DRILL_KEY"},
         "Ilmar's coordinator (§5)": {"CAP_DRILL_KEY", "CAP_DRILL_GITHUB_TOKEN"},
@@ -922,7 +1011,7 @@ def test_secrets_reach_only_the_steps_that_need_them() -> None:
     }
     found = {name: set(SECRET.findall(block)) for name, block in steps().items()}
     assert {name: s for name, s in found.items() if s} == expected
-    assert len(SECRET.findall(WORKFLOW)) == 6
+    assert len(SECRET.findall(WORKFLOW)) == 9
 
 
 def test_no_input_is_expanded_in_a_shell() -> None:
