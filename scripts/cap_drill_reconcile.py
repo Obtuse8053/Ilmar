@@ -164,7 +164,9 @@ def admin_reads(admin: cap_drill.Admin, now: datetime) -> dict[str, Any]:
 
     None depends on another (no workspace ID is needed), so one blocked read
     does not hide whether the others work. Each asks for one item at most;
-    nothing they return is kept."""
+    nothing a success returns is kept. A failure keeps its sanitized message
+    (``cap_drill.diagnosis``), and a failed Spend Limits read is retried in the
+    documented variants, once each, to tell formatting from access."""
     start = cap_drill.iso(cap_drill.month_start(now))
     reads = {
         "workspaces": (cap_drill.WORKSPACES, [("limit", "1")], None),
@@ -173,8 +175,34 @@ def admin_reads(admin: cap_drill.Admin, now: datetime) -> dict[str, Any]:
         "api_keys": (cap_drill.API_KEYS, [("limit", "1")], None),
         "cost_report": (cap_drill.COST_REPORT, [("starting_at", start), ("limit", "1")], None),
     }  # fmt: skip
-    return {name: admin.probe(path, params, beta=beta)
-            for name, (path, params, beta) in reads.items()}  # fmt: skip
+    found = {name: admin.probe(path, params, beta=beta, explain=True)
+             for name, (path, params, beta) in reads.items()}  # fmt: skip
+    if found["spend_limits"]["status"] != 200:
+        found["spend_limits"]["variants"] = spend_limit_variants(admin)
+    return found
+
+
+def spend_limit_variants(admin: cap_drill.Admin) -> dict[str, Any]:
+    """The documented List Spend Limits request, varied one part at a time (R34).
+
+    Diagnosis only, and only once the drill's own form has failed. Every variant
+    is a GET of the same read path with the read beta; none can change anything.
+    Which variants succeed tells request formatting (some do) apart from access
+    (none do, with the same error)."""
+    beta = cap_drill.SPEND_BETA
+    variants = {
+        # no query at all: the reference's own example
+        "bare": ([], cap_drill.ANTHROPIC_VERSION),
+        # the API version the reference's example sends
+        "bare_version_2026_10_21": ([], "2026-10-21"),
+        # the array parameter in bracket form, as the cost report's group_by[]
+        "scope_type_brackets": ([("scope_type[]", "workspace"), ("limit", "1")],
+                                cap_drill.ANTHROPIC_VERSION),
+        "limit_only": ([("limit", "1")], cap_drill.ANTHROPIC_VERSION),
+    }  # fmt: skip
+    return {name: admin.probe(cap_drill.SPEND_LIMITS, params, beta=beta, version=version,
+                              explain=True)
+            for name, (params, version) in variants.items()}  # fmt: skip
 
 
 def presence(env: Mapping[str, str]) -> dict[str, Any]:

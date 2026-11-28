@@ -72,6 +72,7 @@ class FakeAnthropic:
         limits_status: int = 200,
         limit_rows: list[dict[str, Any]] | None = None,
         refused: Mapping[str, tuple[int, bytes]] | None = None,
+        refuse_when: Any = None,
         key_workspace: str = WS,
         reported_workspace: str | None = WS,
         extra_keys: tuple[str, ...] = (),
@@ -87,6 +88,7 @@ class FakeAnthropic:
         self.limits_status = limits_status
         self.limit_rows = limit_rows
         self.refused = dict(refused or {})
+        self.refuse_when = refuse_when
         self.key_workspace = key_workspace
         self.reported_workspace = reported_workspace
         self.extra_keys = extra_keys
@@ -133,6 +135,8 @@ class FakeAnthropic:
         if path in self.refused:
             status, body = self.refused[path]
             return status, {}, body
+        if self.refuse_when is not None and (found := self.refuse_when(path, query, headers)):
+            return found[0], {}, found[1]
 
         if path == cap_drill.WORKSPACES:
             return ok({"data": [{"id": WS, "name": "ilmar-cap-test", "archived_at": None},

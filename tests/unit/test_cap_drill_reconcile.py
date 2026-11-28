@@ -481,7 +481,8 @@ def test_a_blocked_workspace_listing_does_not_hide_the_other_reads() -> None:
     fake = FakeAnthropic(refused={cap_drill.WORKSPACES: refusal(403, "permission_error")})
     out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     reads = out["checks"]["admin_reads"]["reads"]
-    assert reads["workspaces"] == {"status": 403, "error_type": "permission_error"}
+    assert reads["workspaces"] == {"status": 403, "error_type": "permission_error",
+                                   "message": "nope"}  # fmt: skip
     assert reads["spend_limits"] == {"status": 200, "error_type": None}
     assert reads["api_keys"] == {"status": 200, "error_type": None}
     assert reads["cost_report"] == {"status": 200, "error_type": None}
@@ -572,3 +573,110 @@ def test_ready_needs_every_admin_read_and_every_other_check() -> None:
     out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     assert out["result"] == "not-ready"
     assert out["checks"]["cost_report_read"]["ok"] is False
+
+
+# -- diagnosing a failed Spend Limits read ----------------------------------------------------
+
+
+def test_a_kept_message_has_no_key_id_address_url_or_long_number() -> None:
+    message = (f"Key {ADMIN_KEY} of org_01AbCdEfGhIj cannot list {WS} "
+               "(request 3fa85f64-5717-4562-b3fc-2c963f66afa6, ops@example.com, "
+               "https://console.example/x?y=1, account 123456789): early access only")  # fmt: skip
+    kept = cap_drill.diagnosis(message, [ADMIN_KEY])
+    for leak in (ADMIN_KEY, "org_01AbCdEfGhIj", WS, "3fa85f64", "ops@example.com",
+                 "console.example", "123456789"):  # fmt: skip
+        assert leak not in kept
+    assert kept.endswith("early access only")
+    assert len(cap_drill.diagnosis("x" * 500, [])) == cap_drill.DIAGNOSIS_CHARS
+
+
+def spend_limits_400(message: str, code: str | None = None) -> Any:
+    error: dict[str, Any] = {"type": "invalid_request_error", "message": message}
+    if code:
+        error["code"] = code
+    body = json.dumps({"type": "error", "error": error}).encode()
+
+    def when(path: str, query: Mapping[str, str], headers: Mapping[str, str]) -> Any:
+        return (400, body) if path == cap_drill.SPEND_LIMITS else None
+
+    return when
+
+
+def test_a_failed_spend_limits_read_keeps_its_sanitized_message_and_code() -> None:
+    fake = FakeAnthropic(refuse_when=spend_limits_400(
+        f"Not available for {WS}", "organization_type_not_supported"))  # fmt: skip
+    reads = rec.admin_reads(admin(fake), NOW)
+    found = reads["spend_limits"]
+    assert found["status"] == 400
+    assert found["error_code"] == "organization_type_not_supported"
+    assert found["message"] == "Not available for [redacted]"
+    assert ADMIN_KEY not in json.dumps(reads)
+    assert WS not in json.dumps(reads)
+
+
+def test_a_code_that_is_not_a_plain_identifier_is_dropped() -> None:
+    fake = FakeAnthropic(refuse_when=spend_limits_400("no", f"code {ADMIN_KEY}"))
+    found = rec.admin_reads(admin(fake), NOW)["spend_limits"]
+    assert "error_code" not in found
+
+
+def test_access_shows_as_every_variant_failing_alike() -> None:
+    fake = FakeAnthropic(refuse_when=spend_limits_400("Listing limits is in early access"))
+    variants = rec.admin_reads(admin(fake), NOW)["spend_limits"]["variants"]
+    assert set(variants) == {"bare", "bare_version_2026_10_21", "scope_type_brackets",
+                             "limit_only"}  # fmt: skip
+    assert {v["status"] for v in variants.values()} == {400}
+    assert {v["message"] for v in variants.values()} == {"Listing limits is in early access"}
+
+
+def test_formatting_shows_as_some_variants_succeeding() -> None:
+    def when(path: str, query: Mapping[str, str], headers: Mapping[str, str]) -> Any:
+        if path == cap_drill.SPEND_LIMITS and "scope_type" in query:
+            return 400, b'{"error": {"type": "invalid_request_error", "message": "bad scope_type"}}'
+        return None
+
+    fake = FakeAnthropic(refuse_when=when)
+    found = rec.admin_reads(admin(fake), NOW)["spend_limits"]
+    assert found["status"] == 400
+    assert found["variants"]["bare"] == {"status": 200, "error_type": None}
+    assert found["variants"]["limit_only"] == {"status": 200, "error_type": None}
+    assert found["variants"]["scope_type_brackets"]["status"] == 200  # "scope_type[]" differs
+
+
+def test_the_variants_are_reads_with_the_beta_and_named_versions_only() -> None:
+    seen: list[tuple[str, str, str | None, str]] = []
+    fake = FakeAnthropic(refuse_when=spend_limits_400("no"))
+
+    def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
+             timeout: float) -> cap_drill.Response:  # fmt: skip
+        seen.append((method, url.split("?")[0], headers.get("anthropic-beta"),
+                     headers["anthropic-version"]))  # fmt: skip
+        return fake(method, url, headers, body, timeout)
+
+    rec.admin_reads(cap_drill.Admin(ADMIN_KEY, http), NOW)
+    spend = [s for s in seen if s[1].endswith(cap_drill.SPEND_LIMITS)]
+    assert len(spend) == 5  # the drill's own form, then four variants, once each
+    assert all(m == "GET" and beta == cap_drill.SPEND_BETA for m, _, beta, _ in spend)
+    assert {v for *_, v in spend} == {"2023-06-01", "2026-10-21"}
+    assert all(m == "GET" for m, *_ in seen)
+    assert fake.messages == 0
+
+
+def test_no_variant_is_tried_when_the_read_works() -> None:
+    fake = FakeAnthropic()
+    assert "variants" not in rec.admin_reads(admin(fake), NOW)["spend_limits"]
+    assert len([c for c in fake.calls if c[1] == cap_drill.SPEND_LIMITS]) == 1
+
+
+def test_an_unnamed_api_version_is_refused_before_sending() -> None:
+    fake = FakeAnthropic()
+    with pytest.raises(cap_drill.DrillError, match="not one this drill names"):
+        admin(fake).probe(cap_drill.SPEND_LIMITS, [], version="2099-01-01")
+    assert fake.calls == []
+
+
+def test_diagnosis_never_makes_a_failed_read_ready() -> None:
+    fake = FakeAnthropic(limits_status=400)
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "not-ready"
+    assert out["spend_limits_api"] == "not accessible or not verified"
