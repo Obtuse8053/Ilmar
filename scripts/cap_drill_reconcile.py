@@ -2,7 +2,8 @@
 """Read-only companion of the cap drill: an access check before it, billing reconciliation after.
 
     python3 scripts/cap_drill_reconcile.py guard           # guard job (GH_TOKEN, no secrets)
-    python3 scripts/cap_drill_reconcile.py check OUT       # CAP_DRILL_ADMIN_READ, CAP_DRILL_KEY
+    python3 scripts/cap_drill_reconcile.py presence OUT    # all three secrets, presence only
+    python3 scripts/cap_drill_reconcile.py check OUT PRESENCE  # CAP_DRILL_ADMIN_READ, CAP_DRILL_KEY
     python3 scripts/cap_drill_reconcile.py reconcile RECORD OUT   # CAP_DRILL_ADMIN_READ
     python3 scripts/cap_drill_reconcile.py post FILE       # post job (GH_TOKEN)
 
@@ -142,7 +143,7 @@ def guard(env: Mapping[str, str], get: Callable[[str, str], Any]) -> tuple[list[
             f"/repos/{up}/environments/{cap_drill.ENVIRONMENT}/deployment-branch-policies", token
         )
         rules = get(f"/repos/{up}/rules/branches/main", token)
-        problems += live_ci.check_environment(environment, policies)
+        problems += cap_drill.check_environment(environment, policies)
         problems += live_ci.check_main_rules(rules if isinstance(rules, list) else [])
         problems += live_ci.check_main_head(
             {**env, "ILMAR_EXPECTED_SHA": inputs["expected_sha"], "GITHUB_REPOSITORY": up}, get
@@ -158,15 +159,27 @@ def guard(env: Mapping[str, str], get: Callable[[str, str], Any]) -> tuple[list[
 # -- the access check (read-only; the model key reaches only the free count) ----------------
 
 
+def presence(env: Mapping[str, str]) -> dict[str, Any]:
+    """Whether each of the drill's three secrets is set: booleans, never values."""
+    problems = cap_drill.secrets_present(env)
+    return {"secrets_present": {"ok": not problems,
+                                "why": "; ".join(problems) if problems else None}}  # fmt: skip
+
+
 def access_check(
-    admin: cap_drill.Admin, model: CountOnly, key: str, now: datetime
+    admin: cap_drill.Admin,
+    model: CountOnly,
+    key: str,
+    now: datetime,
+    present: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Can the drill's preflight pass? Each item says what it found, or why not.
 
     Nothing here spends, writes, or uses the authorization. The same functions
     as the drill's preflight decide each item, so a ``ready`` here means the
     preflight's reads would succeed today (the drill re-reads all of them)."""
-    checks: dict[str, Any] = {}
+    checks: dict[str, Any] = dict(present or {"secrets_present": {"ok": False,
+                                  "why": "the presence check did not run"}})  # fmt: skip
     workspace: str | None = None
 
     def attempt(name: str, action: Callable[[], Any]) -> Any:
@@ -339,7 +352,7 @@ def main(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("stage", choices=("guard", "check", "reconcile", "post"))
+    parser.add_argument("stage", choices=("guard", "presence", "check", "reconcile", "post"))
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
     env = dict(os.environ if environ is None else environ)
@@ -355,12 +368,18 @@ def main(
             print("Read-only; the environment and main are protected as required.")
             return 0
         inputs = read_inputs(env)
-        if args.stage == "check":
+        if args.stage == "presence":
             if inputs["mode"] != "check":
+                raise cap_drill.DrillError("refused: not an access check")
+            write(Path(args.paths[0]), presence(env), secrets)
+            return 0
+        if args.stage == "check":
+            if inputs["mode"] != "check" or cap_drill.GITHUB_ENV in env:
                 raise cap_drill.DrillError("refused: not an access check")
             key = cap_drill.secret(env, cap_drill.KEY_ENV)
             admin = cap_drill.Admin(cap_drill.secret(env, cap_drill.ADMIN_ENV), http)
-            out = access_check(admin, CountOnly(key, http), key, now())
+            found = json.loads(Path(args.paths[1]).read_text()) if len(args.paths) > 1 else None
+            out = access_check(admin, CountOnly(key, http), key, now(), found)
             out |= {"run": cap_drill.run_url(env), "expected_sha": inputs["expected_sha"]}
             print(write(Path(args.paths[0]), out, secrets))
             return 0

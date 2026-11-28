@@ -29,6 +29,7 @@ from unit.test_cap_drill import (
     ADMIN_KEY,
     KEY,
     NOW,
+    SECRETS,
     SHA,
     WS,
     FakeAnthropic,
@@ -184,9 +185,38 @@ def test_the_record_must_be_that_runs_record_of_that_commit(
 # -- the access check ------------------------------------------------------------------------
 
 
+PRESENT = rec.presence(SECRETS)
+
+
+def test_presence_reports_booleans_never_values() -> None:
+    assert PRESENT == {"secrets_present": {"ok": True, "why": None}}
+    missing = rec.presence({k: v for k, v in SECRETS.items() if k != cap_drill.GITHUB_ENV})
+    assert missing["secrets_present"]["ok"] is False
+    assert cap_drill.GITHUB_ENV in missing["secrets_present"]["why"]
+    assert not any(v in json.dumps(missing) for v in SECRETS.values())
+
+
+@pytest.mark.parametrize("present", [None, "missing"])
+def test_the_access_check_is_not_ready_without_all_three_secrets(present: str | None) -> None:
+    fake = FakeAnthropic(limit="100")
+    found = None if present is None else rec.presence({cap_drill.KEY_ENV: KEY})
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, found)
+    assert out["result"] == "not-ready"
+    assert out["checks"]["secrets_present"]["ok"] is False
+    assert out["spend_limits_api"] == "accessible"  # still answered
+
+
+def test_the_check_stage_never_holds_the_github_token(tmp_path: Path) -> None:
+    fake = FakeAnthropic()
+    code = rec.main(["check", str(tmp_path / "o.json")],
+                    environ=env("check") | SECRETS, http=fake, now=lambda: NOW)  # fmt: skip
+    assert code == 1
+    assert fake.calls == []
+
+
 def test_the_access_check_is_ready_with_a_one_dollar_limit_and_pays_nothing() -> None:
     fake = FakeAnthropic(limit="100")
-    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW)
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     assert out["result"] == "ready"
     assert out["spend_limits_api"] == "accessible"
     assert out["checks"]["spend_limit_read"]["accepted_monthly_limit_usd"] == "$1.0000"
@@ -210,7 +240,7 @@ def test_the_access_check_is_ready_with_a_one_dollar_limit_and_pays_nothing() ->
     ],
 )
 def test_the_access_check_reports_what_is_missing(fake: FakeAnthropic, failed: str) -> None:
-    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW)
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     assert out["result"] == "not-ready"
     assert out["checks"][failed]["ok"] is False
     assert fake.messages == 0
@@ -276,18 +306,26 @@ def test_inputs(given: dict[str, str], says: str) -> None:
         rec.read_inputs(env("check", CAP_DRILL_DRILL_RUN_ID=RUN))
 
 
-def github_get(*, run: dict[str, Any] | None = None, reached: bool = True) -> Any:
-    environment = {"protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
-                   "reviewers": [{"type": "User"}]}], "can_admins_bypass": False,
-                   "deployment_branch_policy": {"protected_branches": False,
-                                                "custom_branch_policies": True}}  # fmt: skip
+def github_get(
+    *,
+    run: dict[str, Any] | None = None,
+    reached: bool = True,
+    environment: dict[str, Any] | None = None,
+) -> Any:
+    found_environment = environment or {
+        # reviewers configured anyway are still accepted
+        "protection_rules": [{"type": "required_reviewers", "prevent_self_review": True,
+                              "reviewers": [{"type": "User"}]}],
+        "can_admins_bypass": False,
+        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+    }  # fmt: skip
     drill = {"path": cap_drill.WORKFLOW_FILE, "head_branch": "main", "event": "workflow_dispatch",
              "repository": {"full_name": "Obtuse8053/Ilmar"}, "status": "completed",
              "head_sha": SHA} | (run or {})  # fmt: skip
 
     def get(path: str, token: str) -> Any:
         if path.endswith("/environments/cap-drill"):
-            return environment
+            return found_environment
         if path.endswith("/deployment-branch-policies"):
             return {"branch_policies": [{"name": "main", "type": "branch"}]}
         if path.endswith("/rules/branches/main"):
@@ -313,6 +351,29 @@ def context(mode: str) -> dict[str, str]:
         "GITHUB_WORKFLOW_SHA": SHA, "GH_TOKEN": "t",
         "GITHUB_WORKFLOW_REF": f"Obtuse8053/Ilmar/{rec.WORKFLOW_FILE}@refs/heads/main",
     }  # fmt: skip
+
+
+def test_the_guard_accepts_the_single_maintainer_environment() -> None:
+    no_reviewers = {"protection_rules": [], "can_admins_bypass": False,
+                    "deployment_branch_policy": {"protected_branches": False,
+                                                 "custom_branch_policies": True}}  # fmt: skip
+    assert rec.guard(context("check"), github_get(environment=no_reviewers)) == ([], "")
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"can_admins_bypass": True}, "bypass"),
+        ({"deployment_branch_policy": {"protected_branches": True,
+                                       "custom_branch_policies": False}}, "selected branches"),
+    ],
+)  # fmt: skip
+def test_the_guard_refuses_an_unprotected_environment(change: dict[str, Any], says: str) -> None:
+    found = {"protection_rules": [], "can_admins_bypass": False,
+             "deployment_branch_policy": {"protected_branches": False,
+                                          "custom_branch_policies": True}} | change  # fmt: skip
+    problems, _ = rec.guard(context("check"), github_get(environment=found))
+    assert any(says in p for p in problems), problems
 
 
 def test_the_guard_passes_for_a_finished_drill_that_spent() -> None:
@@ -355,8 +416,12 @@ def test_the_workflow_pays_nothing_and_never_touches_the_marker() -> None:
     assert "\npermissions: {}\n" in WORKFLOW
     assert "continue-on-error" not in WORKFLOW
     assert WORKFLOW.count("environment: cap-drill") == 1
-    assert set(SECRET.findall(WORKFLOW)) == {"CAP_DRILL_ADMIN_READ", "CAP_DRILL_KEY"}
-    assert "CAP_DRILL_GITHUB_TOKEN" not in WORKFLOW
+    assert set(SECRET.findall(WORKFLOW)) == set(cap_drill.SECRET_ENVS)
+    blocks = re.split(r"\n      - (?=name: |uses: |if: )", WORKFLOW)
+    with_token = [b for b in blocks if "secrets.CAP_DRILL_GITHUB_TOKEN" in b]
+    assert len(with_token) == 1  # the presence-only step, in check mode
+    assert "presence" in with_token[0]
+    assert "if: inputs.mode == 'check'" in with_token[0]
     assert "cap_drill.py" not in WORKFLOW  # never a drill stage
     source = (ROOT / "scripts" / "cap_drill_reconcile.py").read_text()
     assert "MESSAGES" not in source.replace("cap_drill.MESSAGES", "")  # only CountOnly refuses
@@ -366,9 +431,9 @@ def test_the_workflow_pays_nothing_and_never_touches_the_marker() -> None:
 def test_the_model_key_reaches_only_the_access_check() -> None:
     blocks = re.split(r"\n      - (?=name: |uses: |if: )", WORKFLOW)
     with_key = [b for b in blocks if "secrets.CAP_DRILL_KEY" in b]
-    assert len(with_key) == 1
-    assert "Access check" in with_key[0]
-    assert "if: inputs.mode == 'check'" in with_key[0]
+    assert len(with_key) == 2  # presence only, and the access check
+    assert all("if: inputs.mode == 'check'" in b for b in with_key)
+    assert any("Access check" in b for b in with_key)
     reconcile = [b for b in blocks if "Reconcile the drill's billing" in b]
     assert len(reconcile) == 1
     assert "CAP_DRILL_KEY" not in reconcile[0]

@@ -2,10 +2,13 @@ name: Cap drill access check and billing reconciliation (read-only)
 
 # The read-only companion of cap-drill.yml (#93, docs/operations/cap-drill-workflow.md §6a).
 #
-# mode `check`, before the drill: can the drill's preflight pass today? It reads
-#   the workspace, the key's binding (one free token count), the Spend Limits API
-#   (is it accessible to the organization?), the accepted monthly limit and the
-#   cost report. No paid request; the one-time authorization is not used.
+# mode `check`, before the drill: can the drill's preflight pass today? It checks
+#   that all three secrets are present (presence only), and reads the workspace,
+#   the key's binding (one free token count), the Spend Limits API (is it
+#   accessible to the organization?), the accepted monthly limit and the cost
+#   report. No paid request; the one-time authorization is not used.
+# The environment is the drill's single-maintainer `cap-drill`: no required
+# reviewers, no administrator bypass, `main` only; the guard refuses otherwise.
 # mode `reconcile`, after a drill whose billing was still pending: it reads
 #   the cost report again for the drill's month and settles the billing of that
 #   drill's own record (downloaded from the drill run). It has no model key.
@@ -88,12 +91,19 @@ jobs:
           run-id: ${{ env.CAP_DRILL_DRILL_RUN_ID }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/drill-record
+      - name: Secrets present (check only; presence, never values)
+        if: inputs.mode == 'check'
+        env:
+          CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
+          CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
+          CAP_DRILL_GITHUB_TOKEN: ${{ secrets.CAP_DRILL_GITHUB_TOKEN }}
+        run: exec python3 scripts/cap_drill_reconcile.py presence "$RUNNER_TEMP/presence.json"
       - name: Access check (read-only, free token count only)
         if: inputs.mode == 'check'
         env:
           CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
           CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
-        run: exec python3 scripts/cap_drill_reconcile.py check "$RUNNER_TEMP/out/cap-drill-read.json"
+        run: exec python3 scripts/cap_drill_reconcile.py check "$RUNNER_TEMP/out/cap-drill-read.json" "$RUNNER_TEMP/presence.json"
       - name: Reconcile the drill's billing (read-only, no model key)
         if: inputs.mode == 'reconcile'
         env:

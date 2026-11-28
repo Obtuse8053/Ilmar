@@ -255,6 +255,7 @@ neither uses the one-time authorization.**
 - **`check`, before the drill.** It answers whether the drill's preflight
   would pass today, and above all whether the organization can use the Spend
   Limits API. It checks:
+  - all three secrets are present (a separate step; presence only);
   - the workspace exists;
   - the key's binding, by one free token count and by the Admin API's key
     list;
