@@ -13,9 +13,10 @@ name: Provider cap drill through Ilmar (one time, manual)
 #    started a paid step.
 # 2. `prepare` (no secrets): the hash-locked wheels and the digest-pinned agent
 #    image, as live.yml prepares them.
-# 3. `drill` (the environment, after a required reviewer approves): checks the
-#    context before any secret; then, in order, each step running only if the
-#    one before it succeeded:
+# 3. `drill` (the `cap-drill` environment: no administrator bypass, `main`
+#    only; set up for a single maintainer, without required reviewers): checks
+#    the context before any secret and that all three secrets are present; then,
+#    in order, each step running only if the one before it succeeded:
 #    - Preflight (§3): Admin API GETs and one free token count. Spend-limit
 #      read access, the workspace, the key's workspace, the limit and
 #      month-to-date cost. A stop here spends nothing and leaves the one-time
@@ -145,6 +146,12 @@ jobs:
           ILMAR_IMAGE_ID: ${{ needs.prepare.outputs.image_id }}
           ILMAR_IMAGE_SHA256: ${{ needs.prepare.outputs.archive_sha256 }}
         run: python3 scripts/cap_drill.py load-images "$RUNNER_TEMP/drill-inputs/claude-code.tar"
+      - name: Check that all three secrets are present (presence only)
+        env:
+          CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
+          CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
+          CAP_DRILL_GITHUB_TOKEN: ${{ secrets.CAP_DRILL_GITHUB_TOKEN }}
+        run: exec python3 scripts/cap_drill.py secrets-present
       - name: Preflight (§3, read-only, no paid request)
         env:
           CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}

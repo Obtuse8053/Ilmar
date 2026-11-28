@@ -980,6 +980,49 @@ def read_inputs(env: Mapping[str, str]) -> dict[str, Any]:
     return inputs
 
 
+def check_environment(environment: Mapping[str, Any], policies: Mapping[str, Any]) -> list[str]:
+    """The `cap-drill` environment, as set up for a single maintainer.
+
+    Required reviewers are optional: with one maintainer, a reviewer who may not
+    approve their own run would block every run. What the environment must
+    hold instead, because its secrets are released to any job it admits:
+
+    * **no administrator bypass**, so its rules bind everyone;
+    * **deployments from `main` only** (selected branches, exactly `main`).
+
+    The other gates do not depend on reviewers: a manual dispatch on main at
+    the reviewed SHA, the maintainer's written authorization on #93, the
+    one-time marker, and main changing only through pull requests."""
+    problems = []
+    if environment.get("can_admins_bypass") is not False:
+        problems.append("administrators can bypass the environment's rules")
+    branch = environment.get("deployment_branch_policy") or {}
+    if branch != {"protected_branches": False, "custom_branch_policies": True}:
+        problems.append("deployments are not limited to selected branches")
+    allowed = [(p.get("name"), p.get("type", "branch")) for p in
+               policies.get("branch_policies") or [] if isinstance(p, Mapping)]  # fmt: skip
+    if allowed != [("main", "branch")]:
+        problems.append(f"the allowed branches must be exactly main, not {allowed}")
+    return problems
+
+
+def secrets_present(env: Mapping[str, str]) -> list[str]:
+    """All three environment secrets exist, before anything is paid for.
+
+    Presence only: nothing is sent, printed or kept. Without this check, a
+    missing GitHub token would be found only after the cap was reached."""
+    problems = []
+    values = []
+    for name in SECRET_ENVS:
+        try:
+            values.append(secret(env, name))
+        except DrillError as error:
+            problems.append(str(error))
+    if len(values) == len(SECRET_ENVS) and len(set(values)) != len(values):
+        problems.append("two of the environment's secrets are the same value")
+    return problems
+
+
 def check_context(env: Mapping[str, str], inputs: Mapping[str, Any]) -> list[str]:
     problems = []
     if env.get("GITHUB_ACTIONS") != "true":
@@ -1087,7 +1130,7 @@ def guard(env: Mapping[str, str], get: Callable[[str, str], Any], now: datetime)
             f"/repos/{UPSTREAM}/environments/{ENVIRONMENT}/deployment-branch-policies", token
         )
         rules = get(f"/repos/{UPSTREAM}/rules/branches/main", token)
-        problems += live_ci.check_environment(environment, policies)
+        problems += check_environment(environment, policies)
         problems += live_ci.check_main_rules(rules if isinstance(rules, list) else [])
         problems += live_ci.check_main_head({**env, "ILMAR_EXPECTED_SHA": inputs["expected_sha"],
                                              "GITHUB_REPOSITORY": UPSTREAM}, get)  # fmt: skip
@@ -1133,6 +1176,7 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument("stage", choices=("guard", "mark", "prepare", "drill-context",
+                        "secrets-present",
                         "load-images", "preflight", "exhaust", "through-ilmar", "actual-cost",
                         "finish", "post"))  # fmt: skip
     parser.add_argument("path", nargs="?")
@@ -1164,6 +1208,11 @@ def main(
             if problems:
                 raise DrillError("; ".join(problems))
             print("Running the authorized commit.")
+            return 0
+        if args.stage == "secrets-present":
+            if problems := secrets_present(env):
+                raise DrillError("; ".join(problems))
+            print("All three environment secrets are present.")
             return 0
         if args.stage == "load-images":
             live_ci.load_images(Path(args.path), {**env, "ILMAR_TEST_CLAUDE_VERSION":
