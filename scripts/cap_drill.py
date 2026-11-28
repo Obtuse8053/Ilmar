@@ -368,6 +368,11 @@ class Model:
         self._key = key
         self._http = http
 
+    @property
+    def key(self) -> str:
+        """For redaction only: never sent anywhere but the two model paths."""
+        return self._key
+
     def post(self, path: str, payload: Mapping[str, Any]) -> Response:
         if path not in MODEL_PATHS:
             raise DrillError(f"refused: {path} is not a call this drill makes")
@@ -685,9 +690,10 @@ def key_binding(model: Model, name: str) -> str:
         COUNT_TOKENS, {"model": name, "messages": [{"role": "user", "content": PROBE}]}
     )
     if status != 200:
-        kind, _ = error_of(body)
+        kind, message = error_of(body)
+        kind = kind if ERROR_TYPE.fullmatch(kind) else "other"
         raise StopError("cap-unverified", f"the key's workspace could not be read: HTTP "
-                        f"{status} ({kind})")  # fmt: skip
+                        f"{status} ({kind}): {diagnosis(message, [model.key])}")  # fmt: skip
     workspace = headers.get(WORKSPACE_HEADER, "")
     if not re.fullmatch(r"wrkspc_[A-Za-z0-9]{1,64}", workspace):
         raise StopError("cap-unverified", f"the provider did not report {KEY_ENV}'s workspace")
@@ -1049,9 +1055,19 @@ def through_ilmar(
     inputs: Mapping[str, Any],
     state: Mapping[str, Any],
     work: Path,
+    refused: bool | None = None,
+    ilmar_limit_cents: Decimal | None = None,
+    before_run: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
-    """§5: one labelled issue, ``ilmar run --once`` twice, ``ilmar budget``; then clean up."""
-    if (state.get("exhaust") or {}).get("end") != "spend-limit-refused":
+    """§5: one labelled issue, ``ilmar run --once`` twice, ``ilmar budget``; then clean up.
+
+    ``refused``, when given, replaces the drill's own condition (the cap
+    refused directly in §4): the second, refusal-only test establishes it with
+    a free call instead. ``before_run`` runs just before the first pass and
+    may raise to stop it (that test checks the refusal once more).
+    ``ilmar_limit_cents`` sets Ilmar's own budget (default: the workspace limit)."""
+    ready = (state.get("exhaust") or {}).get("end") == "spend-limit-refused"
+    if not (ready if refused is None else refused):
         raise DrillError("refused: the cap was not reached directly, so Ilmar does not run")
     key, token = secret(env, KEY_ENV), secret(env, GITHUB_ENV)
     issue = int(inputs["issue"])
@@ -1067,7 +1083,8 @@ def through_ilmar(
     config = work / "ilmar.cap-drill.toml"
     config.write_text(drill_config(
         GATE1_CONFIG.read_text(), state_dir=state_dir, repository_id=int(repository["id"]),
-        model=inputs["model"], limit_cents=Decimal(state["preflight"]["limit_cents"]),
+        model=inputs["model"],
+        limit_cents=ilmar_limit_cents or Decimal(state["preflight"]["limit_cents"]),
         reserve_cents=Decimal(inputs["ilmar_reserve_cents"]),
     ))  # fmt: skip
     child = {name: env[name] for name in ("PATH", "HOME", "XDG_RUNTIME_DIR", "PYTHONPATH",
@@ -1084,6 +1101,8 @@ def through_ilmar(
     if code != 0:
         raise DrillError(f"the drill configuration is invalid: {output}")
     out: dict[str, Any] = {}
+    if before_run is not None:
+        before_run()  # may raise: then nothing is labelled and Ilmar does not run
     github(http, token, "POST", f"/repos/{DISPOSABLE}/issues/{issue}/labels", {"labels": [READY]})
     try:
         out["run1_exit"], out["run1_output"] = call("run", "--once")

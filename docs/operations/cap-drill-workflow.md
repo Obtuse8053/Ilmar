@@ -385,3 +385,56 @@ is written and before it is posted.
 - Review the record.
 - If the result is `cap-enforced-through-ilmar`, the maintainer may tick
   Gate 1's cap-drill item on #93. Nothing else in Gate 1 changes.
+
+## 9. The second test: Ilmar against a refusal already in force
+
+*Prepared 2026-11-28 after the first drill (run 46153946879).* That drill
+sent 60 requests and stopped at its own request cap without a refusal: the
+Console limit acted only minutes later. The workspace is now past its USD
+1.00 limit, and a free token count with its key fails with HTTP 400. The
+second test uses exactly that state. It is in
+`.github/workflows/cap-drill-refusal.yml` and `scripts/cap_drill_refusal.py`,
+with offline tests in `tests/unit/test_cap_drill_refusal.py`.
+
+- **No paid request of its own.** A free token count with `CAP_DRILL_KEY`
+  must be refused, and Ilmar's own classifier must call the refusal a spend
+  or usage limit. If the call succeeds, or fails for any other reason, the
+  test stops (`not-refused`) before the marker, and nothing is spent. The
+  sanitized message is recorded, which answers what the provider says.
+- **Checked again just before Ilmar.** The same free call runs again
+  immediately before the issue is labelled and Ilmar starts. If the refusal
+  has lifted, Ilmar does not run.
+- **Ilmar's coordinator, as in §5:**
+  - the Gate 1 configuration, with `max_turns = 1` and Claude Haiku 4.5;
+  - Ilmar's own budget at USD 0.10, which is accounting, not provider spend;
+  - `ilmar run --once` must record `provider-refused` and suspend with
+    `provider-cap`;
+  - `ilmar budget` must exit 78;
+  - a second `ilmar run --once` must exit 78 and start nothing;
+  - no change request may be opened.
+- **A separate authorization.** It is a new #93 comment, by `OWNER`,
+  unedited and at most seven days old, that does not also authorize the
+  first drill:
+
+      cap-drill-refusal: authorize <expected_sha> workspace=ilmar-cap-test allowance=<USD, at most 0.25> after=46153946879
+      cap-drill: attest workspace=ilmar-cap-test workspace_limit=1.00 workspace_spent=<read> org_limit=<read> org_spent=<read> resets=2026-12-01 observed=<UTC>
+
+  The attestation must be fresh (24 hours, this month) and must show the
+  workspace **at or past** its limit (at most USD 1.00).
+- **The first drill is untouched.** Its marker must still be on #93 exactly as
+  posted, and nothing reads or writes its record or its workflow. This test
+  has its own marker, `cap-drill-refusal: started <run>`. It is posted only
+  after every free check, and refuses a second run of this test.
+- **The allowance: at most USD 0.25, expected USD 0.00.** The worst case is
+  the refusal lifting in the seconds between the second free check and
+  Claude Code's one request. That one turn would then be billed: a few cents
+  of input, and output that Claude Code itself bounds. This allowance is
+  **not a technical cap**: in Gate 1 mode Ilmar does not meter the agent's
+  provider spend. It is checked against the cost report afterwards, and
+  above it is a final `overshoot`.
+- **Billing** is settled only by a cost report read at least a day after the
+  test, because a lagging report also shows nothing. Sooner, it is
+  `pending`.
+- **The result** is `refusal-handled-by-ilmar`, `ilmar-check-failed`,
+  `not-refused`, `inconclusive` (including an overshoot) or
+  `cap-unverified`. It is recorded and posted on #93.
