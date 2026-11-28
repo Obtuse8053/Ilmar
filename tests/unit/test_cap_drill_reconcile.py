@@ -719,3 +719,35 @@ def test_without_the_workspace_the_check_is_not_ready() -> None:
                                   cap_drill.WORKSPACES: (403, b"{}")})  # fmt: skip
     out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     assert out["result"] == "not-ready"
+
+
+# -- the test issue, checked ahead of the drill ------------------------------------------------
+
+
+def test_presence_also_checks_the_test_issue_when_given(tmp_path: Path) -> None:
+    from unit.test_cap_drill import READY_ISSUE, TOKEN, disposable_http
+
+    out = tmp_path / "p.json"
+    code = rec.main(["presence", str(out)], environ=env("check", CAP_DRILL_ISSUE="7") | SECRETS,
+                    http=disposable_http(READY_ISSUE))  # fmt: skip
+    assert code == 0
+    found = json.loads(out.read_text())
+    assert found["disposable_issue"] == {"ok": True, "issue": 7, "why": None}
+    assert TOKEN not in out.read_text()
+    code = rec.main(["presence", str(out)], environ=env("check", CAP_DRILL_ISSUE="7") | SECRETS,
+                    http=disposable_http(READY_ISSUE | {"state": "closed"}))  # fmt: skip
+    assert json.loads(out.read_text())["disposable_issue"]["ok"] is False
+
+
+def test_a_failed_issue_check_makes_the_check_not_ready() -> None:
+    fake = FakeAnthropic(refused={cap_drill.SPEND_LIMITS: ORG_TYPE}, other_spent="33")
+    present = PRESENT | {"disposable_issue": {"ok": False, "issue": 7, "why": "not open"}}
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, present)
+    assert out["result"] == "not-ready"
+
+
+def test_the_issue_input_is_only_a_number_and_only_for_check() -> None:
+    with pytest.raises(cap_drill.DrillError, match="issue"):
+        rec.read_inputs(env("check", CAP_DRILL_ISSUE="7; rm"))
+    with pytest.raises(cap_drill.DrillError, match="issue"):
+        rec.read_inputs(env("reconcile", CAP_DRILL_ISSUE="7"))

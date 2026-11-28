@@ -34,6 +34,11 @@ on:
         required: false
         type: string
         default: ""
+      issue:
+        description: "For check only (optional): the ilmar-disposable test issue to check with its token"
+        required: false
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -46,6 +51,7 @@ env:
   CAP_DRILL_RECONCILE_MODE: ${{ inputs.mode }}
   CAP_DRILL_EXPECTED_SHA: ${{ inputs.expected_sha }}
   CAP_DRILL_DRILL_RUN_ID: ${{ inputs.drill_run_id }}
+  CAP_DRILL_ISSUE: ${{ inputs.issue }}
 
 jobs:
   guard:
@@ -91,7 +97,7 @@ jobs:
           run-id: ${{ env.CAP_DRILL_DRILL_RUN_ID }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/drill-record
-      - name: Secrets present (check only; presence, never values)
+      - name: Secrets present, and the test issue if given (check only; reads only)
         if: inputs.mode == 'check'
         env:
           CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}

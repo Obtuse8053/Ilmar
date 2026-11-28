@@ -69,6 +69,7 @@ def read_inputs(env: Mapping[str, str]) -> dict[str, str]:
         "mode": env.get("CAP_DRILL_RECONCILE_MODE", ""),
         "expected_sha": env.get("CAP_DRILL_EXPECTED_SHA", ""),
         "drill_run_id": env.get("CAP_DRILL_DRILL_RUN_ID", ""),
+        "issue": env.get("CAP_DRILL_ISSUE", ""),
     }
     problems = []
     if inputs["mode"] not in MODES:
@@ -79,6 +80,8 @@ def read_inputs(env: Mapping[str, str]) -> dict[str, str]:
         problems.append("drill_run_id must be the cap drill's run ID")
     if inputs["mode"] == "check" and inputs["drill_run_id"]:
         problems.append("drill_run_id is only for mode reconcile")
+    if inputs["issue"] and (inputs["mode"] != "check" or not RUN_ID.fullmatch(inputs["issue"])):
+        problems.append("issue is a number, and only for mode check")
     if problems:
         raise cap_drill.DrillError("; ".join(problems))
     return inputs
@@ -460,7 +463,21 @@ def main(
         if args.stage == "presence":
             if inputs["mode"] != "check":
                 raise cap_drill.DrillError("refused: not an access check")
-            write(Path(args.paths[0]), presence(env), secrets)
+            checked = presence(env)
+            if inputs["issue"]:
+                # The drill's own free check of the test issue and its token (§5's
+                # reads), here before the drill is authorized at all.
+                try:
+                    token = cap_drill.secret(env, cap_drill.GITHUB_ENV)
+                    problems = cap_drill.check_disposable(http, token, int(inputs["issue"]))
+                except cap_drill.DrillError as error:
+                    problems = [str(error)]
+                checked["disposable_issue"] = {
+                    "ok": not problems,
+                    "issue": int(inputs["issue"]),
+                    "why": cap_drill.redact("; ".join(problems), secrets) if problems else None,
+                }
+            write(Path(args.paths[0]), checked, secrets)
             return 0
         if args.stage == "check":
             if inputs["mode"] != "check" or cap_drill.GITHUB_ENV in env:

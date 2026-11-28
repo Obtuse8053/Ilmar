@@ -248,6 +248,15 @@ Gate 1 file with exactly these changes, each checked:
 
 The Admin key never reaches Ilmar's environment.
 
+**The issue and its token are checked before anything is paid.** After the
+free preflight and before the one-time marker, a read-only step checks that
+`CAP_DRILL_GITHUB_TOKEN` can read `ilmar-disposable`, the test issue and its
+pull requests, and that the issue is the maintainer's own, open, not a pull
+request, and has no `ilmar:` label. Otherwise the run stops with the
+authorization unused. Whether the token may also write labels, comments and
+pull requests cannot be checked without writing. The free `check` mode
+(§6a) runs the same check ahead of time when given the issue number.
+
 ## 6. Costs: estimated and actual, reported apart
 
 - **Estimated:** each successful request's `usage` at the allow-listed prices.

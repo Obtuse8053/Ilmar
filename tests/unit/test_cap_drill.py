@@ -634,6 +634,8 @@ class Issue93:
         self.comments: list[dict[str, Any]] = (
             [{"body": f"{cap_drill.MARKER} https://x/runs/9"}] if marked_elsewhere else []
         )
+        self.issue: dict[str, Any] = {"state": "open", "user": {"login": "Obtuse8053"},
+                                      "labels": []}  # fmt: skip
 
     def get(self, path: str, token: str) -> Any:
         if "/issues/93/comments" in path:
@@ -642,13 +644,23 @@ class Issue93:
             return {"workflow_runs": []}
         raise AssertionError(path)
 
+    def disposable(self, path: str) -> Any:
+        if path.endswith("/issues/7"):
+            return self.issue
+        if path.endswith("/pulls"):
+            return []
+        return {"id": 4242}
+
     def route(self, fake: FakeAnthropic) -> cap_drill.Http:
         def http(
             method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float
         ) -> cap_drill.Response:
             if url.startswith("https://api.github.com/"):
-                assert (method, urllib.parse.urlsplit(url).path) == (
-                    "POST", "/repos/Obtuse8053/Ilmar/issues/93/comments")  # fmt: skip
+                path = urllib.parse.urlsplit(url).path
+                if method == "GET" and path.startswith(f"/repos/{cap_drill.DISPOSABLE}"):
+                    assert headers["Authorization"] == f"Bearer {TOKEN}"
+                    return 200, {}, json.dumps(self.disposable(path)).encode()
+                assert (method, path) == ("POST", "/repos/Obtuse8053/Ilmar/issues/93/comments")
                 self.comments.append(json.loads(body or b"{}"))
                 return 201, {}, b"{}"
             return fake(method, url, headers, body, timeout)
@@ -661,7 +673,8 @@ def test_the_main_flow_reaches_the_cap_and_reports_costs_apart(tmp_path: Path) -
     issue = Issue93()
     state = tmp_path / "state.json"
     env = DISPATCH | {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY,
-                      "GH_TOKEN": "t", "GITHUB_RUN_ID": "10"}  # fmt: skip
+                      cap_drill.GITHUB_ENV: TOKEN, "GH_TOKEN": "t",
+                      "GITHUB_RUN_ID": "10"}  # fmt: skip
 
     def main(*argv: str) -> int:
         return cap_drill.main([*argv, "--state", str(state)], environ=env,
@@ -671,6 +684,7 @@ def test_the_main_flow_reaches_the_cap_and_reports_costs_apart(tmp_path: Path) -
     assert main("preflight") == 0
     assert main("exhaust") == 1  # not yet marked: refused
     assert fake.messages == 0
+    assert main("disposable") == 0
     assert main("mark") == 0
     assert [c["body"] for c in issue.comments] == [
         f"{cap_drill.MARKER} https://github.com/Obtuse8053/Ilmar/actions/runs/10"]  # fmt: skip
@@ -695,7 +709,8 @@ def test_the_mark_refuses_when_another_run_marked_first(tmp_path: Path) -> None:
     issue = Issue93(marked_elsewhere=True)
     state = tmp_path / "state.json"
     env = DISPATCH | {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY,
-                      "GH_TOKEN": "t", "GITHUB_RUN_ID": "10"}  # fmt: skip
+                      cap_drill.GITHUB_ENV: TOKEN, "GH_TOKEN": "t",
+                      "GITHUB_RUN_ID": "10"}  # fmt: skip
 
     def main(*argv: str) -> int:
         return cap_drill.main([*argv, "--state", str(state)], environ=env,
@@ -881,13 +896,15 @@ def test_the_main_flow_stays_pending_while_the_report_lags(tmp_path: Path) -> No
     issue = Issue93()
     state = tmp_path / "state.json"
     env = DISPATCH | {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY,
-                      "GH_TOKEN": "t", "GITHUB_RUN_ID": "10"}  # fmt: skip
+                      cap_drill.GITHUB_ENV: TOKEN, "GH_TOKEN": "t",
+                      "GITHUB_RUN_ID": "10"}  # fmt: skip
 
     def main(*argv: str) -> int:
         return cap_drill.main([*argv, "--state", str(state)], environ=env,
                               http=issue.route(fake), get=issue.get, now=lambda: NOW)  # fmt: skip
 
     assert main("preflight") == 0
+    assert main("disposable") == 0
     assert main("mark") == 0
     assert main("exhaust") == 0
     billed = fake.charged
@@ -1018,13 +1035,16 @@ def test_secrets_reach_only_the_steps_that_need_them() -> None:
     expected = {
         "Check that all three secrets are present (presence only)": set(cap_drill.SECRET_ENVS),
         "Preflight (§3, read-only, no paid request)": {"CAP_DRILL_ADMIN_READ", "CAP_DRILL_KEY"},
+        "Check the disposable issue and token (read-only, no paid request)": {
+            "CAP_DRILL_GITHUB_TOKEN"
+        },
         "Reach the cap (§4)": {"CAP_DRILL_KEY"},
         "Ilmar's coordinator (§5)": {"CAP_DRILL_KEY", "CAP_DRILL_GITHUB_TOKEN"},
         "Actual cost (§6, read-only)": {"CAP_DRILL_ADMIN_READ"},
     }
     found = {name: set(SECRET.findall(block)) for name, block in steps().items()}
     assert {name: s for name, s in found.items() if s} == expected
-    assert len(SECRET.findall(WORKFLOW)) == 9
+    assert len(SECRET.findall(WORKFLOW)) == 10
 
 
 def test_no_input_is_expanded_in_a_shell() -> None:
@@ -1304,3 +1324,75 @@ def test_the_preflight_stage_reads_the_attestation_from_the_state(tmp_path: Path
     assert cap_drill.main(["preflight", "--state", str(state)], environ=env, http=fake,
                           now=lambda: NOW) == 0  # fmt: skip
     assert json.loads(state.read_text())["preflight"]["cap_source"] == "maintainer-attestation"
+
+
+# -- the disposable issue and its token, checked before anything is paid ----------------------
+
+
+def disposable_http(issue: dict[str, Any], status: int = 200) -> cap_drill.Http:
+    def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
+             timeout: float) -> cap_drill.Response:  # fmt: skip
+        assert method == "GET"  # reads only
+        assert headers["Authorization"] == f"Bearer {TOKEN}"
+        if status != 200:
+            return status, {}, b'{"message": "Resource not accessible"}'
+        path = urllib.parse.urlsplit(url).path
+        if path.endswith("/issues/7"):
+            return 200, {}, json.dumps(issue).encode()
+        return 200, {}, b"[]" if path.endswith("/pulls") else b'{"id": 4242}'
+
+    return http
+
+
+READY_ISSUE = {"state": "open", "user": {"login": "Obtuse8053"}, "labels": []}
+
+
+def test_a_ready_issue_and_token_pass() -> None:
+    assert cap_drill.check_disposable(disposable_http(READY_ISSUE), TOKEN, 7) == []
+
+
+@pytest.mark.parametrize(
+    ("issue", "status", "says"),
+    [
+        (READY_ISSUE | {"state": "closed"}, 200, "not open"),
+        (READY_ISSUE | {"pull_request": {}}, 200, "pull request"),
+        (READY_ISSUE | {"user": {"login": "someone"}}, 200, "not the maintainer's"),
+        (READY_ISSUE | {"labels": [{"name": "ilmar:failed"}]}, 200, "ilmar: label"),
+        (READY_ISSUE, 403, "cannot read"),
+        (READY_ISSUE, 404, "cannot read"),
+    ],
+)
+def test_an_unready_issue_or_token_is_found_before_spending(
+    issue: dict[str, Any], status: int, says: str
+) -> None:
+    problems = cap_drill.check_disposable(disposable_http(issue, status), TOKEN, 7)
+    assert any(says in p for p in problems), problems
+    assert TOKEN not in json.dumps(problems)
+
+
+def test_the_mark_waits_for_the_disposable_check(tmp_path: Path) -> None:
+    fake = FakeAnthropic(limit="100")
+    issue = Issue93()
+    issue.issue = READY_ISSUE | {"state": "closed"}
+    state = tmp_path / "state.json"
+    env = DISPATCH | SECRETS | {"GH_TOKEN": "t", "GITHUB_RUN_ID": "10"}
+
+    def main(*argv: str) -> int:
+        return cap_drill.main([*argv, "--state", str(state)], environ=env,
+                              http=issue.route(fake), get=issue.get, now=lambda: NOW)  # fmt: skip
+
+    assert main("disposable") == 1  # before the preflight: refused
+    assert main("preflight") == 0
+    assert main("mark") == 1  # not yet checked
+    assert main("disposable") == 1  # the issue is closed
+    assert main("mark") == 1
+    assert issue.comments == []  # the authorization stays unused
+    assert main("exhaust") == 1
+    assert fake.messages == 0
+
+
+def test_the_disposable_check_runs_after_the_preflight_and_before_the_mark() -> None:
+    order = list(steps())
+    check = order.index("Check the disposable issue and token (read-only, no paid request)")
+    assert order.index("Preflight (§3, read-only, no paid request)") < check
+    assert check < order.index("Mark the authorization as used on #93 (no secrets)")
