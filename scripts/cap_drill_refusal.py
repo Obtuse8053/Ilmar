@@ -545,6 +545,9 @@ def main(
     except (cap_drill.DrillError, RunError) as error:
         print(f"error: {cap_drill.redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
+    except Exception as error:  # the process boundary: recorded, never silenced
+        cap_drill.record_crash(state_path, args.stage, error, secrets)
+        return 1
     raise AssertionError(args.stage)  # pragma: no cover
 
 
