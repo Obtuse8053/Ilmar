@@ -1396,3 +1396,19 @@ def test_the_disposable_check_runs_after_the_preflight_and_before_the_mark() -> 
     check = order.index("Check the disposable issue and token (read-only, no paid request)")
     assert order.index("Preflight (§3, read-only, no paid request)") < check
     assert check < order.index("Mark the authorization as used on #93 (no secrets)")
+
+
+def test_a_refused_token_count_reports_its_sanitized_message() -> None:
+    message = f"You have reached your specified workspace API usage limits ({KEY}, {WS})"
+
+    def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
+             timeout: float) -> cap_drill.Response:  # fmt: skip
+        error = {"type": "invalid_request_error", "message": message}
+        return 400, {}, json.dumps({"error": error}).encode()
+
+    with pytest.raises(cap_drill.StopError) as stop:
+        cap_drill.key_binding(cap_drill.Model(KEY, http), "claude-haiku-4-5")
+    text = str(stop.value)
+    assert "HTTP 400 (invalid_request_error): You have reached your specified workspace" in text
+    assert KEY not in text
+    assert WS not in text
