@@ -376,3 +376,43 @@ def test_a_stop_kills_every_process_in_the_sandbox_and_nothing_writes_afterwards
     time.sleep(6)
     assert not (workspace / "late.txt").exists()
     assert runtime.find(NAME) is None
+
+
+def test_an_image_pulled_by_digest_is_not_known_by_its_tag(tmp_path: Path) -> None:
+    """Why run 46180732788's one attempt could not start (#93).
+
+    The live jobs pull the proxy image by its pinned digest
+    (``scripts/live_ci.py``), and the adapter runs every image with
+    ``--pull=never``. Pulled that way, Podman keeps no tag: the image is known
+    by the digest reference only. A configuration that names the tag alone
+    therefore names an image that is not there. Isolated storage, so the
+    images this suite pulled by tag do not hide the effect."""
+    import shutil
+    import subprocess
+    import tempfile
+
+    import live_ci
+
+    require(("podman", PODMAN))
+    assert PODMAN is not None
+    tag_only = live_ci.PROXY_IMAGE.split("@", 1)[0]
+    runroot = tempfile.mkdtemp(prefix="ilmar-rr-", dir="/tmp")  # Podman: at most 50 characters
+    store = [PODMAN, "--root", str(tmp_path / "root"), "--runroot", runroot,
+             "--storage-driver", "vfs"]  # fmt: skip
+
+    def call(*argv: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([*store, *argv], capture_output=True, text=True,  # noqa: S603
+                              check=False, timeout=300)  # fmt: skip
+
+    try:
+        pulled = call("pull", "--quiet", live_ci.PROXY_IMAGE)
+        assert pulled.returncode == 0, f"pull failed: {pulled.stderr[-800:]}"
+        by_digest = call("image", "exists", live_ci.PROXY_IMAGE)
+        by_tag = call("image", "exists", tag_only)
+        names = call("image", "list", "--all", "--format",
+                     "{{.Repository}}:{{.Tag}} {{.Digest}}")  # fmt: skip
+    finally:
+        shutil.rmtree(runroot, ignore_errors=True)  # never `system reset`: networks are shared
+    detail = f"images: {names.stdout.strip()!r}"
+    assert by_digest.returncode == 0, detail
+    assert by_tag.returncode != 0, f"the tag is known after a digest pull; {detail}"

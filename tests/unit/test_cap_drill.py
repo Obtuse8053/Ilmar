@@ -446,6 +446,7 @@ class FakeGitHub:
         self.calls: list[tuple[str, str]] = []
         self.labels: set[str] = set()
         self.pulls = 3
+        self.lag = 0  # how many listings miss a newly labelled issue
 
     def __call__(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float
@@ -459,6 +460,14 @@ class FakeGitHub:
                                     "labels": []}).encode()  # fmt: skip
         if method == "GET" and path == base:
             return 200, {}, b'{"id": 4242}'
+        if method == "GET" and path == f"{base}/issues":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            assert query["labels"] == [cap_drill.READY]
+            assert query["state"] == ["open"]
+            if self.lag > 0 or cap_drill.READY not in self.labels:
+                self.lag -= 1
+                return 200, {}, b"[]"
+            return 200, {}, b'[{"number": 7}]'
         if method == "GET" and path == f"{base}/pulls":
             return 200, {}, json.dumps([{}] * self.pulls).encode()
         if method == "POST" and path.endswith("/labels"):
