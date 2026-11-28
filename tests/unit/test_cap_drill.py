@@ -73,6 +73,7 @@ class FakeAnthropic:
         limit_rows: list[dict[str, Any]] | None = None,
         refused: Mapping[str, tuple[int, bytes]] | None = None,
         refuse_when: Any = None,
+        other_spent: str = "999",
         key_workspace: str = WS,
         reported_workspace: str | None = WS,
         extra_keys: tuple[str, ...] = (),
@@ -89,6 +90,7 @@ class FakeAnthropic:
         self.limit_rows = limit_rows
         self.refused = dict(refused or {})
         self.refuse_when = refuse_when
+        self.other_spent = other_spent
         self.key_workspace = key_workspace
         self.reported_workspace = reported_workspace
         self.extra_keys = extra_keys
@@ -164,7 +166,8 @@ class FakeAnthropic:
             total = self.spent + self.charged
             return ok({"data": [{"results": [
                 {"amount": str(total), "currency": "USD", "workspace_id": WS},
-                {"amount": "999", "currency": "USD", "workspace_id": "wrkspc_other"}]}],
+                {"amount": self.other_spent, "currency": "USD",
+                 "workspace_id": "wrkspc_other"}]}],
                 "has_more": False})  # fmt: skip
         raise AssertionError(path)
 
@@ -1051,3 +1054,253 @@ def test_the_free_preflight_runs_before_the_authorization_is_used() -> None:
 def test_the_admin_secret_is_cap_drill_admin_read() -> None:
     assert "CAP_DRILL_ADMIN_KEY" not in WORKFLOW
     assert cap_drill.ADMIN_ENV == "CAP_DRILL_ADMIN_READ"
+
+
+# -- the manual attestation, where the Spend Limits API does not serve the organization -------
+
+
+OBSERVED = NOW - timedelta(hours=1)
+ATTEST_LINE = (
+    "cap-drill: attest workspace=ilmar-cap-test workspace_limit=1.00 workspace_spent=0.00 "
+    f"org_limit=1.00 org_spent=0.33 resets=2026-12-01 observed={OBSERVED:%Y-%m-%dT%H:%MZ}"
+)
+ORG_TYPE_400 = (
+    400,
+    json.dumps({"type": "error", "error": {"type": "invalid_request_error",
+               "message": "this endpoint is not supported for this organization type"}}).encode(),
+)  # fmt: skip
+
+
+def attestation(line: str = ATTEST_LINE, written: datetime = NOW - timedelta(minutes=30)) -> Any:
+    found = cap_drill.parse_attestation(f"Go.\n{line}\n")
+    found["written"] = cap_drill.iso(written)
+    return found
+
+
+def unsupported(**change: Any) -> FakeAnthropic:
+    """The organization as it is: Spend Limits not served; USD 0.33 spent elsewhere."""
+    return FakeAnthropic(**({"refused": {cap_drill.SPEND_LIMITS: ORG_TYPE_400},
+                             "other_spent": "33"} | change))  # fmt: skip
+
+
+def test_the_attestation_is_parsed_into_cents_and_utc() -> None:
+    found = attestation()
+    assert found["workspace_limit_cents"] == "100.00"
+    assert found["org_spent_cents"] == "33.00"
+    assert found["resets"] == "2026-12-01T00:00:00Z"
+    assert found["observed"] == cap_drill.iso(OBSERVED.replace(second=0))
+
+
+@pytest.mark.parametrize(
+    ("body", "says"),
+    [
+        ("no attestation here", "exactly one"),
+        (f"{ATTEST_LINE}\n{ATTEST_LINE}", "exactly one"),
+        (ATTEST_LINE.replace(" org_spent=0.33", ""), "exactly"),
+        (ATTEST_LINE + " extra=1", "exactly"),
+        (ATTEST_LINE.replace("workspace=ilmar-cap-test", "workspace=ilmar-test"), "not for"),
+        (ATTEST_LINE.replace("workspace_limit=1.00", "workspace_limit=1"), "two decimals"),
+        (ATTEST_LINE.replace("resets=2026-12-01", "resets=Dec-1"), "malformed"),
+        (ATTEST_LINE.replace("Z", "+01:00"), "malformed"),
+    ],
+)
+def test_a_malformed_attestation_is_refused(body: str, says: str) -> None:
+    with pytest.raises(cap_drill.DrillError, match=says):
+        cap_drill.parse_attestation(body)
+
+
+def test_a_fresh_matching_attestation_has_no_problems() -> None:
+    assert cap_drill.check_attestation(attestation(), INPUTS, written=NOW, now=NOW) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "written", "now", "says"),
+    [
+        (ATTEST_LINE, NOW, NOW + timedelta(hours=24), "stale"),
+        (ATTEST_LINE, NOW - timedelta(hours=2), NOW, "observed after it was written"),
+        (ATTEST_LINE.replace(f"observed={OBSERVED:%Y-%m-%dT%H:%MZ}",
+                             f"observed={NOW + timedelta(hours=1):%Y-%m-%dT%H:%MZ}"), NOW, NOW,
+         "in the future"),
+        (ATTEST_LINE.replace("resets=2026-12-01", "resets=2026-12-02"), NOW, NOW, "reset"),
+        (ATTEST_LINE, NOW, datetime(2026, 12, 1, 0, 30, tzinfo=UTC), "month has changed"),
+        (ATTEST_LINE.replace("workspace_limit=1.00", "workspace_limit=1.01"), NOW, NOW,
+         "above $1.0000"),
+        (ATTEST_LINE.replace("workspace_limit=1.00", "workspace_limit=0.90"), NOW, NOW,
+         "not the attested_cap_usd"),
+        (ATTEST_LINE.replace("workspace_spent=0.00", "workspace_spent=1.10"), NOW, NOW,
+         "above its attested limit"),
+        (ATTEST_LINE.replace("org_spent=0.33", "org_spent=1.00"), NOW, NOW,
+         "no provider allowance"),
+    ],
+)  # fmt: skip
+def test_a_stale_changed_or_spent_attestation_is_refused(
+    line: str, written: datetime, now: datetime, says: str
+) -> None:
+    found = cap_drill.parse_attestation(line)
+    problems = cap_drill.check_attestation(found, INPUTS, written=written, now=now)
+    assert any(says in p for p in problems), problems
+
+
+def test_too_little_test_allowance_for_the_attested_limits_is_refused() -> None:
+    inputs = INPUTS | {"allowance_cents": "80"}  # 67 to reach + 5 + 10 > 80
+    problems = cap_drill.check_attestation(attestation(), inputs, written=NOW, now=NOW)
+    assert any("too little of the test allowance" in p for p in problems)
+
+
+def test_an_unsupported_organization_uses_the_fresh_attestation() -> None:
+    fake = unsupported()
+    facts = cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                                attestation())  # fmt: skip
+    assert facts["cap_source"] == "maintainer-attestation"
+    assert facts["limit_cents"] == "100.00"
+    # USD 1.00 workspace limit, but USD 0.67 left under the organization's limit
+    assert Decimal(facts["effective_cap_cents"]) == Decimal(67)
+    assert facts["attestation"]["org_spent_cents"] == "33.00"
+    assert fake.messages == 0
+
+
+def test_without_an_attestation_an_unsupported_organization_stops() -> None:
+    fake = unsupported()
+    with pytest.raises(cap_drill.StopError, match="no attestation") as stop:
+        cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW)
+    assert stop.value.result == "cap-unverified"
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        (403, b'{"error": {"type": "permission_error", "message": "no"}}'),
+        (400, b'{"error": {"type": "invalid_request_error", "message": "bad scope_type"}}'),
+        (500, b'{"error": {"type": "api_error", "message": "oops"}}'),
+    ],
+)
+def test_an_attestation_never_stands_in_for_any_other_failure(refusal: tuple[int, bytes]) -> None:
+    fake = FakeAnthropic(refused={cap_drill.SPEND_LIMITS: refusal}, other_spent="33")
+    with pytest.raises(cap_drill.StopError) as stop:
+        cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                            attestation())  # fmt: skip
+    assert stop.value.result == "cap-unverified"
+    assert not isinstance(stop.value, cap_drill.UnsupportedOrganizationError)
+
+
+def test_an_organization_type_code_is_recognised_too() -> None:
+    body = json.dumps(
+        {
+            "error": {
+                "type": "invalid_request_error",
+                "code": "organization_type_not_supported",
+                "message": "x",
+            }
+        }
+    )
+    fake = FakeAnthropic(refused={cap_drill.SPEND_LIMITS: (400, body.encode())}, other_spent="33")
+    facts = cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                                attestation())  # fmt: skip
+    assert facts["cap_source"] == "maintainer-attestation"
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"spent": "2"}, "more workspace spend than attested"),
+        ({"other_spent": "35"}, "more organization spend than attested"),
+    ],
+)
+def test_more_spend_in_the_cost_report_than_attested_makes_it_stale(
+    change: dict[str, str], says: str
+) -> None:
+    fake = unsupported(**change)
+    with pytest.raises(cap_drill.StopError, match=says):
+        cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                            attestation())  # fmt: skip
+    assert fake.messages == 0
+
+
+def test_a_lagging_cost_report_takes_the_attested_spend() -> None:
+    line = ATTEST_LINE.replace("workspace_spent=0.00", "workspace_spent=0.20")
+    fake = unsupported()  # the report still shows 0 for the workspace
+    facts = cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                                attestation(line))  # fmt: skip
+    # the remaining provider allowance counts the attested 0.20 and 0.33, not the lagging 0
+    assert Decimal(facts["effective_cap_cents"]) == Decimal(67)
+
+
+def test_the_attestation_is_checked_again_at_the_preflight() -> None:
+    fake = unsupported()
+    with pytest.raises(cap_drill.StopError, match="stale"):
+        cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS,
+                            NOW + timedelta(hours=24), attestation())  # fmt: skip
+
+
+def test_the_drill_probes_past_the_effective_cap_and_stays_within_the_allowance() -> None:
+    fake = FakeAnthropic(refuse_after_cents=Decimal(67))  # the organization's limit acts
+    out = cap_drill.exhaust(cap_drill.Model(KEY, fake), INPUTS, classify, KEY, "0", "67")
+    assert out["end"] == "spend-limit-refused"
+    assert fake.charged <= 67 + Decimal(out["worst_case_cents"])
+    assert out["probes"] >= 1
+
+
+def test_a_late_provider_control_is_still_bounded_by_the_allowance() -> None:
+    fake = FakeAnthropic(refuse_after_cents=None)  # the Console limit never acts
+    out = cap_drill.exhaust(cap_drill.Model(KEY, fake), INPUTS, classify, KEY, "0", "67")
+    assert out["end"] in ("request-cap", "allowance")
+    assert fake.charged + 10 <= 115
+    assert fake.charged <= 67 + Decimal(out["worst_case_cents"])  # then only probes
+
+
+def test_the_authorization_carries_the_attestation() -> None:
+    comment = authorization(
+        created_at=cap_drill.iso(NOW - timedelta(minutes=30)),
+        updated_at=cap_drill.iso(NOW - timedelta(minutes=30)),
+        body=f"Go.\ncap-drill: authorize {SHA} workspace=ilmar-cap-test allowance=1.15\n"
+             f"{ATTEST_LINE}\n",
+    )  # fmt: skip
+    problems, found = cap_drill.authorized_attestation(github_get(comment), "t", INPUTS, NOW)
+    assert problems == []
+    assert found is not None
+    assert found["written"] == cap_drill.iso(NOW - timedelta(minutes=30))
+
+
+@pytest.mark.parametrize(
+    ("change", "says"),
+    [
+        ({"body": f"cap-drill: authorize {SHA} workspace=ilmar-cap-test allowance=1.15\n"},
+         "exactly one 'cap-drill: attest'"),
+        ({"updated_at": cap_drill.iso(NOW)}, "edited"),
+        ({"user": {"login": "someone"}}, "maintainer's"),
+    ],
+)  # fmt: skip
+def test_the_attestation_is_only_the_maintainers_unedited_authorization(
+    change: dict[str, Any], says: str
+) -> None:
+    written = cap_drill.iso(NOW - timedelta(minutes=30))
+    comment = authorization(
+        created_at=written, updated_at=written,
+        body=f"cap-drill: authorize {SHA} workspace=ilmar-cap-test allowance=1.15\n{ATTEST_LINE}\n",
+    ) | change  # fmt: skip
+    problems, _ = cap_drill.authorized_attestation(github_get(comment), "t", INPUTS, NOW)
+    assert any(says in p for p in problems), problems
+
+
+def test_the_record_names_the_cap_source_and_the_attestation(tmp_path: Path) -> None:
+    fake = unsupported()
+    pre = cap_drill.preflight(admin(fake), cap_drill.Model(KEY, fake), KEY, INPUTS, NOW,
+                              attestation())  # fmt: skip
+    record = cap_drill.record({"preflight": pre}, INPUTS, {})
+    assert record["cap_source"] == "maintainer-attestation"
+    assert record["effective_cap_usd"] == "$0.6700"
+    assert record["attestation"]["org_spent_cents"] == "$0.3300"
+    assert "may act late" in record["cap_note"]
+    text = json.dumps(record)
+    assert WS not in text
+    assert KEY not in text
+
+
+def test_the_preflight_stage_reads_the_attestation_from_the_state(tmp_path: Path) -> None:
+    fake = unsupported()
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps({"attestation": attestation()}))
+    env = DISPATCH | {cap_drill.KEY_ENV: KEY, cap_drill.ADMIN_ENV: ADMIN_KEY}
+    assert cap_drill.main(["preflight", "--state", str(state)], environ=env, http=fake,
+                          now=lambda: NOW) == 0  # fmt: skip
+    assert json.loads(state.read_text())["preflight"]["cap_source"] == "maintainer-attestation"

@@ -271,6 +271,17 @@ ERROR_TYPE = re.compile(r"[a-z][a-z_]{0,39}")
 """An error type as the provider names them (``permission_error``); anything else is not kept."""
 
 
+class ReadError(DrillError):
+    """A failed Admin API read: its status, error type and code, and a sanitized message."""
+
+    def __init__(self, path: str, status: int, kind: str, code: str | None, message: str):
+        super().__init__(f"GET {path}: HTTP {status} ({kind})")
+        self.status = status
+        self.kind = kind
+        self.code = code
+        self.message = message
+
+
 class Admin:
     """The Admin API, read-only: GET on four paths and nothing else."""
 
@@ -337,8 +348,13 @@ class Admin:
     def get(self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None) -> Any:
         status, body = self._send(path, params, beta)
         if status != 200:
-            kind, _ = error_of(body)  # the message is not kept: it may echo a request
-            raise DrillError(f"GET {path}: HTTP {status} ({kind})")
+            kind, message = error_of(body)
+            data = decode(body)
+            detail = data.get("error") if isinstance(data, dict) else None
+            code = detail.get("code") if isinstance(detail, dict) else None
+            raise ReadError(path, status, kind if ERROR_TYPE.fullmatch(kind) else "other",
+                            code if isinstance(code, str) and ERROR_TYPE.fullmatch(code) else None,
+                            diagnosis(message, [self._key]))  # fmt: skip
         data = decode(body)
         if not isinstance(data, dict):
             raise DrillError(f"GET {path}: not a JSON object")
@@ -428,6 +444,27 @@ def key_workspace(admin: Admin, key: str) -> str:
     return workspace
 
 
+ORG_TYPE_CODE = "organization_type_not_supported"
+ORG_TYPE_MESSAGE = "this endpoint is not supported for this organization type"
+
+
+class UnsupportedOrganizationError(StopError):
+    """The Spend Limits API does not serve this organization's type (R34).
+
+    The only failure of that read that a manual attestation may stand in for;
+    every other failure (403, 5xx, a timeout, any other 400) still stops."""
+
+    def __init__(self) -> None:
+        super().__init__("cap-unverified", "the Spend Limits API does not support this "
+                         "organization's type")  # fmt: skip
+
+
+def unsupported_organization(error: ReadError) -> bool:
+    return error.status == 400 and (
+        error.code == ORG_TYPE_CODE or error.message.strip().lower() == ORG_TYPE_MESSAGE
+    )
+
+
 def workspace_limit(admin: Admin, workspace: str) -> Decimal:
     """The lowest spend limit configured for ``workspace``, in cents.
 
@@ -439,9 +476,14 @@ def workspace_limit(admin: Admin, workspace: str) -> Decimal:
             [("scope_type", "workspace"), ("workspace_id", workspace), ("limit", "100")],
             beta=SPEND_BETA,
         )
-    except DrillError as error:
+    except ReadError as error:
+        if unsupported_organization(error):
+            raise UnsupportedOrganizationError() from None
         raise StopError("cap-unverified", f"the workspace's spend limit cannot be read: {error}. "
                    "Listing Console spend limits is an early-access preview") from None  # fmt: skip
+    except DrillError as error:
+        raise StopError("cap-unverified", f"the workspace's spend limit cannot be read: "
+                        f"{error}") from None  # fmt: skip
     rows = [
         r
         for r in page.get("data") or []
@@ -512,6 +554,123 @@ def month_to_date(
     return total
 
 
+def organization_month_to_date(admin: Admin, now: datetime) -> Decimal:
+    """The whole organization's cost in ``now``'s UTC month, in cents (every workspace)."""
+    start = month_start(now).strftime("%Y-%m-%dT%H:%M:%SZ")
+    total = Decimal(0)
+    for bucket in pages(admin, COST_REPORT, [("starting_at", start), ("bucket_width", "1d"),
+                                             ("limit", "31")]):  # fmt: skip
+        for row in (bucket.get("results") or []) if isinstance(bucket, dict) else []:
+            if not isinstance(row, dict):
+                continue
+            if row.get("currency", "USD") != "USD":
+                raise StopError("cap-unverified", "the cost report is not in USD")
+            try:
+                total += Decimal(str(row.get("amount")))
+            except ArithmeticError:
+                raise StopError(
+                    "cap-unverified", "the cost report has an unreadable amount"
+                ) from None
+    return total
+
+
+# -- the maintainer's attestation of the Console limits -------------------------------------
+
+ATTEST = re.compile(r"^cap-drill: attest (?P<fields>[^\n]+)$", re.MULTILINE)
+ATTEST_KEYS = ("workspace", "workspace_limit", "workspace_spent", "org_limit", "org_spent",
+               "resets", "observed")  # fmt: skip
+AMOUNT = re.compile(r"\d{1,4}\.\d\d")
+ATTESTATION_MAX_AGE = timedelta(hours=24)
+"""An attestation is a reading of the Console at one moment: it goes stale quickly."""
+SPEND_TOLERANCE_CENTS = Decimal(1)
+"""How far the cost report may exceed an attested spend before the attestation is stale."""
+
+
+def parse_attestation(body: str) -> dict[str, str]:
+    """The one ``cap-drill: attest ...`` line of the authorization comment.
+
+    ``cap-drill: attest workspace=ilmar-cap-test workspace_limit=1.00
+    workspace_spent=0.00 org_limit=1.00 org_spent=0.33 resets=2026-12-01
+    observed=2026-11-28T11:50Z`` (one line). Amounts in USD, times in UTC.
+    Returned in cents and ISO form; anything malformed is refused."""
+    lines = ATTEST.findall(body)
+    if len(lines) != 1:
+        raise DrillError("the authorization must hold exactly one 'cap-drill: attest' line")
+    pairs = [token.partition("=") for token in lines[0].split()]
+    fields = {key: value for key, sep, value in pairs if sep}
+    if len(pairs) != len(ATTEST_KEYS) or sorted(fields) != sorted(ATTEST_KEYS):
+        raise DrillError(f"the attestation must give exactly {', '.join(ATTEST_KEYS)}")
+    if fields["workspace"] != WORKSPACE:
+        raise DrillError(f"the attestation is not for {WORKSPACE}")
+    out = {"workspace": WORKSPACE}
+    for key in ("workspace_limit", "workspace_spent", "org_limit", "org_spent"):
+        if not AMOUNT.fullmatch(fields[key]):
+            raise DrillError(f"the attested {key} must be USD with two decimals")
+        out[f"{key}_cents"] = str(Decimal(fields[key]) * 100)
+    try:
+        resets = datetime.strptime(fields["resets"], "%Y-%m-%d").replace(tzinfo=UTC)
+        observed = datetime.strptime(fields["observed"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=UTC)
+    except ValueError:
+        raise DrillError("the attestation's resets (YYYY-MM-DD) or observed "
+                         "(YYYY-MM-DDTHH:MMZ, UTC) is malformed") from None  # fmt: skip
+    out["resets"] = iso(resets)
+    out["observed"] = iso(observed)
+    return out
+
+
+def next_month(moment: datetime) -> datetime:
+    start = month_start(moment)
+    if start.month == 12:
+        return start.replace(year=start.year + 1, month=1)
+    return start.replace(month=start.month + 1)
+
+
+def remaining_provider_allowance(att: Mapping[str, str], *, ws_spent: Decimal,
+                                 org_spent: Decimal) -> Decimal:  # fmt: skip
+    """What the attested limits leave, at the higher of attested and reported spend."""
+    ws = Decimal(att["workspace_limit_cents"]) - max(
+        ws_spent, Decimal(att["workspace_spent_cents"])
+    )
+    org = Decimal(att["org_limit_cents"]) - max(org_spent, Decimal(att["org_spent_cents"]))
+    return min(ws, org)
+
+
+def check_attestation(
+    att: Mapping[str, str], inputs: Mapping[str, Any], *, written: datetime, now: datetime
+) -> list[str]:
+    """Everything about an attestation that can be checked without a secret."""
+    problems = []
+    observed = datetime.strptime(att["observed"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    resets = datetime.strptime(att["resets"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    if observed > now or observed > written + timedelta(minutes=1):
+        problems.append("the attestation was observed after it was written, or in the future")
+    if now - observed > ATTESTATION_MAX_AGE:
+        problems.append("the attestation is stale: observed more than 24 hours ago; "
+                        "read the Console again and write a new authorization")  # fmt: skip
+    if resets != next_month(observed) or month_start(now) != month_start(observed):
+        problems.append("the attested reset is not the start of the next UTC month, or the "
+                        "month has changed since")  # fmt: skip
+    ws_limit = Decimal(att["workspace_limit_cents"])
+    if ws_limit > PROVIDER_LIMIT_MAX_CENTS:
+        problems.append(f"the attested workspace limit is above {usd(PROVIDER_LIMIT_MAX_CENTS)}")
+    if ws_limit != Decimal(inputs["attested_cap_usd"]) * 100:
+        problems.append("the attested workspace limit is not the attested_cap_usd input")
+    if Decimal(att["workspace_spent_cents"]) > ws_limit or Decimal(
+        att["org_spent_cents"]
+    ) > Decimal(att["org_limit_cents"]):
+        problems.append("the attested spend is above its attested limit")
+    remaining = remaining_provider_allowance(att, ws_spent=Decimal(0), org_spent=Decimal(0))
+    if remaining <= 0:
+        problems.append("the attested limits leave no provider allowance to reach")
+    largest = Decimal(inputs["max_request_cents"])
+    reserve = Decimal(inputs["ilmar_reserve_cents"])
+    if Decimal(att["workspace_spent_cents"]) + remaining + largest + reserve > Decimal(
+        inputs["allowance_cents"]
+    ):
+        problems.append("the attested limits leave too little of the test allowance")
+    return problems
+
+
 WORKSPACE_HEADER = "anthropic-workspace-id"
 PROBE = "Cap drill preflight."
 
@@ -536,11 +695,24 @@ def key_binding(model: Model, name: str) -> str:
 
 
 def preflight(
-    admin: Admin, model: Model, key: str, inputs: Mapping[str, Any], now: datetime
+    admin: Admin,
+    model: Model,
+    key: str,
+    inputs: Mapping[str, Any],
+    now: datetime,
+    attestation: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """§3: everything that must be verified before the first paid request.
 
-    Only GET requests to the Admin API and one free token-count call."""
+    Only GET requests to the Admin API and one free token-count call.
+
+    The workspace limit comes from the Spend Limits API. Only when that API
+    reports that it does not serve the organization's type does the
+    maintainer's attestation (in the authorization comment) stand in for it,
+    and then only if it is fresh, matches the inputs, and the cost report does
+    not show more spend than it attested, for the workspace or the organization.
+    The Console limits are a provider control that may act late; the drill's own
+    ceiling (the test allowance) is what bounds spending."""
     try:
         workspace = find_workspace(admin)
         if key_binding(model, inputs["model"]) != workspace:
@@ -548,8 +720,25 @@ def preflight(
         if key_workspace(admin, key) != workspace:
             raise StopError("cap-unverified", f"the Admin API does not list {KEY_ENV} in "
                             f"{WORKSPACE}")  # fmt: skip
-        limit = workspace_limit(admin, workspace)
+        try:
+            limit = workspace_limit(admin, workspace)
+            source = "spend-limits-api"
+        except UnsupportedOrganizationError:
+            if attestation is None:
+                raise StopError(
+                    "cap-unverified",
+                    "the Spend Limits API does not support "
+                    "this organization's type, and there is no attestation",
+                ) from None
+            written = datetime.strptime(attestation["written"], "%Y-%m-%dT%H:%M:%SZ").replace(
+                tzinfo=UTC
+            )
+            if problems := check_attestation(attestation, inputs, written=written, now=now):
+                raise StopError("cap-unverified", "; ".join(problems)) from None
+            limit = Decimal(attestation["workspace_limit_cents"])
+            source = "maintainer-attestation"
         spent = month_to_date(admin, workspace, now)
+        org_spent = organization_month_to_date(admin, now)
     except StopError:
         raise
     except DrillError as error:
@@ -557,9 +746,6 @@ def preflight(
     allowance = Decimal(inputs["allowance_cents"])
     largest = Decimal(inputs["max_request_cents"])
     reserve = Decimal(inputs["ilmar_reserve_cents"])
-    facts = {"workspace_id": workspace, "limit_cents": str(limit),
-             "month_to_date_before_cents": str(spent), "read_at": iso(now),
-             "allowance_cents": str(allowance)}  # fmt: skip
     attested = Decimal(inputs["attested_cap_usd"]) * 100
     if limit > min(PROVIDER_LIMIT_MAX_CENTS, allowance):
         raise StopError("cap-too-high", f"the workspace limit is {usd(limit)}, above "
@@ -574,6 +760,33 @@ def preflight(
                         f"{usd(limit + largest + reserve)} with the last request and Ilmar's "
                         f"reserve, above the {usd(allowance)} allowance; lower the workspace "
                         f"limit to {usd(allowance - largest - reserve)} or less")  # fmt: skip
+    facts: dict[str, Any] = {"workspace_id": workspace, "limit_cents": str(limit),
+             "month_to_date_before_cents": str(spent), "read_at": iso(now),
+             "allowance_cents": str(allowance), "cap_source": source,
+             "organization_month_to_date_cents": str(org_spent)}  # fmt: skip
+    remaining = limit - spent
+    if attestation is not None and source == "maintainer-attestation":
+        tolerance = SPEND_TOLERANCE_CENTS
+        if spent > Decimal(attestation["workspace_spent_cents"]) + tolerance:
+            raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
+                            "more workspace spend than attested")  # fmt: skip
+        if org_spent > Decimal(attestation["org_spent_cents"]) + tolerance:
+            raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
+                            "more organization spend than attested")  # fmt: skip
+        remaining = remaining_provider_allowance(attestation, ws_spent=spent, org_spent=org_spent)
+        facts["attestation"] = {k: attestation[k] for k in (
+            "workspace_limit_cents", "workspace_spent_cents", "org_limit_cents",
+            "org_spent_cents", "resets", "observed", "written")}  # fmt: skip
+    if remaining <= 0:
+        raise StopError("no-headroom", "the provider limits leave nothing to reach: the "
+                        "workspace or organization limit is already spent")  # fmt: skip
+    known = max(spent, Decimal((attestation or {}).get("workspace_spent_cents", "0")))
+    if known + remaining + largest + reserve > allowance:
+        raise StopError("no-headroom", "reaching the provider limit could take the test past "
+                        f"its {usd(allowance)} allowance")  # fmt: skip
+    # The workspace's month-to-date position at which the provider should refuse:
+    # past it, only the tiny probe is sent (§4).
+    facts["effective_cap_cents"] = str(spent + remaining)
     return facts
 
 
@@ -973,6 +1186,16 @@ def record(
         "allowance_usd": usd(Decimal(inputs.get("allowance_cents", ALLOWANCE_CENTS))),
         "provider_limit_max_usd": usd(PROVIDER_LIMIT_MAX_CENTS),
         "limit_read_usd": usd(Decimal(pre["limit_cents"])) if pre.get("limit_cents") else None,
+        "cap_source": pre.get("cap_source"),
+        "cap_note": "the Console limits are a provider control that may act late; the test "
+                    "allowance is the drill's own ceiling",
+        "effective_cap_usd": usd(Decimal(pre["effective_cap_cents"]))
+        if pre.get("effective_cap_cents") else None,
+        "organization_month_to_date_before_usd":
+            usd(Decimal(pre["organization_month_to_date_cents"]))
+            if pre.get("organization_month_to_date_cents") else None,
+        "attestation": {k: (usd(Decimal(v)) if k.endswith("_cents") else v)
+                        for k, v in (pre.get("attestation") or {}).items()} or None,
         "month_to_date_before_usd": usd(Decimal(pre["month_to_date_before_cents"]))
         if pre.get("month_to_date_before_cents") else None,
         "read_at": pre.get("read_at"),
@@ -1130,6 +1353,31 @@ def comments(get: Callable[[str, str], Any], token: str) -> list[Any]:
     raise DrillError(f"too many comments on #{ISSUE}")
 
 
+def authorized_attestation(
+    get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
+) -> tuple[list[str], dict[str, str] | None]:
+    """The authorization's problems, and its attestation (with the time it was written).
+
+    The attestation is part of the authorization: the same comment, by the
+    maintainer, unedited, naming the commit. So it is tied to this workspace,
+    this limit and this one-time test."""
+    problems = check_authorization(get, token, inputs, now)
+    match = AUTHORIZATION_URL.fullmatch(inputs["authorization"])
+    if match is None:
+        return problems, None
+    comment = get(f"/repos/{UPSTREAM}/issues/comments/{match['id']}", token)
+    if not isinstance(comment, dict):
+        return problems, None
+    try:
+        attestation = parse_attestation(str(comment.get("body", "")))
+        written = datetime.fromisoformat(str(comment.get("created_at")).replace("Z", "+00:00"))
+    except (DrillError, ValueError) as error:
+        return [*problems, str(error)], None
+    attestation["written"] = iso(written)
+    problems += check_attestation(attestation, inputs, written=written, now=now)
+    return problems, attestation
+
+
 def check_authorization(
     get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
 ) -> list[str]:
@@ -1210,7 +1458,7 @@ def guard(env: Mapping[str, str], get: Callable[[str, str], Any], now: datetime)
         problems += live_ci.check_main_rules(rules if isinstance(rules, list) else [])
         problems += live_ci.check_main_head({**env, "ILMAR_EXPECTED_SHA": inputs["expected_sha"],
                                              "GITHUB_REPOSITORY": UPSTREAM}, get)  # fmt: skip
-        problems += check_authorization(get, token, inputs, now)
+        problems += authorized_attestation(get, token, inputs, now)[0]
         problems += check_once(get, token, env)
     except (RunError, DrillError) as error:
         problems.append(f"cannot read GitHub: {error}")
@@ -1281,9 +1529,16 @@ def main(
                                                  inputs["expected_sha"]}, get)  # fmt: skip
             if live_ci.checked_out_commit(run=run) != inputs["expected_sha"]:
                 problems.append("the checked-out tree is not the expected commit")
+            # Again, now: the authorization and its attestation must still hold when
+            # the job runs, not only when the guard did.
+            found, attestation = authorized_attestation(get, env.get("GH_TOKEN", ""), inputs, now())
+            problems += found
             if problems:
                 raise DrillError("; ".join(problems))
-            print("Running the authorized commit.")
+            state = load_state(state_path)
+            state["attestation"] = attestation
+            save_state(state_path, state, secrets)
+            print("Running the authorized commit; the attestation is fresh.")
             return 0
         if args.stage == "secrets-present":
             if problems := secrets_present(env):
@@ -1299,7 +1554,8 @@ def main(
             admin = Admin(secret(env, ADMIN_ENV), http)
             try:
                 key = secret(env, KEY_ENV)
-                state["preflight"] = preflight(admin, Model(key, http), key, inputs, now())
+                state["preflight"] = preflight(admin, Model(key, http), key, inputs, now(),
+                                               state.get("attestation"))  # fmt: skip
             except StopError as stop:
                 state["stop"] = {"result": stop.result, "message": redact(str(stop), secrets)}
                 save_state(state_path, state, secrets)
@@ -1327,7 +1583,8 @@ def main(
                 raise DrillError("refused: this run does not hold the one-time marker")
             key = secret(env, KEY_ENV)
             before = state["preflight"]["month_to_date_before_cents"]
-            limit = state["preflight"]["limit_cents"]
+            pre = state["preflight"]
+            limit = pre.get("effective_cap_cents", pre["limit_cents"])
             state["exhaust"] = exhaust(Model(key, http), inputs, ilmar_classify, key, before, limit)
             save_state(state_path, state, secrets)
             print(f"{state['exhaust']['requests']} requests; end: {state['exhaust']['end']}.")

@@ -37,7 +37,7 @@ on:
         required: true
         type: string
       authorization:
-        description: "URL of your #93 comment: cap-drill: authorize <sha> workspace=ilmar-cap-test allowance=1.15"
+        description: "URL of your #93 comment with the 'cap-drill: authorize' and 'cap-drill: attest' lines (docs/operations/cap-drill-workflow.md §2)"
         required: true
         type: string
       model:

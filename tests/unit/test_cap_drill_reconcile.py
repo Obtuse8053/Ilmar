@@ -680,3 +680,42 @@ def test_diagnosis_never_makes_a_failed_read_ready() -> None:
     out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
     assert out["result"] == "not-ready"
     assert out["spend_limits_api"] == "not accessible or not verified"
+
+
+# -- the access check where the Spend Limits API does not serve the organization --------------
+
+ORG_TYPE = (400, json.dumps({"type": "error", "error": {
+    "type": "invalid_request_error",
+    "message": "this endpoint is not supported for this organization type"}}).encode())  # fmt: skip
+
+
+def test_an_unsupported_organization_is_ready_with_attestation() -> None:
+    fake = FakeAnthropic(refused={cap_drill.SPEND_LIMITS: ORG_TYPE}, other_spent="33")
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "ready-with-attestation"
+    assert out["spend_limits_api"] == "not supported for this organization type"
+    assert out["checks"]["spend_limit_read"]["ok"] is None
+    assert out["checks"]["admin_reads"]["ok"] is True
+    assert out["checks"]["organization_cost_read"]["month_to_date_usd"] == "$0.3300"
+    assert fake.messages == 0
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [
+        {cap_drill.SPEND_LIMITS: ORG_TYPE, cap_drill.API_KEYS: (403, b'{"error": {}}')},
+        {cap_drill.SPEND_LIMITS: (400, b'{"error": {"type": "invalid_request_error",'
+                                       b' "message": "bad scope_type"}}')},
+    ],
+)  # fmt: skip
+def test_anything_else_blocked_is_still_not_ready(refused: dict[str, tuple[int, bytes]]) -> None:
+    fake = FakeAnthropic(refused=refused)
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "not-ready"
+
+
+def test_without_the_workspace_the_check_is_not_ready() -> None:
+    fake = FakeAnthropic(refused={cap_drill.SPEND_LIMITS: ORG_TYPE,
+                                  cap_drill.WORKSPACES: (403, b"{}")})  # fmt: skip
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "not-ready"
