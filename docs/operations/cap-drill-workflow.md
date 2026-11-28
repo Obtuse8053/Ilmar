@@ -73,9 +73,27 @@ The `guard` job, which has no secrets, refuses unless all of these hold:
   `expected_sha`, and `main` still points there.
 - **The environment:** `cap-drill` and `main`'s rules are as described in §1.
 - **The authorization:** a comment on #93, by the maintainer (`OWNER`), never
-  edited, at most seven days old, containing the line
+  edited, at most seven days old, containing these two lines:
 
       cap-drill: authorize <expected_sha> workspace=ilmar-cap-test allowance=1.15
+      cap-drill: attest workspace=ilmar-cap-test workspace_limit=1.00 workspace_spent=0.00 org_limit=1.00 org_spent=0.33 resets=2026-12-01 observed=2026-11-28T11:50Z
+
+  The second line is the maintainer's **attestation** of the Console's
+  limits and spend, as read at `observed` (UTC). It is part of the
+  authorization, so it is tied to this commit, this workspace, this limit
+  and this one-time test. It is refused unless:
+  - **it is fresh:** observed at most 24 hours ago, not in the future, and
+    not after the comment was written;
+  - **it is for this month:** `resets` is the first day of the next UTC
+    month, and the month has not changed since;
+  - **it matches:** the workspace limit is at most USD 1.00 and equals the
+    `attested_cap_usd` input, and no attested spend is above its limit;
+  - **there is room:** the attested limits leave something to reach, and
+    reaching it fits the test allowance with the 5¢ request and the 10¢
+    reservation.
+
+  The guard checks it, and the drill job checks it again before any secret,
+  so an attestation that went stale while the run waited stops it.
 
 - **Once:** no `cap-drill: started` marker exists on #93, and no earlier run
   of the workflow started its Mark step or a paid step.
@@ -108,8 +126,27 @@ establishes:
    - exactly one active key in the organization has a hint that fits
      `CAP_DRILL_KEY`, and the Admin API lists it in `ilmar-cap-test`.
 3. **Spend-limit read access and the limit:** an enabled monthly USD limit on
-   that workspace, read from the Spend Limits API. Without access, the run
-   stops here with `cap-unverified` and the authorization stays unused.
+   that workspace, read from the Spend Limits API. **Only if that API answers
+   that it does not support the organization's type** does the attestation
+   (§2) stand in for this read. That answer is the documented HTTP 400
+   `organization_type_not_supported`, or its message. Every other failure
+   (403, 5xx, a timeout, any other 400) stops the run with `cap-unverified`,
+   and the authorization stays unused. With the attestation:
+   - **it is checked again at this moment** (fresh, this month, matching);
+   - **the cost report must not show more spend than attested**, for the
+     workspace or for the whole organization, beyond 1¢. Otherwise the
+     attestation is stale and the run stops. A report that lags is read at
+     the higher of the two;
+   - **the effective cap is the smaller remainder** of the workspace limit
+     and the organization limit. With the Console reading of 2026-11-28 that
+     is USD 0.67, because USD 0.33 of the organization's USD 1.00 is
+     already spent. Past it, only the tiny probe is sent (§4).
+
+   The Console limits are treated as a **provider control that may act
+   late, not a guaranteed hard cap**. Spending is bounded by the drill's
+   own ceiling, the USD 1.15 test allowance, and by the request cap. The
+   record names the cap's source (`spend-limits-api` or
+   `maintainer-attestation`) and keeps the attestation.
    **Only enabled, monthly, USD workspace limits are accepted**, and the
    lowest of them counts:
    - a limit of another period (daily, weekly) is never taken for the

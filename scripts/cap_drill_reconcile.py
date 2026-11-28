@@ -48,7 +48,7 @@ WORKFLOW_FILE = ".github/workflows/cap-drill-reconcile.yml"
 DRILL_WORKFLOW = cap_drill.WORKFLOW_FILE
 MODES = ("check", "reconcile")
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
-RESULTS = ("ready", "not-ready")
+RESULTS = ("ready", "ready-with-attestation", "not-ready")
 """An access check's results; a reconciliation uses the drill's (cap_drill.RESULTS)."""
 
 
@@ -251,7 +251,19 @@ def access_check(
         listed = attempt("key_listed_in_workspace", lambda: cap_drill.key_workspace(admin, key))
         if listed is not None and listed != ws:
             checks["key_listed_in_workspace"] = {"ok": False, "why": "another workspace"}
-        limit = attempt("spend_limit_read", lambda: cap_drill.workspace_limit(admin, ws))
+        try:
+            limit = cap_drill.workspace_limit(admin, ws)
+            checks["spend_limit_read"] = {"ok": True}
+        except cap_drill.UnsupportedOrganizationError:
+            # Not a failure the check can settle: the drill then needs the maintainer's
+            # fresh attestation, which only the drill's own authorization carries.
+            limit = None
+            checks["spend_limit_read"] = {"ok": None, "why": "the Spend Limits API does not "
+                                          "support this organization's type: the drill needs "
+                                          "a fresh attestation"}  # fmt: skip
+        except cap_drill.DrillError as error:
+            limit = None
+            checks["spend_limit_read"] = {"ok": False, "why": cap_drill.redact(str(error), [key])}
         if limit is not None:
             checks["spend_limit_read"]["accepted_monthly_limit_usd"] = cap_drill.usd(limit)
             within = limit <= cap_drill.PROVIDER_LIMIT_MAX_CENTS
@@ -262,15 +274,42 @@ def access_check(
         spent = attempt("cost_report_read", lambda: cap_drill.month_to_date(admin, ws, now))
         if spent is not None:
             checks["cost_report_read"]["month_to_date_usd"] = cap_drill.usd(spent)
-    access = checks.get("spend_limit_read", {})
+        org = attempt("organization_cost_read",
+                      lambda: cap_drill.organization_month_to_date(admin, now))  # fmt: skip
+        if org is not None:
+            checks["organization_cost_read"]["month_to_date_usd"] = cap_drill.usd(org)
+    access = checks.get("spend_limit_read") or {"ok": False}
+    if access.get("ok") is None:
+        # The Admin reads name spend_limits as blocked too. For this one documented
+        # reason, and only if its own probe failed the same way, the drill's
+        # attestation stands in for it.
+        reads = checks["admin_reads"]
+        probe = reads["reads"]["spend_limits"]
+        same = probe.get("status") == 400 and (
+            probe.get("error_code") == cap_drill.ORG_TYPE_CODE
+            or str(probe.get("message", "")).strip().lower() == cap_drill.ORG_TYPE_MESSAGE
+        )
+        others = [n for n, f in reads["reads"].items()
+                  if f["status"] != 200 and (n != "spend_limits" or not same)]  # fmt: skip
+        reads["ok"] = not others
+    settled = [c.get("ok") for name, c in checks.items() if name != "spend_limit_read"]
+    if all(settled) and access.get("ok") is True:
+        result = "ready"
+    elif all(settled) and access.get("ok") is None:
+        result = "ready-with-attestation"
+    else:
+        result = "not-ready"
+    api = {True: "accessible", None: "not supported for this organization type"}.get(
+        access.get("ok"), "not accessible or not verified"
+    )
     return {
         "check": "cap-drill-access",
         "read_at": cap_drill.iso(now),
         "workspace": cap_drill.WORKSPACE,
         "paid_requests": 0,
-        "spend_limits_api": "accessible" if access.get("ok") else "not accessible or not verified",
+        "spend_limits_api": api,
         "checks": checks,
-        "result": "ready" if checks and all(c.get("ok") for c in checks.values()) else "not-ready",
+        "result": result,
     }
 
 
