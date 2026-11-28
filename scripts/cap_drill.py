@@ -1010,6 +1010,37 @@ def containers(run: Run) -> int:
     return len([line for line in done.stdout.splitlines() if line.strip()])
 
 
+def check_disposable(http: Http, token: str, issue: int) -> list[str]:
+    """Free and read-only, before any paid request: can §5 run at all?
+
+    With ``CAP_DRILL_GITHUB_TOKEN``: the disposable repository, the test issue
+    and its pull requests can be read, and the issue is the maintainer's own,
+    open, not a pull request, with no ``ilmar:`` label. A read the token is not
+    allowed shows here, not after the cap was reached. (Whether the token may
+    also write labels, comments and pull requests cannot be checked without
+    writing; §5 does that first, before anything else.)"""
+    problems = []
+    try:
+        found = github(http, token, "GET", f"/repos/{DISPOSABLE}/issues/{issue}")
+        github(http, token, "GET", f"/repos/{DISPOSABLE}")
+        github(http, token, "GET", f"/repos/{DISPOSABLE}/pulls?state=all&per_page=1")
+    except DrillError as error:
+        return [f"{GITHUB_ENV} cannot read {DISPOSABLE}: {error}"]
+    if not isinstance(found, dict):
+        return [f"{DISPOSABLE}#{issue} could not be read"]
+    labels = {str(label.get("name")) for label in found.get("labels") or []
+              if isinstance(label, dict)}  # fmt: skip
+    if found.get("state") != "open":
+        problems.append(f"{DISPOSABLE}#{issue} is not open")
+    if "pull_request" in found:
+        problems.append(f"{DISPOSABLE}#{issue} is a pull request, not an issue")
+    if (found.get("user") or {}).get("login") != MAINTAINER:
+        problems.append(f"{DISPOSABLE}#{issue} is not the maintainer's issue")
+    if any(name.startswith("ilmar:") for name in labels):
+        problems.append(f"{DISPOSABLE}#{issue} already has an ilmar: label")
+    return problems
+
+
 def through_ilmar(
     *,
     run: Run,
@@ -1028,7 +1059,7 @@ def through_ilmar(
     labels = {str(label.get("name")) for label in found.get("labels") or []}
     if (found.get("state") != "open" or "pull_request" in found
             or (found.get("user") or {}).get("login") != MAINTAINER
-            or labels & set(ILMAR_LABELS)):  # fmt: skip
+            or any(name.startswith("ilmar:") for name in labels)):  # fmt: skip
         raise DrillError(f"{DISPOSABLE}#{issue} must be your open, unlabelled issue")
     repository = github(http, token, "GET", f"/repos/{DISPOSABLE}")
     pulls = len(github(http, token, "GET", f"/repos/{DISPOSABLE}/pulls?state=all&per_page=100"))
@@ -1499,7 +1530,7 @@ def main(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("stage", choices=("guard", "mark", "prepare", "drill-context",
+    parser.add_argument("stage", choices=("guard", "mark", "disposable", "prepare", "drill-context",
                         "secrets-present",
                         "load-images", "preflight", "exhaust", "through-ilmar", "actual-cost",
                         "finish", "post"))  # fmt: skip
@@ -1567,7 +1598,23 @@ def main(
                   f"{usd(Decimal(pre['limit_cents']))}; spent this month "
                   f"{usd(Decimal(pre['month_to_date_before_cents']))}.")  # fmt: skip
             return 0
+        if args.stage == "disposable":
+            if "preflight" not in state or "stop" in state:
+                raise DrillError("refused: the preflight did not pass")
+            problems = check_disposable(http, secret(env, GITHUB_ENV), int(inputs["issue"]))
+            state["disposable"] = {"ok": not problems, "issue": int(inputs["issue"]),
+                                   "problems": [redact(p, secrets) for p in problems]}  # fmt: skip
+            save_state(state_path, state, secrets)
+            if problems:
+                for problem in problems:
+                    print(f"refused: {redact(problem, secrets)}", file=sys.stderr)
+                return 1
+            print(f"{DISPOSABLE}#{inputs['issue']} is ready; {GITHUB_ENV} can read it.")
+            return 0
         if args.stage == "mark":
+            if (state.get("disposable") or {}).get("ok") is not True:
+                raise DrillError("refused: the disposable issue and token were not checked; "
+                                 "the authorization stays unused")  # fmt: skip
             if "preflight" not in state or "stop" in state:
                 raise DrillError("refused: the preflight did not pass; the authorization "
                                  "stays unused")  # fmt: skip

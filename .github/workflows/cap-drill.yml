@@ -21,6 +21,8 @@ name: Provider cap drill through Ilmar (one time, manual)
 #      read access, the workspace, the key's workspace, the limit and
 #      month-to-date cost. A stop here spends nothing and leaves the one-time
 #      authorization unused.
+#    - The disposable issue and token: CAP_DRILL_GITHUB_TOKEN reads the test issue
+#      (open, the maintainer's, unlabelled), the repository and its pull requests.
 #    - Mark: the one-time marker on #93, after checking again that none exists.
 #    - Reach the cap (§4): one request at a time, no retries, never past the
 #      allowance.
@@ -157,6 +159,10 @@ jobs:
           CAP_DRILL_ADMIN_READ: ${{ secrets.CAP_DRILL_ADMIN_READ }}
           CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
         run: exec python3 scripts/cap_drill.py preflight
+      - name: Check the disposable issue and token (read-only, no paid request)
+        env:
+          CAP_DRILL_GITHUB_TOKEN: ${{ secrets.CAP_DRILL_GITHUB_TOKEN }}
+        run: exec python3 scripts/cap_drill.py disposable
       - name: Mark the authorization as used on #93 (no secrets)
         env:
           GH_TOKEN: ${{ github.token }}
