@@ -438,3 +438,17 @@ with offline tests in `tests/unit/test_cap_drill_refusal.py`.
 - **The result** is `refusal-handled-by-ilmar`, `ilmar-check-failed`,
   `not-refused`, `inconclusive` (including an overshoot) or
   `cap-unverified`. It is recorded and posted on #93.
+
+**Fixed after run 46166484774.** That run stopped in its free precheck with
+`ModuleNotFoundError: No module named 'ilmar'`. Nothing was paid and the
+marker was never posted.
+- **The cause:** the steps' `PYTHONPATH` named only the locked third-party
+  wheels. Ilmar itself is the checked-out `src/` and is never installed, as
+  in `live.yml`.
+- **The path:** every step that needs Ilmar now has `PYTHONPATH` set to
+  `<checkout>/src:<wheels>`. Those steps are the first drill's §4 and §5,
+  and the second test's precheck and coordinator.
+  `tests/unit/test_cap_drill_imports.py` imports Ilmar through that exact
+  path, without an installed copy.
+- **Crashes:** an unexpected error now stops the run as `inconclusive`, with
+  its type and redacted text in the record, instead of an empty stop reason.

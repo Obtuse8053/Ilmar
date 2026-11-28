@@ -170,13 +170,13 @@ jobs:
       - name: Reach the cap (§4)
         env:
           CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
-          PYTHONPATH: ${{ runner.temp }}/drill-site
+          PYTHONPATH: ${{ github.workspace }}/src:${{ runner.temp }}/drill-site
         run: exec python3 scripts/cap_drill.py exhaust
       - name: Ilmar's coordinator (§5)
         env:
           CAP_DRILL_KEY: ${{ secrets.CAP_DRILL_KEY }}
           CAP_DRILL_GITHUB_TOKEN: ${{ secrets.CAP_DRILL_GITHUB_TOKEN }}
-          PYTHONPATH: ${{ runner.temp }}/drill-site
+          PYTHONPATH: ${{ github.workspace }}/src:${{ runner.temp }}/drill-site
         run: exec python3 scripts/cap_drill.py through-ilmar
       - name: Actual cost (§6, read-only)
         if: always()

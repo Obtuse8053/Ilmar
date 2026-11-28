@@ -1538,6 +1538,31 @@ def mark(env: Mapping[str, str], http: Http, get: Callable[[str, str], Any]) -> 
 
 # -- the command line ----------------------------------------------------------------------
 
+STATELESS = ("guard", "prepare", "load-images", "secrets-present", "post")
+"""Stages that keep no state: a crash there is reported, and no record is written."""
+
+
+def record_crash(
+    state_path: Path, stage: str, error: BaseException, secrets: Sequence[str]
+) -> None:
+    """An unexpected error, recorded instead of an empty stop reason.
+
+    It is printed and, for a stage that keeps state, written as the run's stop
+    (result ``inconclusive``), so the sanitized record says what failed and every
+    later stage refuses. Only the error's type and its redacted, shortened text
+    are kept; a stop already recorded is not replaced."""
+    text = redact(f"unexpected error in {stage}: {type(error).__name__}: {error}", secrets, 300)
+    print(f"error: {text}", file=sys.stderr)
+    if stage in STATELESS:
+        return
+    try:
+        state = load_state(state_path)
+        if "stop" not in state:
+            state["stop"] = {"result": "inconclusive", "message": text}
+            save_state(state_path, state, secrets)
+    except (OSError, ValueError, DrillError):
+        print("error: the crash could not be recorded in the state", file=sys.stderr)
+
 
 def main(
     argv: Sequence[str] | None = None,
@@ -1694,6 +1719,9 @@ def main(
             return 0
     except (DrillError, RunError) as error:
         print(f"error: {redact(str(error), secrets, 600)}", file=sys.stderr)
+        return 1
+    except Exception as error:  # the process boundary: recorded, never silenced
+        record_crash(state_path, args.stage, error, secrets)
         return 1
     raise AssertionError(args.stage)  # pragma: no cover
 
