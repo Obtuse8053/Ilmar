@@ -159,6 +159,24 @@ def guard(env: Mapping[str, str], get: Callable[[str, str], Any]) -> tuple[list[
 # -- the access check (read-only; the model key reaches only the free count) ----------------
 
 
+def admin_reads(admin: cap_drill.Admin, now: datetime) -> dict[str, Any]:
+    """Each of the four Admin API reads, tried independently: status and error type.
+
+    None depends on another (no workspace ID is needed), so one blocked read
+    does not hide whether the others work. Each asks for one item at most;
+    nothing they return is kept."""
+    start = cap_drill.iso(cap_drill.month_start(now))
+    reads = {
+        "workspaces": (cap_drill.WORKSPACES, [("limit", "1")], None),
+        "spend_limits": (cap_drill.SPEND_LIMITS, [("scope_type", "workspace"), ("limit", "1")],
+                         cap_drill.SPEND_BETA),
+        "api_keys": (cap_drill.API_KEYS, [("limit", "1")], None),
+        "cost_report": (cap_drill.COST_REPORT, [("starting_at", start), ("limit", "1")], None),
+    }  # fmt: skip
+    return {name: admin.probe(path, params, beta=beta)
+            for name, (path, params, beta) in reads.items()}  # fmt: skip
+
+
 def presence(env: Mapping[str, str]) -> dict[str, Any]:
     """Whether each of the drill's three secrets is set: booleans, never values."""
     problems = cap_drill.secrets_present(env)
@@ -181,6 +199,10 @@ def access_check(
     checks: dict[str, Any] = dict(present or {"secrets_present": {"ok": False,
                                   "why": "the presence check did not run"}})  # fmt: skip
     workspace: str | None = None
+    reads = admin_reads(admin, now)
+    blocked = sorted(name for name, found in reads.items() if found["status"] != 200)
+    why = f"blocked: {', '.join(blocked)}" if blocked else None
+    checks["admin_reads"] = {"ok": not blocked, "reads": reads, "why": why}
 
     def attempt(name: str, action: Callable[[], Any]) -> Any:
         try:

@@ -245,6 +245,10 @@ def error_of(body: bytes) -> tuple[str, str]:
     return str(error.get("type", "unknown")), str(error.get("message", ""))
 
 
+ERROR_TYPE = re.compile(r"[a-z][a-z_]{0,39}")
+"""An error type as the provider names them (``permission_error``); anything else is not kept."""
+
+
 class Admin:
     """The Admin API, read-only: GET on four paths and nothing else."""
 
@@ -252,7 +256,9 @@ class Admin:
         self._key = key
         self._http = http
 
-    def get(self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None) -> Any:
+    def _send(
+        self, path: str, params: Sequence[tuple[str, str]], beta: str | None
+    ) -> tuple[int, bytes]:
         if path not in ADMIN_PATHS:
             raise DrillError(f"refused: {path} is not a read this drill makes")
         headers = {"x-api-key": self._key, "anthropic-version": ANTHROPIC_VERSION}
@@ -260,6 +266,29 @@ class Admin:
             headers["anthropic-beta"] = beta
         url = f"{ANTHROPIC}{path}?{urllib.parse.urlencode(params)}"
         status, _, body = self._http("GET", url, headers, None, 30)
+        return status, body
+
+    def probe(
+        self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None
+    ) -> dict[str, Any]:
+        """One read, for diagnosis only: its HTTP status and error type, nothing else.
+
+        The body of a success is discarded unread; of a failure only the
+        provider's error ``type`` is kept, and only if it is a plain identifier.
+        Messages, IDs and data are never kept: they may echo the request."""
+        try:
+            status, body = self._send(path, params, beta)
+        except DrillError as error:
+            if str(error).startswith("refused:"):
+                raise
+            return {"status": None, "error_type": "network-error"}
+        if status == 200:
+            return {"status": 200, "error_type": None}
+        kind, _ = error_of(body)
+        return {"status": status, "error_type": kind if ERROR_TYPE.fullmatch(kind) else "other"}
+
+    def get(self, path: str, params: Sequence[tuple[str, str]], *, beta: str | None = None) -> Any:
+        status, body = self._send(path, params, beta)
         if status != 200:
             kind, _ = error_of(body)  # the message is not kept: it may echo a request
             raise DrillError(f"GET {path}: HTTP {status} ({kind})")

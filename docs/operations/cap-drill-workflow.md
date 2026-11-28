@@ -256,6 +256,12 @@ neither uses the one-time authorization.**
   would pass today, and above all whether the organization can use the Spend
   Limits API. It checks:
   - all three secrets are present (a separate step; presence only);
+  - **each of the four Admin API reads on its own**: workspaces, Spend Limits,
+    API key metadata and the cost report. Each read asks for at most one
+    item, and needs no workspace ID, so one blocked read does not hide the
+    others. Only each read's HTTP status and the provider's error `type`
+    (a plain identifier, such as `permission_error`) are kept; messages,
+    IDs and data never are. Any blocked read makes the result `not-ready`;
   - the workspace exists;
   - the key's binding, by one free token count and by the Admin API's key
     list;

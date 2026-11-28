@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -458,3 +459,116 @@ def test_billing_states_match_the_drills_own_rule() -> None:
                                       Decimal(115))[0] in ("pending", "within-allowance",
                                                            "overshoot")  # fmt: skip
     assert "spend_status" in (ROOT / "scripts" / "cap_drill_reconcile.py").read_text()
+
+
+# -- the four Admin API reads, each tried on its own -----------------------------------------
+
+
+def refusal(status: int, kind: str, message: str = "nope") -> tuple[int, bytes]:
+    return status, json.dumps({"error": {"type": kind, "message": message}}).encode()
+
+
+def test_every_admin_read_is_tried_and_reported_when_all_work() -> None:
+    fake = FakeAnthropic()
+    reads = rec.admin_reads(admin(fake), NOW)
+    names = ("workspaces", "spend_limits", "api_keys", "cost_report")
+    assert reads == {name: {"status": 200, "error_type": None} for name in names}
+    assert [m for m, _ in fake.calls] == ["GET"] * 4
+    assert fake.messages == 0
+
+
+def test_a_blocked_workspace_listing_does_not_hide_the_other_reads() -> None:
+    fake = FakeAnthropic(refused={cap_drill.WORKSPACES: refusal(403, "permission_error")})
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    reads = out["checks"]["admin_reads"]["reads"]
+    assert reads["workspaces"] == {"status": 403, "error_type": "permission_error"}
+    assert reads["spend_limits"] == {"status": 200, "error_type": None}
+    assert reads["api_keys"] == {"status": 200, "error_type": None}
+    assert reads["cost_report"] == {"status": 200, "error_type": None}
+    assert out["checks"]["admin_reads"] == {"ok": False, "reads": reads,
+                                            "why": "blocked: workspaces"}  # fmt: skip
+    assert out["result"] == "not-ready"  # fail closed: one blocked read is enough
+
+
+@pytest.mark.parametrize(
+    ("refused", "blocked"),
+    [
+        ({cap_drill.SPEND_LIMITS: refusal(403, "permission_error")}, ["spend_limits"]),
+        ({cap_drill.SPEND_LIMITS: refusal(404, "not_found_error")}, ["spend_limits"]),
+        ({cap_drill.API_KEYS: refusal(403, "permission_error"),
+          cap_drill.COST_REPORT: refusal(500, "api_error")}, ["api_keys", "cost_report"]),
+        ({path: refusal(401, "authentication_error") for path in cap_drill.ADMIN_PATHS},
+         ["api_keys", "cost_report", "spend_limits", "workspaces"]),
+    ],
+)  # fmt: skip
+def test_each_blocked_read_is_named(
+    refused: dict[str, tuple[int, bytes]], blocked: list[str]
+) -> None:
+    fake = FakeAnthropic(refused=refused)
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["checks"]["admin_reads"]["why"] == f"blocked: {', '.join(blocked)}"
+    assert out["result"] == "not-ready"
+    assert fake.messages == 0
+
+
+@pytest.mark.parametrize(
+    ("body", "kept"),
+    [
+        (refusal(403, "permission_error", f"key {ADMIN_KEY} lacks access to {WS}")[1],
+         "permission_error"),
+        (b"<html>proxy said no</html>", "unknown"),
+        (json.dumps({"error": {"type": f"bad {ADMIN_KEY}"}}).encode(), "other"),
+        (json.dumps({"error": {"type": "X" * 80}}).encode(), "other"),
+    ],
+)  # fmt: skip
+def test_only_a_plain_error_type_is_kept_never_the_message_or_data(body: bytes, kept: str) -> None:
+    fake = FakeAnthropic(refused={cap_drill.WORKSPACES: (403, body)})
+    found = admin(fake).probe(cap_drill.WORKSPACES, [("limit", "1")])
+    assert found == {"status": 403, "error_type": kept}
+    text = json.dumps(found)
+    assert ADMIN_KEY not in text
+    assert WS not in text
+
+
+def test_a_successful_read_keeps_none_of_its_data() -> None:
+    fake = FakeAnthropic()
+    found = admin(fake).probe(cap_drill.API_KEYS, [("limit", "1")])
+    assert found == {"status": 200, "error_type": None}
+
+
+def test_a_network_failure_is_reported_not_raised() -> None:
+    def down(*args: Any) -> cap_drill.Response:
+        raise cap_drill.DrillError("GET /v1/organizations/workspaces: TimeoutError")
+
+    assert cap_drill.Admin(ADMIN_KEY, down).probe(cap_drill.WORKSPACES, []) == {
+        "status": None, "error_type": "network-error"}  # fmt: skip
+
+
+def test_the_probes_still_read_only_the_four_allowed_paths() -> None:
+    fake = FakeAnthropic()
+    with pytest.raises(cap_drill.DrillError, match="not a read"):
+        admin(fake).probe("/v1/organizations/api_keys/apikey_1", [])
+    with pytest.raises(cap_drill.DrillError, match="not a read"):
+        admin(fake).probe("/v1/organizations/spend_limits/sl_1/delete", [])
+    assert fake.calls == []
+
+
+def test_the_spend_limits_probe_sends_the_read_beta_header() -> None:
+    seen: list[Mapping[str, str]] = []
+    fake = FakeAnthropic()
+
+    def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
+             timeout: float) -> cap_drill.Response:  # fmt: skip
+        seen.append(headers)
+        return fake(method, url, headers, body, timeout)
+
+    rec.admin_reads(cap_drill.Admin(ADMIN_KEY, http), NOW)
+    betas = [h.get("anthropic-beta") for h in seen]
+    assert betas == [None, cap_drill.SPEND_BETA, None, None]
+
+
+def test_ready_needs_every_admin_read_and_every_other_check() -> None:
+    fake = FakeAnthropic(refused={cap_drill.COST_REPORT: refusal(403, "permission_error")})
+    out = rec.access_check(admin(fake), rec.CountOnly(KEY, fake), KEY, NOW, PRESENT)
+    assert out["result"] == "not-ready"
+    assert out["checks"]["cost_report_read"]["ok"] is False
