@@ -398,7 +398,7 @@ def test_an_image_pulled_by_digest_is_not_known_by_its_tag(tmp_path: Path) -> No
     tag_only = live_ci.PROXY_IMAGE.split("@", 1)[0]
     runroot = tempfile.mkdtemp(prefix="ilmar-rr-", dir="/tmp")  # Podman: at most 50 characters
     store = [PODMAN, "--root", str(tmp_path / "root"), "--runroot", runroot,
-             "--storage-driver", "vfs", "--storage-opt", "ignore_chown_errors=true"]  # fmt: skip
+             "--storage-driver", "vfs"]  # fmt: skip
 
     def call(*argv: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([*store, *argv], capture_output=True, text=True,  # noqa: S603
