@@ -661,7 +661,7 @@ PASSING_RUN_RECORDS = (  # what live.yml run 46280496480 wrote when every test p
 )
 
 
-def test_every_record_of_a_passing_run_is_posted(tmp_path: Path) -> None:
+def test_every_record_of_a_passing_run_is_accepted(tmp_path: Path) -> None:
     """#177: the recorded stream fixture (issue-13) was refused as unexpected, so a
     passing run was marked failed and posted nothing."""
     directory = tmp_path / "r"
