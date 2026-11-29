@@ -185,6 +185,7 @@ def retry_due(session: Session) -> datetime | None:
     assert execution.attempt == 1
     assert execution.last_error == "interrupted while the agent ran"
     assert execution.retry_not_before is not None
+    assert execution.retry_not_before.tzinfo is not None  # compared with an aware now
     assert execution.change_request_url is None  # nothing published by the dead run
     return execution.retry_not_before
 
@@ -392,7 +393,9 @@ def test_a_task_is_published_verified_merged_and_completed(session: Session) -> 
 
 
 def test_a_coordinator_killed_mid_agent_recovers_with_one_pull_request(session: Session) -> None:
-    """The crash drill: SIGKILL while Claude Code works; the next pass recovers safely."""
+    """The crash drill: SIGKILL while Claude Code works; recovery is safe. The next
+    pass removes the dead run's sandbox and schedules attempt 2 after the retry
+    backoff; attempt 2 runs in that pass if already due, or in the one after."""
     delay = float(os.environ.get("ILMAR_LIVE_CRASH_DELAY", "2"))
     agent_intended = (OperationKind.RUN_AGENT.value, 1, OperationStatus.INTENDED.value)
 
@@ -451,7 +454,9 @@ def test_a_coordinator_killed_mid_agent_recovers_with_one_pull_request(session: 
         # more pass runs it once it is due.
         due = retry_due(session)
         if due is not None:
-            time.sleep(max(0.0, (due - datetime.now(UTC)).total_seconds()) + 1)
+            wait = (due - datetime.now(UTC)).total_seconds()
+            assert wait <= 10, f"the retry is due in {wait:.0f} s; the harness sets 1 s"
+            time.sleep(max(0.0, wait) + 1)
             retried = session.cli()
             code = retried.returncode
             assert code == 0, session.shown(retried)
