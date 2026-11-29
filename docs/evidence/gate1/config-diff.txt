@@ -1,0 +1,10 @@
+29c29
+< repository_id = 0                    # REPLACE: 0 is refused on purpose
+---
+> repository_id = 1449724127                    # REPLACE: 0 is refused on purpose
+67,68c67,68
+< daily_usd = 5
+< monthly_usd = 10
+---
+> daily_usd = 12
+> monthly_usd = 12

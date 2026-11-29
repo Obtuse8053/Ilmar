@@ -1,0 +1,5 @@
+store: the execution store of /home/ilmar/.config/ilmar/ilmar.gate1.toml
+events: 301
+historical findings (information): 0
+integrity failures: 0
+result: ok
