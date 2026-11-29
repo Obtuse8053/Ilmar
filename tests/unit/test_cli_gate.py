@@ -64,6 +64,15 @@ def ilmar(*argv: str, checkout: Path, now: datetime = NOW) -> tuple[int, str, st
     return code, out.getvalue(), err.getvalue()
 
 
+def test_show_before_the_store_exists_says_so(config: Path, checkout: Path) -> None:
+    """#170: a read-only open of a missing store raised sqlite3.OperationalError,
+    which the OSError handler did not catch, so `gate show` printed a traceback."""
+    assert not (state(config) / "executions.sqlite3").exists()
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out.strip(), err) == (0, "no execution store yet: no gate records", "")
+    assert not (state(config) / "executions.sqlite3").exists()  # showing created nothing
+
+
 def test_a_person_records_shows_and_revokes_a_gate(config: Path, checkout: Path) -> None:
     code, out, err = ilmar("gate", "record", "--config", str(config), "--as", "alice", *RECORD,
                            checkout=checkout)  # fmt: skip

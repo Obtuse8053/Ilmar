@@ -351,7 +351,7 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
         return CONFIGURATION
     try:
         store = opener()
-    except OSError:
+    except (OSError, sqlite3.Error):  # a read-only open of a missing file (#170)
         print("no execution store yet: no gate records", file=out)
         return OK
     try:
