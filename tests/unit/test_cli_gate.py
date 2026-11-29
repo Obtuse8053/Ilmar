@@ -12,6 +12,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -73,10 +74,21 @@ def test_show_before_the_store_exists_says_so(config: Path, checkout: Path) -> N
     assert not (state(config) / "executions.sqlite3").exists()  # showing created nothing
 
 
-def test_show_reports_a_store_that_exists_but_cannot_be_read(config: Path, checkout: Path) -> None:
-    """#180 review: a broken store is an error (exit 3), never "no store yet"."""
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: p.write_bytes(b"not a database, " * 64),  # a file SQLite rejects
+        lambda p: p.mkdir(),  # a directory where the store should be
+    ],
+    ids=["not-a-database", "a-directory"],
+)
+def test_show_reports_a_store_that_exists_but_cannot_be_read(
+    config: Path, checkout: Path, make: Any
+) -> None:
+    """#180 review: anything at the store's path that is not a readable store is an
+    error (exit 3), never "no store yet"."""
     state(config).mkdir()
-    (state(config) / "executions.sqlite3").write_bytes(b"not a database, " * 64)
+    make(state(config) / "executions.sqlite3")
     code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
     assert (code, out) == (3, "")
     assert err.startswith("error: the execution store cannot be read")
