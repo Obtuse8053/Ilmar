@@ -1,0 +1,39 @@
+{
+  "at": "2026-11-29T15:52:34.912893+00:00",
+  "claude_code_version": "2.1.318",
+  "events": [
+    {
+      "after_result": false,
+      "subtype": "init",
+      "type": "system"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "assistant"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "assistant"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "user"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "assistant"
+    },
+    {
+      "after_result": false,
+      "subtype": "success",
+      "type": "result"
+    }
+  ],
+  "image": "localhost/ilmar-claude-code:2.1.318",
+  "note": "Recorded by tests/integration/test_claude_code_live.py from a real run.",
+  "provenance": "recorded"
+}
