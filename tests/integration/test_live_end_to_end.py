@@ -171,6 +171,24 @@ def published(session: Session) -> Execution:
         return execution
 
 
+def retry_due(session: Session) -> datetime | None:
+    """After a crash's recovery pass: when the interrupted attempt's retry is due
+    (ADR-0022 decision 3, #13), or ``None`` if that pass already ran it. Waiting,
+    the one execution is still on attempt 1, interrupted, with nothing published."""
+    with session.store() as store:
+        executions = store.list_in_states(set(ExecutionState))
+    assert len(executions) == 1, session.last_shown()
+    (execution,) = executions
+    if execution.state is ExecutionState.SUCCEEDED and execution.attempt == 2:
+        return None  # the retry was due within the recovery pass and ran there
+    assert execution.state is ExecutionState.RETRY_WAIT, execution.state
+    assert execution.attempt == 1
+    assert execution.last_error == "interrupted while the agent ran"
+    assert execution.retry_not_before is not None
+    assert execution.change_request_url is None  # nothing published by the dead run
+    return execution.retry_not_before
+
+
 def verified_pull_request(session: Session, execution: Execution) -> dict[str, Any]:
     """The one pull request, whose head is exactly the frozen, verified candidate."""
     candidate = execution.candidate_revision
@@ -424,8 +442,19 @@ def test_a_coordinator_killed_mid_agent_recovers_with_one_pull_request(session: 
                                      session.run.base_branch) == []  # fmt: skip
 
         recovered = session.cli()
-    code = recovered.returncode  # an int: a failed assert never prints the raw output
-    assert code == 0, session.shown(recovered)
+        code = recovered.returncode  # an int: a failed assert never prints the raw output
+        assert code == 0, session.shown(recovered)
+
+        # The recovery pass records the dead run as interrupted and schedules
+        # attempt 2 after the retry backoff (#13; one second here, #174). If the
+        # retry was already due within that pass, it ran there; otherwise one
+        # more pass runs it once it is due.
+        due = retry_due(session)
+        if due is not None:
+            time.sleep(max(0.0, (due - datetime.now(UTC)).total_seconds()) + 1)
+            retried = session.cli()
+            code = retried.returncode
+            assert code == 0, session.shown(retried)
 
     execution = published(session)
     assert execution.attempt == 2  # a new attempt in a new sandbox (ADR-0022, decision 3)

@@ -642,6 +642,10 @@ instance_id = {q("live-" + run.run_id[:12])}
 max_attempts = 3
 max_concurrent_executions = 1
 agent_timeout_seconds = 900
+# The crash drill retries the interrupted attempt in its next pass (#174);
+# a one-second backoff (#13) keeps that wait short.
+retry_backoff_base_seconds = 1
+retry_backoff_max_seconds = 1
 
 [adapters.task_provider]
 kind = "github"
