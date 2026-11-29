@@ -6,18 +6,34 @@ live run on the pinned Claude Code version with its recorded stream fixture
 **Still pending:** the cap drill's billing reconciliation (runbook step 2; see
 the last section).
 
-All times are UTC. The files in `live-run-46280496480/` are copied unchanged
-from that run's `live-records` artifact (which GitHub deletes on 2026-12-06);
-`SHA256SUMS` lists their digests. They hold no credentials: the workflow scans
-every record for credential shapes, and they were scanned again before commit.
+All times are UTC. Two folders hold records copied unchanged from GitHub
+Actions artifacts, each with a `SHA256SUMS` file:
+
+| Folder | Artifact | Artifact digest (GitHub) | GitHub deletes it |
+| --- | --- | --- | --- |
+| `sealed-run-43648244399/` | `gateway-compat-records`, id 14134044493 | `sha256:4f3873de0ba31f242e19aaf5e03f5a7640c9b6b36dd771248a87d704429e16eb` | 2026-12-14 |
+| `live-run-46280496480/` | `live-records`, id 15317997984 | `sha256:cb743381cfa46cb82c872a9bae09febcdfa51cc0f4bb64a53723e5d239c15877` | 2026-12-06 |
+
+**Credentials.** Each live record was checked by the test harness against the
+run's actual credential values, before it was written (`write_report` in
+`tests/live_harness.py` refuses any record holding a credential in any form).
+The post job's own pattern scan did **not** cover every record: it stopped at
+the unexpected file. Before commit, every file here was scanned again with
+Ilmar's credential detector and an e-mail pattern, with no findings. A pattern
+scan cannot prove that no credential is present.
 
 ## 4.1 Sealed settings (no credential)
 
 *Gateway compatibility (manual, no secrets)*, run
 [43648244399](https://github.com/Obtuse8053/Ilmar/actions/runs/43648244399),
-2026-11-14, `main` at `71faf09`: **success**. Its
-`issue-90-pinned-sealed-run.json` was reviewed and recorded as verified on #93
-on 2026-11-16.
+2026-11-14, `main` at `71faf09`: **success**. It was reviewed and recorded as
+verified on #93 on 2026-11-16
+([comment](https://github.com/Obtuse8053/Ilmar/issues/93#issuecomment-6910463890)),
+with the same artifact digest as above, so these are the reviewed records.
+`sealed-run-43648244399/issue-90-pinned-sealed-run.json`: Claude Code 2.1.318,
+`provenance: recorded`, outcome `provider_refused` ("Invalid API key"): the
+pinned agent ran with its settings sealed, and an invalid key was refused by
+the provider.
 
 ## 4.2 The pinned-version live run
 
@@ -25,7 +41,7 @@ Both runs: *Live tests (manual)* (`live.yml`), dispatched by `Obtuse8053`
 on `main` with `claude_version = 2.1.318`. The protected `live` deployment of
 each was approved by the separate reviewer account `peddling`.
 
-### Run 46274410950, `main` at `f07eb8c`: one test failed (test bug)
+### Run [46274410950](https://github.com/Obtuse8053/Ilmar/actions/runs/46274410950), `main` at `f07eb8c`: one test failed (test bug)
 
 | Job | Result |
 | --- | --- |
@@ -70,26 +86,50 @@ The posting script's allowlist did not know the fixture record (#177, fixed by
 record: `provenance: recorded`, `claude_code_version: 2.1.318`, events
 `system/init`, `assistant` ×3, `user`, `result/success`, none after the result.
 It is committed unchanged as
-`tests/fixtures/claude_code_streams/2.1.318-recorded.json` (#176; sha256
+`tests/fixtures/claude_code_streams/2.1.318-recorded.json` (#176, merged as
+`d863b1d`; sha256
 `9a9b8c9dfed271453a84db1c8686845599c2c1bdaf2f0f04fb16eefadd25372b`, the same as
 here). `tests/unit/test_claude_code_stream.py` replays it through Ilmar's
 stream validator.
 
+### The GitHub token
+
+The `live` environment's `ILMAR_LIVE_GITHUB_TOKEN` was replaced on 2026-11-29.
+`live-run-46280496480/preflight.json` records what the harness **verified
+automatically**: fine-grained, expiring 2026-12-06 14:59 UTC (within 7 days),
+cannot see the outside repository, no Administration, Actions, Secrets or
+Webhooks permission, can write contents, issues, labels, comments and pull
+requests, and cannot write workflows. That it is limited to
+**ilmar-disposable alone** is the operator's configuration, not something the
+harness proves.
+
 ## Deviations, for the maintainer's acceptance
 
 - **The live run's overall conclusion is "failure"** because of the post job
-  alone (above). Using run 46280496480 as `--live-test` needs your explicit
-  acceptance; the alternative is a new paid run after #178.
+  alone (above). `ilmar gate record` checks only that `--live-test` is a GitHub
+  Actions run URL (`RUN_URL` in `src/ilmar/domain/gates.py`); whether the run
+  counts as passed is the maintainer's verification (ADR-0040). The
+  alternative is a new paid run after #178.
 - **The Anthropic key:** runbook 4.2 asks for the step 1 (`ilmar-test`) key.
   The `live` environment's `ANTHROPIC_API_KEY` was the key saved there on
-  2026-11-07, kept by the maintainer's decision on 2026-11-29. The GitHub
-  token was replaced the same day (fine-grained, ilmar-disposable only,
-  expiring within 7 days; the preflight test checked it).
+  2026-11-07, kept by the maintainer's decision on 2026-11-29. **Its workspace
+  and spending limit are not verified by any file here**; they are the
+  maintainer's to state.
 - **Order:** step 4.2 was done after the supervised trial run, not before it.
+
+## Maintainer acceptance (to be completed by the maintainer)
+
+Before `ilmar gate record`, the maintainer records here, or in a #93 comment
+linked here:
+
+- [ ] I accept live run 46280496480 as the passed pinned-version live run.
+- [ ] The Anthropic key used: workspace `____`, monthly limit USD `____`.
+- [ ] I accept the other deviations above and in part 1.
 
 ## Still pending: the cap drill's billing (runbook step 2)
 
 The cap drill passed on 2026-11-28 (run 46191429190; on #93 and in
 `docs/STATUS.md`). Its billing reconciliation needs a read-only check after
 2026-11-29 21:26 UTC (`cap-drill-reconcile.yml`, mode `reconcile`). Its result
-is to be added here before the gate is recorded.
+is to be added here before the gate is recorded: the cost report's figure, and
+whether spending stayed within the drill's USD 1.15 allowance.

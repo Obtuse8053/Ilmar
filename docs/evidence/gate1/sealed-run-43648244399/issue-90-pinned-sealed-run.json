@@ -1,0 +1,8 @@
+{
+  "at": "2026-11-14T22:29:03.516362+00:00",
+  "claude_code_version": "2.1.318",
+  "image": "localhost/ilmar-claude-code:2.1.318",
+  "outcome": "provider_refused",
+  "provenance": "recorded",
+  "summary": "provider authentication or authorization: success: Invalid API key \u00b7 Fix external API key"
+}
