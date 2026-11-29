@@ -1,8 +1,9 @@
 # Gate 1 evidence, part 2: the pinned-version evidence (#93)
 
-Runbook step 4: the credential-free sealed-settings run (4.1), and the passed
-live run on the pinned Claude Code version with its recorded stream fixture
-(4.2). Part 1 (`README.md` in this folder) covers the supervised trial run.
+Runbook step 4: the credential-free sealed-settings run (4.1), and the
+pinned-version live run in which all live tests passed, with its recorded
+stream fixture (4.2). That run's overall workflow conclusion is "failure",
+because of its record-posting job alone (see below). Part 1 (`README.md` in this folder) covers the supervised trial run.
 **Still pending:** the cap drill's billing reconciliation (runbook step 2; see
 the last section).
 
@@ -15,8 +16,11 @@ Actions artifacts, each with a `SHA256SUMS` file:
 | `live-run-46280496480/` | `live-records`, id 15317997984 | `sha256:cb743381cfa46cb82c872a9bae09febcdfa51cc0f4bb64a53723e5d239c15877` | 2026-12-06 |
 
 **Credentials.** Each live record was checked by the test harness against the
-run's actual credential values, before it was written (`write_report` in
-`tests/live_harness.py` refuses any record holding a credential in any form).
+run's actual credential values before it was written: `write_report` in
+`tests/live_harness.py` refuses a record containing either credential raw,
+base64-encoded, base64-encoded as git Basic auth, or URL-encoded, or any of
+three 20-character fragments of its secret part (the start, middle and end).
+Other transformations are not detected.
 The post job's own pattern scan did **not** cover every record: it stopped at
 the unexpected file. Before commit, every file here was scanned again with
 Ilmar's credential detector and an e-mail pattern, with no findings. A pattern
