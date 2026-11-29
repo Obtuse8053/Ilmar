@@ -66,8 +66,9 @@ SITE_MARKER = ".ilmar-live-lock"
 IMAGE_ARCHIVE = "claude-code.tar"
 SUMMARY = "run-summary.json"
 RECORDS = re.compile(
-    r"(issue-44-smoke-test|preflight|end-to-end-[a-z0-9-]+|crash-drill-[a-z0-9-]+|run-summary)\.json"
-)
+    r"(issue-44-smoke-test|issue-13-stream-event-types|preflight|end-to-end-[a-z0-9-]+"
+    r"|crash-drill-[a-z0-9-]+|run-summary)\.json"
+)  # every record a passing run writes (#177: issue-13 is the recorded stream fixture)
 CREDENTIAL_SHAPES = re.compile(r"github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{30,}"
                                r"|sk-ant-[A-Za-z0-9_-]{20,}")  # fmt: skip
 MAX_RECORD_BYTES = 64 * 1024

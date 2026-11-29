@@ -651,6 +651,27 @@ def test_only_checked_records_of_a_passed_run_of_this_commit_are_posted(tmp_path
     ]  # fmt: skip
 
 
+PASSING_RUN_RECORDS = (  # what live.yml run 46280496480 wrote when every test passed
+    "crash-drill-11291553-b6f221.json",
+    "end-to-end-11291552-e17810.json",
+    "issue-13-stream-event-types.json",
+    "issue-44-smoke-test.json",
+    "preflight.json",
+    "run-summary.json",
+)
+
+
+def test_every_record_of_a_passing_run_is_posted(tmp_path: Path) -> None:
+    """#177: the recorded stream fixture (issue-13) was refused as unexpected, so a
+    passing run was marked failed and posted nothing."""
+    directory = tmp_path / "r"
+    directory.mkdir()
+    for name in PASSING_RUN_RECORDS:
+        (directory / name).write_text('{"ok": true}')
+    (directory / "run-summary.json").write_text(json.dumps({"outcome": "passed", "commit": SHA}))
+    assert [p.name for p in live_ci.checked_records(directory, SHA)] == list(PASSING_RUN_RECORDS)
+
+
 @pytest.mark.parametrize(
     ("damage", "message"),
     [
@@ -660,6 +681,7 @@ def test_only_checked_records_of_a_passed_run_of_this_commit_are_posted(tmp_path
         (lambda d: (d / "run-summary.json").write_text('{"outcome": "passed", "commit": "'
                                                        + "b" * 40 + '"}'), "not from this commit"),
         (lambda d: (d / "notes.txt").write_text("x"), "unexpected file"),
+        (lambda d: (d / "issue-13-other.json").write_text("{}"), "unexpected file"),
         (lambda d: (d / "preflight.json").write_text(f'{{"t": "{TOKEN}"}}'), "credential"),
         (lambda d: (d / "preflight.json").write_text('{"x": "' + "y" * 70000 + '"}'),
          "too large"),
