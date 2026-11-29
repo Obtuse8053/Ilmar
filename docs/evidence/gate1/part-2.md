@@ -136,4 +136,8 @@ The cap drill passed on 2026-11-28 (run 46191429190; on #93 and in
 `docs/STATUS.md`). Its billing reconciliation needs a read-only check after
 2026-11-29 21:26 UTC (`cap-drill-reconcile.yml`, mode `reconcile`). Its result
 is to be added here before the gate is recorded: the cost report's figure, and
-whether spending stayed within the drill's USD 1.15 allowance.
+whether spending stayed within that drill's allowance of USD 0.25 (USD 0.00
+expected: the drill sends no paid request on purpose). The provider's cost
+report lags, so a read sooner than 24 hours after the drill's precheck is
+always `pending` (`SETTLE_AFTER` in `scripts/cap_drill_refusal.py`); the drill
+ran on 2026-11-28 from 21:24 to 21:27.
