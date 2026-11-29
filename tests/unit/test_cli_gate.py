@@ -73,6 +73,15 @@ def test_show_before_the_store_exists_says_so(config: Path, checkout: Path) -> N
     assert not (state(config) / "executions.sqlite3").exists()  # showing created nothing
 
 
+def test_show_reports_a_store_that_exists_but_cannot_be_read(config: Path, checkout: Path) -> None:
+    """#180 review: a broken store is an error (exit 3), never "no store yet"."""
+    state(config).mkdir()
+    (state(config) / "executions.sqlite3").write_bytes(b"not a database, " * 64)
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read")
+
+
 def test_a_person_records_shows_and_revokes_a_gate(config: Path, checkout: Path) -> None:
     code, out, err = ilmar("gate", "record", "--config", str(config), "--as", "alice", *RECORD,
                            checkout=checkout)  # fmt: skip
