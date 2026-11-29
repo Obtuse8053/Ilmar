@@ -1,6 +1,6 @@
 # ADR-0047: Revoking a trial or suspending while a loop runs, through a request the owner applies
 
-- Status: Proposed
+- Status: Accepted (2026-11-29, maintainer approval on PR #171)
 - Date: 2026-11-29
 - Sources: none external · Findings: none (a design decision, not a research finding)
 - Implements: #168 (design only; the implementation follows approval).
