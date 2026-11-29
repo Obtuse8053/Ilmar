@@ -1,0 +1,489 @@
+[
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:17:37.493743Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T16:17:37.493743+00:00",
+   "max_executions": 3,
+   "max_spend_micros": 5000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T08:17:37.493743+00:00"
+  },
+  "epoch": 1,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 3,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:21:21.243951Z",
+  "epoch": 3,
+  "instance": "gate1",
+  "reason": "operator-suspended",
+  "schema": "ilmar.event/1",
+  "seq": 6,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:23:47.530173Z",
+  "data": {
+   "cleared": "operator-suspended"
+  },
+  "epoch": 4,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 8,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:25:14.376399Z",
+  "epoch": 6,
+  "instance": "gate1",
+  "reason": "operator-suspended",
+  "schema": "ilmar.event/1",
+  "seq": 11,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:30:39.332737Z",
+  "data": {
+   "cleared": "operator-suspended"
+  },
+  "epoch": 7,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 13,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "coordinator"
+  },
+  "at": "2026-11-29T08:34:13.062112Z",
+  "epoch": 8,
+  "instance": "gate1",
+  "pass": "p-adf0bbf4775c",
+  "reason": "budget-daily",
+  "schema": "ilmar.event/1",
+  "seq": 121,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:41:09.339857Z",
+  "data": {
+   "record_seq": 1
+  },
+  "epoch": 10,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 124,
+  "type": "instance.trial_revoked"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:48:17.246679Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T16:48:17.246679+00:00",
+   "max_executions": 1,
+   "max_spend_micros": 6000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T08:48:17.246679+00:00"
+  },
+  "epoch": 11,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 126,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:48:30.782277Z",
+  "data": {
+   "cleared": "budget-daily"
+  },
+  "epoch": 12,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 128,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:57:24.470806Z",
+  "data": {
+   "record_seq": 2
+  },
+  "epoch": 15,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 185,
+  "type": "instance.trial_revoked"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:57:24.654998Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T16:57:24.654998+00:00",
+   "max_executions": 1,
+   "max_spend_micros": 4000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T08:57:24.654998+00:00"
+  },
+  "epoch": 16,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 187,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "coordinator"
+  },
+  "at": "2026-11-29T08:58:04.407371Z",
+  "epoch": 17,
+  "instance": "gate1",
+  "pass": "p-024c581417e1",
+  "reason": "kill-switch",
+  "schema": "ilmar.event/1",
+  "seq": 214,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "coordinator"
+  },
+  "at": "2026-11-29T08:58:05.077663Z",
+  "attempt": 1,
+  "data": {
+   "from": "running_agent",
+   "to": "retry_wait",
+   "version": 5
+  },
+  "epoch": 17,
+  "execution": "xb56928059581",
+  "instance": "gate1",
+  "pass": "p-024c581417e1",
+  "reason": "suspension-interrupted",
+  "schema": "ilmar.event/1",
+  "seq": 215,
+  "task": "github:Obtuse8053/ilmar-disposable#24",
+  "type": "execution.transitioned"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:58:53.178616Z",
+  "data": {
+   "cleared": "kill-switch"
+  },
+  "epoch": 18,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 217,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T08:59:19.094285Z",
+  "epoch": 20,
+  "instance": "gate1",
+  "reason": "operator-suspended",
+  "schema": "ilmar.event/1",
+  "seq": 220,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:01:02.159947Z",
+  "data": {
+   "record_seq": 3
+  },
+  "epoch": 21,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 222,
+  "type": "instance.trial_revoked"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:01:02.348761Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T17:01:02.348761+00:00",
+   "max_executions": 2,
+   "max_spend_micros": 4000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T09:01:02.348761+00:00"
+  },
+  "epoch": 22,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 224,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:01:19.411036Z",
+  "data": {
+   "cleared": "operator-suspended"
+  },
+  "epoch": 23,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 226,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "coordinator"
+  },
+  "at": "2026-11-29T09:01:19.647559Z",
+  "epoch": 24,
+  "instance": "gate1",
+  "reason": "restart-loop",
+  "schema": "ilmar.event/1",
+  "seq": 228,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:24:05.803184Z",
+  "data": {
+   "cleared": "restart-loop"
+  },
+  "epoch": 26,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 231,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "coordinator"
+  },
+  "at": "2026-11-29T09:24:57.182026Z",
+  "epoch": 27,
+  "instance": "gate1",
+  "pass": "p-001774276152",
+  "reason": "budget-daily",
+  "schema": "ilmar.event/1",
+  "seq": 282,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:28:09.877903Z",
+  "data": {
+   "record_seq": 4
+  },
+  "epoch": 28,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 284,
+  "type": "instance.trial_revoked"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:32:37.413996Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T17:32:37.413996+00:00",
+   "max_executions": 1,
+   "max_spend_micros": 2000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T09:32:37.413996+00:00"
+  },
+  "epoch": 29,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 286,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:32:37.599394Z",
+  "data": {
+   "cleared": "budget-daily"
+  },
+  "epoch": 30,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 288,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:56:00.949007Z",
+  "epoch": 33,
+  "instance": "gate1",
+  "reason": "operator-suspended",
+  "schema": "ilmar.event/1",
+  "seq": 292,
+  "type": "instance.suspended"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T09:56:01.134095Z",
+  "data": {
+   "record_seq": 5
+  },
+  "epoch": 34,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 294,
+  "type": "instance.trial_revoked"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T13:06:20.111143Z",
+  "data": {
+   "cleared": "operator-suspended"
+  },
+  "epoch": 35,
+  "instance": "gate1",
+  "reason": "operator-resumed",
+  "schema": "ilmar.event/1",
+  "seq": 296,
+  "type": "instance.resumed"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T13:06:20.295960Z",
+  "data": {
+   "agent_version": "2.1.318",
+   "expires_at": "2026-11-29T21:06:20.295960+00:00",
+   "max_executions": 1,
+   "max_spend_micros": 2000000,
+   "purpose": "https://github.com/Obtuse8053/Ilmar/issues/93",
+   "repository": "Obtuse8053/ilmar-disposable",
+   "repository_id": 1449724127,
+   "starts_at": "2026-11-29T13:06:20.295960+00:00"
+  },
+  "epoch": 36,
+  "instance": "gate1",
+  "reason": "trial-authorized",
+  "schema": "ilmar.event/1",
+  "seq": 298,
+  "type": "instance.trial_authorized"
+ },
+ {
+  "actor": {
+   "kind": "human",
+   "ref": "obtuse8053"
+  },
+  "at": "2026-11-29T13:09:26.964875Z",
+  "data": {
+   "record_seq": 6,
+   "request": "q-bb0b458eeae7606a66485b6570275071"
+  },
+  "epoch": 38,
+  "instance": "gate1",
+  "reason": "trial-revoked",
+  "schema": "ilmar.event/1",
+  "seq": 301,
+  "type": "instance.trial_revoked"
+ }
+]

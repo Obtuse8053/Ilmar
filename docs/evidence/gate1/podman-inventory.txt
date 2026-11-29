@@ -1,0 +1,3 @@
+$ podman ps -a; podman network ls   # 2026-11-29T14:15:08Z, as ilmar
+(end of containers)
+podman
