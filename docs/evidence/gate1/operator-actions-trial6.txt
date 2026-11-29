@@ -3,6 +3,10 @@
 # loop ran in the gate1 session (its own output: terminal-trial6.txt).
 
 ## Runbook 8.3, configuration change
+# The watcher's output. The line was appended by:
+#   echo "# gate1 drill 7b: configuration change $(date -u +%FT%TZ)" >> ~/.config/ilmar/ilmar.gate1.toml
+# and removed after the exit by:
+#   sed -i '$ { /^# gate1 drill 7b: configuration change /d }' ~/.config/ilmar/ilmar.gate1.toml
 loop running (pid 190096); appending comment at 13:07:00
 --- loop gone by 13:08:51
 # then the appended line was removed; the file is mode 600:

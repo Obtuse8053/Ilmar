@@ -33,7 +33,9 @@ out.
 
 ### Configuration timeline
 
-`config-diff.txt` shows only the final state. The steps were:
+`config-diff.txt` shows only the final state. The steps below, and their
+approximate times, come from the operator's session log; the diff does not
+establish them.
 
 | When | Change | Why |
 | --- | --- | --- |
@@ -94,10 +96,27 @@ earlier live tests (its title carries that run's tag, `11080907-f6429f`). Who
 or what merged it is **not established by these files**; the maintainer should
 confirm it.
 
-Each execution ran in the pinned sandbox, was verified by the configured
-tests, was published as a PR, and released the workspaces and containers its
+All four executions ran in the pinned sandbox, and each ultimately passed
+verification by the configured tests and produced its PR. #24's first attempt
+was interrupted by the kill switch before verification and publication; its
+retry did both. Every attempt released the workspaces and containers its
 journal recorded (`events.txt`). After the run, `podman ps -a` showed no
 container and only the default network (`podman-inventory.txt`).
+
+### Repository checks before the trials
+
+The runbook asks for a fresh-mirror repository check before every trial. They
+were run, each exiting 0 with `"passed": true`, at:
+- 08:01 (before seeding);
+- 08:05 (after seeding);
+- 08:16 (before trial #1);
+- 12:47 (after updating to `bbe5b1d`, before trial #6);
+- 14:15 (after the run: `gate1-repo-check.log`).
+
+**None was run right before trials #2–#5.** Between 08:16 and 12:47, the
+repository changed only through Ilmar's own PR branches and the issues #18–#20
+and #24 (`disposable-prs.tsv`, `disposable-issues.tsv`). Only the last check's
+records are kept here; the earlier ones are in the operator's session log.
 
 ## Drills (runbook step 8)
 
@@ -173,6 +192,17 @@ commits is acceptable for Gate 1, or 8.1 and an execution should be repeated
 on one commit, is **the maintainer's explicit decision**. A repeat needs one
 trusted task and one USD 2 reservation.
 
+### Runbook deviations, for the maintainer's acceptance
+
+- The supervised run is split across six trials, with smaller execution caps
+  than the runbook's single trial (3 executions, USD 5, 8 h).
+- `daily_usd` and `monthly_usd` were raised (configuration timeline).
+- Runbook step 4.2 (the pinned-version live test and recorded fixture) was not
+  done before the supervised run, contrary to the runbook's order.
+- No fresh repository check was run right before trials #2–#5.
+- Evidence spans two Ilmar commits (`bc96260`, `bbe5b1d`).
+- Ilmar was installed with `uv` instead of `python3 -m venv` and `pip`.
+
 ## Findings during the run
 
 | Issue | What | Status |
@@ -191,8 +221,8 @@ Operator-side issues, not Ilmar's:
 ## Not in this PR: needed before `ilmar gate record`
 
 - **Runbook step 2, the cap drill:** passed 2026-11-28, run 46191429190,
-  recorded on #93 and in `docs/STATUS.md`. Its billing is settled by a free
-  read after 2026-11-29 21:26.
+  recorded on #93 and in `docs/STATUS.md`. Its billing reconciliation is
+  **still pending**: it needs a read-only check after 2026-11-29 21:26.
 - **Runbook step 4.1, sealed settings:** verified on #93 on 2026-11-16 (run
   43648244399).
 - **Runbook step 4.2, the pinned-version live test and recorded fixture: not
