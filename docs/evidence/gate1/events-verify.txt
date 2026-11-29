@@ -1,0 +1,7 @@
+$ ilmar events verify --config ~/.config/ilmar/ilmar.gate1.toml   # 2026-11-29T14:15:07Z
+store: the execution store of /home/ilmar/.config/ilmar/ilmar.gate1.toml
+events: 301
+historical findings (information): 0
+integrity failures: 0
+result: ok
+exit 0

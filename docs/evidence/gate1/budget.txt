@@ -1,0 +1,4 @@
+today (UTC): 10 of 12 USD reserved
+this month: 10 of 12 USD reserved
+reservation per attempt: 2 USD
+not suspended
