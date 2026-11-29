@@ -20,7 +20,9 @@ the loop may run another pass. It answers ``None`` or ``(exit code, reason)``:
 Lowering a mode, revoking a record or suspending takes effect at the next
 check (ADR-0030 §4). :func:`run_loop` runs passes one after another, never
 concurrently, waits ``poll_interval`` on the monotonic clock between them, and
-never restarts itself.
+never restarts itself. While it waits it looks, every few seconds, for a
+person's request (ADR-0047) or the kill switch; either ends the wait early, and
+the next check acts on it.
 """
 
 from __future__ import annotations
@@ -35,6 +37,8 @@ from ilmar.domain.changes import RepositoryIdentity
 from ilmar.domain.gates import ILMAR_REPOSITORY_ID, GateRecord, TrialRecord, active_gate
 
 NOT_ENABLED, SUSPENDED, STOPPED = 3, 78, 0
+WAIT_SLICE_SECONDS = 5.0
+"""How often a waiting loop looks for a request or the kill switch (ADR-0047 §3)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,6 +168,8 @@ def run_loop(
     poll_interval: float,
     stop: threading.Event,
     report: Callable[[str], None],
+    pending: Callable[[], bool] | None = None,
+    slice_seconds: float = WAIT_SLICE_SECONDS,
 ) -> int:
     """Passes, one at a time, until a check refuses, a pass ends in a state a
     person must look at, or ``stop`` is set (exit 0).
@@ -171,6 +177,9 @@ def run_loop(
     A pass that exits 2 (blocked: manual intervention) or 3 (configuration or
     ownership lost) ends the loop with that code; 78 (suspended) too. Exit 0
     and 1 (an execution failed, which the journal records) go on.
+
+    ``pending`` is asked every ``slice_seconds`` of a wait; ``True`` ends the
+    wait at once, so the next check runs (ADR-0047 §3).
     """
     while not stop.is_set():
         refused = check()
@@ -182,7 +191,28 @@ def run_loop(
         if code not in (0, 1):
             report(f"loop stopped: a pass exited {code}")
             return code
-        if stop.wait(poll_interval):
+        if _wait(stop, poll_interval, pending, slice_seconds):
             break
     report("loop stopped by a signal")
     return STOPPED
+
+
+def _wait(
+    stop: threading.Event,
+    total: float,
+    pending: Callable[[], bool] | None,
+    slice_seconds: float,
+) -> bool:
+    """Wait up to ``total`` seconds; ``True`` if ``stop`` was set. With
+    ``pending``, the wait is cut into slices and ends early once it answers
+    ``True``."""
+    if pending is None or slice_seconds <= 0:
+        return stop.wait(total)
+    left = total
+    while left > 0:
+        if stop.wait(min(slice_seconds, left)):
+            return True
+        left -= slice_seconds
+        if pending():
+            return False
+    return False

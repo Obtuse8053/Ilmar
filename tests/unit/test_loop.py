@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -26,6 +28,7 @@ import pytest
 from coordinator_support import BASE_FILES, REPO, ScriptedAgent, WorkspaceRuntime, policy, task
 from ilmar import cli_loop
 from ilmar.adapters.memory import InMemoryExecutionStore
+from ilmar.core import operator_requests
 from ilmar.core.components import AgentSandbox, Components, Target
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
@@ -545,6 +548,82 @@ def test_the_spending_cap_counts_reservations_made_under_the_trial(
     gate(world, TrialAuthorized(replace(TERMS, max_spend_micros=1_500_000), NOW))
     code, err = trial_loop(world, passes=5)  # 1 USD per attempt: only one fits
     assert (code, "spending cap" in err) == (3, True)
+
+
+def leave_request(world: dict[str, Any], kind: str, **values: Any) -> Callable[[Path], None]:
+    """What ``ilmar gate end-trial`` or ``ilmar suspend`` does while the loop holds
+    the lock (ADR-0047 §1), run between two checks of a live loop."""
+
+    def submit(_: Path) -> None:
+        layout = WorkspaceLayout.under(world["tmp"] / "state")
+        inbox = operator_requests.open_operator_inbox(layout, create=True)
+        try:
+            operator_requests.submit(inbox, kind, "bob", now=NOW, **values)
+        finally:
+            os.close(inbox)
+
+    return submit
+
+
+def test_an_end_trial_request_stops_a_running_trial_loop(world: dict[str, Any]) -> None:
+    """#168: revocation reaches the running loop, which then stops with exit 3."""
+    gate(world, TrialAuthorized(TERMS, NOW))
+    code, err = trial_loop(world, passes=3, between=leave_request(world, "end-trial", trial=1))
+    assert code == 3
+    assert "operator request: end-trial by bob" in err
+    assert "applied (trial #1)" in err
+    assert "revoked" in err
+    (trial,) = world["store"].trial_records()
+    assert trial.revoked_by == "bob"
+    assert not (world["tmp"] / "state" / "coordinator" / "requests" / "operator"
+                / "end-trial.json").exists()  # fmt: skip
+
+
+def test_a_suspend_request_stops_a_running_trial_loop(world: dict[str, Any]) -> None:
+    gate(world, TrialAuthorized(TERMS, NOW))
+    code, err = trial_loop(world, passes=3,
+                           between=leave_request(world, "suspend", note="look at it"))  # fmt: skip
+    assert code == 78
+    assert "operator request: suspend by bob" in err
+    held = world["store"].suspension()
+    assert held == Suspension(SuspensionReason.OPERATOR, NOW, "look at it")
+
+
+def test_a_pending_request_ends_the_wait_between_passes() -> None:
+    """ADR-0047 §3: a request is noticed within a slice, not after the whole wait."""
+    stop = threading.Event()
+    checks = [0]
+    asked = [0]
+
+    def check() -> tuple[int, str] | None:
+        checks[0] += 1
+        return (3, "revoked") if checks[0] == 2 else None
+
+    def pending() -> bool:
+        asked[0] += 1
+        return True
+
+    started = time.monotonic()
+    code = run_loop(check=check, run_pass=lambda: 0, poll_interval=60, stop=stop,
+                    report=lambda _: None, pending=pending, slice_seconds=0.01)  # fmt: skip
+    assert (code, checks[0], asked[0]) == (3, 2, 1)
+    assert time.monotonic() - started < 5  # not the 60-second poll interval
+
+
+def test_without_anything_pending_the_whole_interval_is_waited() -> None:
+    stop = threading.Event()
+    asked = [0]
+
+    def pending() -> bool:
+        asked[0] += 1
+        if asked[0] == 4:
+            stop.set()
+        return False
+
+    code = run_loop(check=lambda: None, run_pass=lambda: 0, poll_interval=0.05, stop=stop,
+                    report=lambda _: None, pending=pending, slice_seconds=0.01)  # fmt: skip
+    assert code == 0
+    assert asked[0] >= 4
 
 
 def test_a_permanent_loop_ignores_a_trial(world: dict[str, Any]) -> None:

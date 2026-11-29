@@ -28,6 +28,7 @@ from ilmar.domain.event_history import StoredState
 from ilmar.domain.events import (
     COORDINATOR,
     EXTRA_TYPES,
+    INSTANCE_EXTRA_TYPES,
     ActorKind,
     BaselineExecution,
     Event,
@@ -168,7 +169,7 @@ def check_extra_events(
     ``LedgerIntegrityError``: the whole commit is refused."""
     created = {e.id for e, _ in changes.created}
     for event in changes.extra_events:
-        if not isinstance(event, Event) or event.type not in EXTRA_TYPES:
+        if not isinstance(event, Event) or event.type not in EXTRA_TYPES | INSTANCE_EXTRA_TYPES:
             raise LedgerIntegrityError("only registered extra events may be given")
         if (event.instance, event.epoch) != (fence.instance_id, fence.epoch):
             raise LedgerIntegrityError("an extra event belongs to another owner than the fence")
@@ -180,6 +181,10 @@ def check_extra_events(
             )
         if event.actor.kind is ActorKind.MIGRATION:
             raise LedgerIntegrityError("only the migration writes migration events")
+        if event.type in INSTANCE_EXTRA_TYPES:  # ADR-0047: a person's declined request
+            if event.actor.kind is not ActorKind.HUMAN:
+                raise LedgerIntegrityError(f"{event.type.value} records a person's request")
+            continue
         subject = str(event.execution)
         if subject not in created and execution(subject) is None:
             raise LedgerIntegrityError(f"an extra event names an unknown execution {subject}")
