@@ -12,6 +12,10 @@
   through the validation routine it is given, and sets an event.
 * Only ``cancel_inbox`` opens, lists or reads inbox entries: every other
   module goes through its validation routine.
+* ADR-0047's operator inbox uses the same routines. Its applier
+  (``core/operator_requests.py``) is the only other module that moves or
+  removes entries, only the loop (``cli_loop.py``) calls it, and the commands
+  that leave a request (``cli_gate.py``, ``cli_suspend.py``) only submit.
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ APPLIER = SRC / "core" / "cancellation.py"
 WATCHER = SRC / "core" / "cancel_watcher.py"
 WORKER = SRC / "core" / "worker.py"
 CLI = SRC / "cli_cancel.py"
+OPERATOR = SRC / "core" / "operator_requests.py"
 
 MUTATORS = {"take", "remove", "set_aside"}
 """``cancel_inbox`` functions that move or remove entries."""
@@ -99,13 +104,40 @@ def test_only_the_applier_moves_or_removes_inbox_entries() -> None:
         for name, _ in _called(_tree(path)):
             if name in MUTATORS and _uses_inbox(_tree(path)):
                 movers.add(path.name)
-    assert movers == {"cancellation.py"}
+    assert movers == {"cancellation.py", "operator_requests.py"}  # ADR-0025; ADR-0047
     applier_callers = {
         path.name
         for path in _sources()
         if path != APPLIER and any(name == "Cancellations" for name, _ in _called(_tree(path)))
     }
     assert applier_callers == {"worker.py"}
+
+
+def test_only_the_loop_applies_operator_requests_and_the_commands_only_submit() -> None:
+    """ADR-0047: the owning loop applies; ``end-trial`` and ``suspend`` only submit."""
+    appliers = {
+        path.name
+        for path in _sources()
+        if path != OPERATOR and any(name == "apply_pending" for name, _ in _called(_tree(path)))
+    }
+    assert appliers == {"cli_loop.py"}
+    for command in ("cli_gate.py", "cli_suspend.py"):
+        names = {
+            name
+            for name, call in _called(_tree(SRC / command))
+            if not (  # Ownership.take is the instance lock, not an inbox entry
+                isinstance(call.func, ast.Attribute)
+                and isinstance(call.func.value, ast.Name)
+                and call.func.value.id == "Ownership"
+            )
+        }
+        assert "submit" in names
+        assert not names & (MUTATORS | {"apply_pending", "unlink", "rename"})
+
+
+def test_the_operator_inbox_is_opened_under_the_coordinator_root() -> None:
+    text = OPERATOR.read_text()
+    assert "cancel_inbox.open_inbox(\n        layout.coordinator_root," in text
 
 
 def test_the_cli_only_submits() -> None:

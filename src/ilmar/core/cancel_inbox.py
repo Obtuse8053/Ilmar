@@ -6,6 +6,11 @@
 (:mod:`ilmar.core.cancellation`). This module holds every filesystem
 operation on the inbox, and nothing else touches it.
 
+ADR-0047's operator inbox (``requests/operator/``, :mod:`ilmar.core.operator_requests`)
+uses the same audited routines, generalised here rather than copied:
+:func:`read_validated`, :func:`publish_entry`, :func:`occupied` and the cleanup
+functions below.
+
 * **Opening** walks from ``coordinator_root`` with ``O_DIRECTORY |
   O_NOFOLLOW`` at every level and refuses any level that is a symlink, not a
   directory, owned by another user, or open to group or others
@@ -134,11 +139,18 @@ def new_token() -> str:
 # -- opening ------------------------------------------------------------------------------
 
 
-def open_inbox(coordinator_root: Path, *, create: bool, uid: int | None = None) -> int:
-    """A descriptor of ``coordinator_root/requests/cancel``, reached without following
-    any symlink. ``create`` makes missing levels with mode 0700. Raises
-    :class:`UnsafeInboxError` for any unsafe level, or ``FileNotFoundError`` when
-    the inbox is missing and not to be created."""
+def open_inbox(
+    coordinator_root: Path,
+    *,
+    create: bool,
+    uid: int | None = None,
+    parts: tuple[str, ...] = INBOX_PARTS,
+) -> int:
+    """A descriptor of ``coordinator_root/requests/cancel`` (or of another inbox under
+    ``coordinator_root`` named by ``parts``, such as ADR-0047's operator inbox),
+    reached without following any symlink. ``create`` makes missing levels with mode
+    0700. Raises :class:`UnsafeInboxError` for any unsafe level, or
+    ``FileNotFoundError`` when the inbox is missing and not to be created."""
     owner = os.geteuid() if uid is None else uid
     if not coordinator_root.is_absolute() or os.path.realpath(coordinator_root) != str(
         coordinator_root
@@ -147,7 +159,7 @@ def open_inbox(coordinator_root: Path, *, create: bool, uid: int | None = None) 
     fd = _open_dir(str(coordinator_root), None, str(coordinator_root))
     try:
         _check_dir(fd, str(coordinator_root), owner, private=False)
-        for name in INBOX_PARTS:
+        for name in parts:
             child = _child_dir(fd, name, create=create, owner=owner)
             os.close(fd)
             fd = child
@@ -206,43 +218,117 @@ def read_entry(
     """Validate the entry ``name`` in ``directory`` (the inbox, or ``rejected/``) as a
     request for ``execution_id``. A second hard link is allowed only when it is the
     request's own temporary name in ``inbox``."""
+    found, problem = read_validated(
+        directory, name, execution_id, lambda raw: _parse(raw, execution_id), inbox=inbox, uid=uid
+    )
+    if found is None:
+        return Reading(problem=problem)
+    return Reading(
+        CancelRequest(
+            request_id=found.fields["request"],
+            execution_id=execution_id,
+            actor=found.fields["actor"],
+            written_at=found.fields["written_at"],
+            digest=found.digest,
+            device=found.device,
+            inode=found.inode,
+        )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Validated:
+    """An entry that passed every file check and ``parse``, with its identity."""
+
+    fields: dict[str, str]
+    digest: str
+    device: int
+    inode: int
+
+
+Parse = Callable[[bytes], tuple[dict[str, str] | None, str | None]]
+
+
+def read_validated(
+    directory: int, name: str, key: str, parse: Parse, *, inbox: int, uid: int | None = None
+) -> tuple[Validated | None, str | None]:
+    """The one checked read of an inbox entry (ADR-0025 §1b), shared by every
+    inbox (ADR-0047 §2): a safe open, the ``fstat`` checks, one bounded read and
+    ``parse``. ``key`` names the request's own temporary name (``.tmp-<key>.…``),
+    the only second hard link allowed. ``(None, None)`` when nothing is there;
+    ``(None, problem)`` for anything that fails. Never writes, never raises for a
+    bad entry."""
     owner = os.geteuid() if uid is None else uid
     try:
         fd = os.open(name, _READ_FLAGS, dir_fd=directory)
     except FileNotFoundError:
-        return Reading()
+        return None, None
     except OSError as error:
         if error.errno == errno.ELOOP:
-            return Reading(problem="a symlink at the request name")
-        return Reading(problem=f"cannot open the request ({_code(error)})")
+            return None, "a symlink at the request name"
+        return None, f"cannot open the request ({_code(error)})"
     try:
         info = os.fstat(fd)
         problem = _check_file(info, owner)
         if problem is not None:
-            return Reading(problem=problem)
+            return None, problem
         raw = _read_bounded(fd)
         if raw is None:
-            return Reading(problem="the request is larger than 1 KiB")
-        fields, problem = _parse(raw, execution_id)
+            return None, "the request is larger than 1 KiB"
+        fields, problem = parse(raw)
         if fields is None:
-            return Reading(problem=problem)
-        if info.st_nlink == 2 and not _only_companion(fd, inbox, execution_id, fields, info):
-            return Reading(problem="a hard link to the request from elsewhere")
+            return None, problem
+        if info.st_nlink == 2 and not _only_companion(fd, inbox, key, fields, info):
+            return None, "a hard link to the request from elsewhere"
     except OSError as error:
-        return Reading(problem=f"cannot read the request ({_code(error)})")
+        return None, f"cannot read the request ({_code(error)})"
     finally:
         os.close(fd)
-    return Reading(
-        CancelRequest(
-            request_id=fields["request"],
-            execution_id=execution_id,
-            actor=fields["actor"],
-            written_at=fields["written_at"],
-            digest=_digest(raw),
-            device=info.st_dev,
-            inode=info.st_ino,
+    return Validated(fields, _digest(raw), info.st_dev, info.st_ino), None
+
+
+def occupied(inbox: int, key: str) -> bool:
+    """Whether anything is at ``key``'s request name: a look that never follows a
+    link and never reads. What it holds is for :func:`read_validated` to say."""
+    try:
+        os.stat(final_name(key), dir_fd=inbox, follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def parse_strict(raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
+    """UTF-8 JSON with no duplicate keys, no NaN or Infinity, and only text values:
+    the common first step of every request's parse."""
+    try:
+        value = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant
         )
-    )
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "not a well-formed request"
+    if not isinstance(value, dict):
+        return None, "not a request: unexpected keys"
+    if not all(isinstance(v, str) for v in value.values()):
+        return None, "not a request: a field is not text"
+    return value, None
+
+
+def well_formed(fields: dict[str, str], raw: bytes) -> str | None:
+    """The checks every request shares: its id, actor label, time and canonical form."""
+    if not _REQUEST_ID.match(fields.get("request", "")):
+        return "a malformed request id"
+    if not _actor_ok(fields.get("actor", "")):
+        return "an invalid actor label"
+    if not _WRITTEN_AT.match(fields.get("written_at", "")):
+        return "a malformed time"
+    if encode(fields).encode("utf-8") != raw:
+        return "not in canonical form"
+    return None
+
+
+def actor_ok(label: str) -> bool:
+    """Whether ``label`` is a valid person's label (ADR-0024 §7)."""
+    return _actor_ok(label)
 
 
 def _only_companion(
@@ -402,8 +488,6 @@ def _publish(
     it (a standing entry was taken, or the temporary name was removed by the
     coordinator), so the caller tries again."""
     request_id = new_id()
-    temporary = temporary_name(execution_id, request_id)
-    final = final_name(execution_id)
     fields = {
         "schema": SCHEMA,
         "request": request_id,
@@ -411,7 +495,51 @@ def _publish(
         "actor": actor,
         "written_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
-    data = encode(fields).encode("utf-8")
+    try:
+        published = publish_entry(inbox, execution_id, request_id, encode(fields).encode("utf-8"))
+    except FileExistsError:
+        standing = read_cancel_request(inbox, execution_id, uid=uid)
+        if standing.request is not None:
+            return Submission(standing.request, created=False)
+        if standing.empty:
+            return None
+        raise InvalidEntryError(
+            f"the inbox holds an invalid entry for {execution_id} ({standing.problem}); the "
+            "coordinator will move it aside"
+        ) from None
+    if published is None:
+        return None
+    mine = CancelRequest(
+        request_id=request_id,
+        execution_id=execution_id,
+        actor=actor,
+        written_at=fields["written_at"],
+        digest=published.digest,
+        device=published.device,
+        inode=published.inode,
+    )
+    return Submission(mine, created=True)  # the link published exactly what was written
+
+
+@dataclass(frozen=True, slots=True)
+class Published:
+    """The identity of what :func:`publish_entry` linked to the request name."""
+
+    digest: str
+    device: int
+    inode: int
+
+
+def publish_entry(inbox: int, key: str, request_id: str, data: bytes) -> Published | None:
+    """The one publisher (ADR-0025 §1a), shared by every inbox (ADR-0047 §2): an
+    ``O_EXCL`` temporary file, written and ``fsync``ed, then hard-linked to the
+    request name, which fails if anything is there.
+
+    ``None`` when the temporary name vanished (removed as an inert leftover):
+    nothing was published. Raises ``FileExistsError`` when the request name is
+    taken (the temporary file is removed), and :class:`UnsafeInboxError` when the
+    filesystem cannot make hard links."""
+    temporary = temporary_name(key, request_id)
     fd = os.open(temporary, _CREATE_FLAGS, 0o600, dir_fd=inbox)
     try:
         _step("created")
@@ -425,28 +553,12 @@ def _publish(
         info = os.fstat(fd)
     finally:
         os.close(fd)
-    mine = CancelRequest(
-        request_id=request_id,
-        execution_id=execution_id,
-        actor=actor,
-        written_at=fields["written_at"],
-        digest=_digest(data),
-        device=info.st_dev,
-        inode=info.st_ino,
-    )
     try:
-        os.link(temporary, final, src_dir_fd=inbox, dst_dir_fd=inbox, follow_symlinks=False)
+        os.link(temporary, final_name(key), src_dir_fd=inbox, dst_dir_fd=inbox,
+                follow_symlinks=False)  # fmt: skip
     except FileExistsError:
         _remove_quietly(inbox, temporary)
-        standing = read_cancel_request(inbox, execution_id, uid=uid)
-        if standing.request is not None:
-            return Submission(standing.request, created=False)
-        if standing.empty:
-            return None
-        raise InvalidEntryError(
-            f"the inbox holds an invalid entry for {execution_id} ({standing.problem}); the "
-            "coordinator will move it aside"
-        ) from None
+        raise
     except FileNotFoundError:
         # The coordinator removed the temporary name as an inert leftover (once the
         # execution finished or a request was applied): nothing was published.
@@ -460,7 +572,7 @@ def _publish(
     _remove_quietly(inbox, temporary)
     _step("unlinked")
     os.fsync(inbox)
-    return Submission(mine, created=True)  # the link published exactly what was written
+    return Published(_digest(data), info.st_dev, info.st_ino)
 
 
 def _remove_quietly(inbox: int, name: str) -> None:

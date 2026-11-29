@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -18,6 +19,7 @@ import pytest
 from ilmar import cli_suspend
 from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.cli import _build_parser
+from ilmar.core import operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import InstanceLock, Ownership
 from ilmar.domain.budget import Suspension, SuspensionReason
@@ -163,17 +165,61 @@ def test_a_budget_suspension_without_a_budget_stays(tmp_path: Path, state: Path)
     assert "cannot be checked" in err
 
 
-def test_the_commands_refuse_while_a_coordinator_holds_the_instance(
+def held(state: Path) -> InstanceLock:
+    """The instance lock, as a running loop holds it, on a store that exists."""
+    state.mkdir(exist_ok=True)
+    with store(state) as opened:
+        ownership = Ownership.take(layout=WorkspaceLayout.under(state), store=opened,
+                                   instance_id="default", now=NOW)  # fmt: skip
+        ownership.release()
+    return InstanceLock.acquire(WorkspaceLayout.under(state))
+
+
+def test_suspend_leaves_a_request_while_a_loop_holds_the_instance(
     config: Path, state: Path
 ) -> None:
-    state.mkdir()
-    lock = InstanceLock.acquire(WorkspaceLayout.under(state))
+    """ADR-0047 §1: no store write; one request for the running loop to apply."""
+    lock = held(state)
     try:
-        code, _, err = ilmar("suspend", "--config", str(config), "--as", "alice")
+        code, out, _ = ilmar("suspend", "--config", str(config), "--as", "alice",
+                             "--note", "stop please")  # fmt: skip
+        again, out_again, _ = ilmar("suspend", "--config", str(config), "--as", "bob")
+    finally:
+        lock.release()
+    assert (code, out.startswith("requested (q-")) == (0, True)
+    assert "exit 78" in out
+    assert (again, out_again.startswith("already requested")) == (0, True)
+    assert "by alice" in out_again  # the first request wins
+    with store(state) as opened:
+        assert opened.suspension() is None  # nothing written by the command
+    inbox = operator_requests.open_operator_inbox(WorkspaceLayout.under(state), create=False)
+    try:
+        request = operator_requests.read_request(inbox, "suspend").request
+    finally:
+        os.close(inbox)
+    assert request is not None
+    assert (request.actor, request.note) == ("alice", "stop please")
+
+
+def test_resume_still_refuses_while_a_loop_holds_the_instance(config: Path, state: Path) -> None:
+    lock = held(state)
+    try:
+        code, _, err = ilmar("resume", "--config", str(config), "--as", "alice")
     finally:
         lock.release()
     assert code == 3
     assert "cannot own this instance" in err
+
+
+def test_suspend_while_suspended_leaves_no_request(config: Path, state: Path) -> None:
+    suspend_with(state, SuspensionReason.OPERATOR)
+    lock = InstanceLock.acquire(WorkspaceLayout.under(state))
+    try:
+        code, out, _ = ilmar("suspend", "--config", str(config), "--as", "alice")
+    finally:
+        lock.release()
+    assert (code, out.startswith("already suspended")) == (0, True)
+    assert not (state / "coordinator" / "requests" / "operator" / "suspend.json").exists()
 
 
 @pytest.mark.parametrize("name", ["Alice", "a b", "", "x" * 40])

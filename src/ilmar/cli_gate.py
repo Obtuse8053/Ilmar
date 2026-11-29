@@ -29,6 +29,8 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import sqlite3
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -37,8 +39,15 @@ from typing import TextIO, cast
 
 from ilmar.adapters.registry import event_reader, store_writer
 from ilmar.config import IlmarConfig, load_config
+from ilmar.core import operator_requests
+from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
-from ilmar.domain.errors import ConfigError, FencingError, LedgerIntegrityError
+from ilmar.domain.errors import (
+    ConfigError,
+    FencingError,
+    InstanceLockedError,
+    LedgerIntegrityError,
+)
 from ilmar.domain.events import Actor, ActorKind, EventContext
 from ilmar.domain.gates import (
     GATED_MODES,
@@ -50,6 +59,7 @@ from ilmar.domain.gates import (
     TrialAuthorized,
     TrialRevoked,
     TrialTerms,
+    unrevoked_trial,
 )
 from ilmar.domain.ledger import Commit
 from ilmar.ports.execution_store import ExecutionStore
@@ -188,6 +198,11 @@ def run(
             ownership = Ownership.take(
                 layout=layout, store=store, instance_id=config.instance_id, now=at
             )
+        except InstanceLockedError as exc:
+            if isinstance(gate, TrialRevoked):  # ADR-0047: ask the running loop instead
+                return _request_end_trial(config, layout, args.actor, at, out=out, err=err)
+            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
+            return CONFIGURATION
         except (FencingError, OSError) as exc:
             print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
             return CONFIGURATION
@@ -212,8 +227,7 @@ def run(
               f"by {args.actor}. Only `ilmar run --loop --trial` accepts it; it is not a gate "
               "record and authorizes nothing else.", file=out)  # fmt: skip
     elif isinstance(gate, TrialRevoked):
-        print("revoked: the trial authorization; the trial loop stops at the next check",
-              file=out)  # fmt: skip
+        print("revoked: the trial authorization (no loop was running)", file=out)
     elif isinstance(gate, GateRecorded):
         print(f"recorded: the {args.mode} gate, for repository {gate.evidence.repository_id} "
               f"and agent {gate.evidence.agent_version}, by {args.actor}. Ilmar checked the "
@@ -221,6 +235,53 @@ def run(
               file=out)  # fmt: skip
     else:
         print(f"revoked: the {args.mode} gate record; the mode is off at the next check",
+              file=out)  # fmt: skip
+    return OK
+
+
+def _request_end_trial(
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    actor: str,
+    at: datetime,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    """A loop holds the instance lock: leave a request it applies at its next check
+    (ADR-0047 §1). The store is only read here."""
+    try:
+        reader = event_reader(config)()
+    except (ConfigError, OSError, sqlite3.Error) as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        trial = unrevoked_trial(reader.trial_records())  # type: ignore[attr-defined]
+    finally:
+        reader.close()  # type: ignore[attr-defined]
+    if trial is None:
+        print("error: there is no unrevoked trial authorization to end", file=err)
+        return CONFIGURATION
+    try:
+        inbox = operator_requests.open_operator_inbox(layout, create=True)
+        try:
+            submitted = operator_requests.submit(
+                inbox, operator_requests.END_TRIAL, actor, now=at, trial=trial.seq
+            )
+        finally:
+            os.close(inbox)
+    except (operator_requests.UnsafeInboxError, operator_requests.InvalidEntryError,
+            ValueError, OSError) as exc:  # fmt: skip
+        print(f"error: the request could not be left for the running loop: {exc}", file=err)
+        return CONFIGURATION
+    request = submitted.request
+    if submitted.created:
+        print(f"requested ({request.request_id}): revoke trial #{trial.seq}. A loop is "
+              "running; it applies the request at its next check (after the current pass, "
+              "or within seconds while it waits) and then stops with exit 3", file=out)  # fmt: skip
+    else:
+        print(f"already requested ({request.request_id}, by {request.actor}): revoke trial "
+              f"#{request.trial}; the running loop applies it at its next check",
               file=out)  # fmt: skip
     return OK
 
