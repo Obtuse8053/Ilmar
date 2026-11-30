@@ -351,12 +351,18 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
         return CONFIGURATION
     try:
         store = opener()
-    except OSError:
+    except FileNotFoundError:  # nothing was ever written here (#170)
         print("no execution store yet: no gate records", file=out)
         return OK
+    except (OSError, sqlite3.Error) as exc:  # it exists, but cannot be opened: say so
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
     try:
         records = store.gate_records()  # type: ignore[attr-defined]
         trials = store.trial_records()  # type: ignore[attr-defined]
+    except sqlite3.Error as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
     finally:
         store.close()  # type: ignore[attr-defined]
     for t in trials:

@@ -12,6 +12,7 @@ import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -62,6 +63,35 @@ def ilmar(*argv: str, checkout: Path, now: datetime = NOW) -> tuple[int, str, st
     out, err = io.StringIO(), io.StringIO()
     code = cli_gate.run(args, out=out, err=err, now=lambda: now, checkout=checkout)
     return code, out.getvalue(), err.getvalue()
+
+
+def test_show_before_the_store_exists_says_so(config: Path, checkout: Path) -> None:
+    """#170: a read-only open of a missing store raised sqlite3.OperationalError,
+    which the OSError handler did not catch, so `gate show` printed a traceback."""
+    assert not (state(config) / "executions.sqlite3").exists()
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out.strip(), err) == (0, "no execution store yet: no gate records", "")
+    assert not (state(config) / "executions.sqlite3").exists()  # showing created nothing
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: p.write_bytes(b"not a database, " * 64),  # a file SQLite rejects
+        lambda p: p.mkdir(),  # a directory where the store should be
+    ],
+    ids=["not-a-database", "a-directory"],
+)
+def test_show_reports_a_store_that_exists_but_cannot_be_read(
+    config: Path, checkout: Path, make: Any
+) -> None:
+    """#180 review: anything at the store's path that is not a readable store is an
+    error (exit 3), never "no store yet"."""
+    state(config).mkdir()
+    make(state(config) / "executions.sqlite3")
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read")
 
 
 def test_a_person_records_shows_and_revokes_a_gate(config: Path, checkout: Path) -> None:
