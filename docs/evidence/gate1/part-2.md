@@ -157,22 +157,30 @@ read at 2026-11-29 22:29:55, `paid_requests: 0`, posted on #93
 
 **Two readings:**
 
-1. **No spend by the refusal drill (supported by these files).** The
-   USD 1.0079 is the first drill's spend (run 46153946879, which used up the
-   workspace's USD 1.00 limit earlier on 2026-11-28), now visible in the
-   lagging report. It is below the USD 1.01 the maintainer attested **before**
-   the refusal drill. The refusal drill's requests were refused by the provider.
-2. **A mechanical overshoot (an artifact).** Applied as written, the drill's
-   rule compares the report now with its own precheck reading (USD 0.0000):
-   1.0079 > 0.25, which it would call `overshoot`. That baseline was read
-   while the report still lagged behind the first drill's spend, which is why
-   it shows 0.
+1. **No spend by the refusal drill: the more credible reading, but an
+   inference.** The USD 1.0079 would be the first drill's spend (run
+   46153946879, which used up the workspace's USD 1.00 limit earlier on
+   2026-11-28), now visible in the lagging report. It is consistent with the
+   USD 1.01 the maintainer attested **before** the refusal drill, and the
+   refusal drill's requests were refused by the provider. This is strong
+   circumstantial evidence, not accounting evidence attributing the spend.
+2. **A mechanical `overshoot`: a stale baseline, not proof of overspend.**
+   Applied as written, the drill's rule compares the report now with its own
+   precheck reading (USD 0.0000): 1.0079 > 0.25, which it would classify as
+   `overshoot`. That baseline was read while the report still lagged behind
+   the first drill's spend. The calculation does not show that the refusal
+   drill exceeded its allowance.
 
 These files cannot split the USD 1.0079 between the two drills: both ran on
 2026-11-28, and the cost report's figures here are month-to-date totals. The
 Console's own usage view, by time, can.
 
-**For the maintainer:** confirm in the Console that `ilmar-cap-test` shows no
-usage after 2026-11-28 21:24 UTC, and record here which reading is accepted.
+**Billing compliance is therefore not verified by these files.** For the
+maintainer, one of:
 
-- [ ] Billing of run 46191429190 accepted as within its USD 0.25 allowance (reading 1), checked in the Console: ____
+- [ ] **Verified:** the Console's usage view shows no `ilmar-cap-test` usage after 2026-11-28 21:24 UTC (what was checked, and when: ____).
+- [ ] **Accepted as a deviation, not verified:** the attribution gap is accepted on the circumstantial evidence above. This must not be described as verified billing compliance.
+
+Tooling follow-up: `reconcile` mode cannot settle a refusal drill, and the
+drills take their cost baseline from the lagging report at the precheck
+(#182).
