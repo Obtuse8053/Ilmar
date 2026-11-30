@@ -3,9 +3,9 @@
 Runbook step 4: the credential-free sealed-settings run (4.1), and the
 pinned-version live run in which all live tests passed, with its recorded
 stream fixture (4.2). That run's overall workflow conclusion is "failure",
-because of its record-posting job alone (see below). Part 1 (`README.md` in this folder) covers the supervised trial run.
-**Still pending:** the cap drill's billing reconciliation (runbook step 2; see
-the last section).
+because of its record-posting job alone (see below). Part 1 (`README.md` in
+this folder) covers the supervised trial run. The last section records the cap
+drill's billing read (runbook step 2), which needs the maintainer's judgement.
 
 All times are UTC. Two folders hold records copied unchanged from GitHub
 Actions artifacts, each with a `SHA256SUMS` file:
@@ -130,14 +130,49 @@ linked here:
 - [ ] The Anthropic key used: workspace `____`, monthly limit USD `____`.
 - [ ] I accept the other deviations above and in part 1.
 
-## Still pending: the cap drill's billing (runbook step 2)
+## The cap drill's billing (runbook step 2): read, needs the maintainer's judgement
 
-The cap drill passed on 2026-11-28 (run 46191429190; on #93 and in
-`docs/STATUS.md`). Its billing reconciliation needs a read-only check after
-2026-11-29 21:26 UTC (`cap-drill-reconcile.yml`, mode `reconcile`). Its result
-is to be added here before the gate is recorded: the cost report's figure, and
-whether spending stayed within that drill's allowance of USD 0.25 (USD 0.00
-expected: the drill sends no paid request on purpose). The provider's cost
-report lags, so a read sooner than 24 hours after the drill's precheck is
-always `pending` (`SETTLE_AFTER` in `scripts/cap_drill_refusal.py`); the drill
-ran on 2026-11-28 from 21:24 to 21:27.
+The cap test that passed is the second, refusal-only drill
+(`cap-drill-refusal.yml`, run 46191429190, 2026-11-28 21:24–21:27; result
+`refusal-handled-by-ilmar`). Its allowance is USD 0.25, with USD 0.00
+expected: it sends no paid request of its own. The provider's cost report
+lags, so its record left the billing `pending` (`SETTLE_AFTER` = 24 hours in
+`scripts/cap_drill_refusal.py`).
+
+`cap-drill-reconcile.yml`'s `reconcile` mode accepts only runs of the first
+drill's workflow (`cap-drill.yml`), so it cannot settle this record. The
+documented "free read at least a day later" was done with the same
+workflow's read-only `check` mode instead:
+[run 46318059758](https://github.com/Obtuse8053/Ilmar/actions/runs/46318059758),
+read at 2026-11-29 22:29:55, `paid_requests: 0`, posted on #93
+([comment](https://github.com/Obtuse8053/Ilmar/issues/93#issuecomment-7263723098)).
+
+| Figure | Value | Source |
+| --- | --- | --- |
+| Workspace `ilmar-cap-test`, month to date, read at the drill's precheck (2026-11-28 21:2x) | USD 0.0000 | the drill's record (`cap-refusal-record`, artifact 15282345399): `month_to_date_before_usd` |
+| The same, as attested by the maintainer from the Console for that drill | USD 1.01 spent, limit USD 1.00 | the drill's record: `attestation.workspace_spent_cents` |
+| Workspace `ilmar-cap-test`, month to date, 2026-11-29 22:29:55 | **USD 1.0079** | check run 46318059758 |
+| Organization, month to date: 2026-11-28 12:16 → 2026-11-29 22:29:55 | USD 0.3258 → USD 1.3337 (+1.0079) | check runs 46143765389 and 46318059758 |
+| The cap-test key, 2026-11-29 22:29 | still refused: "You have reached your specified workspace API usage limits" | check run 46318059758 |
+
+**Two readings:**
+
+1. **No spend by the refusal drill (supported by these files).** The
+   USD 1.0079 is the first drill's spend (run 46153946879, which used up the
+   workspace's USD 1.00 limit earlier on 2026-11-28), now visible in the
+   lagging report. It is below the USD 1.01 the maintainer attested **before**
+   the refusal drill. The refusal drill's requests were refused by the provider.
+2. **A mechanical overshoot (an artifact).** Applied as written, the drill's
+   rule compares the report now with its own precheck reading (USD 0.0000):
+   1.0079 > 0.25, which it would call `overshoot`. That baseline was read
+   while the report still lagged behind the first drill's spend, which is why
+   it shows 0.
+
+These files cannot split the USD 1.0079 between the two drills: both ran on
+2026-11-28, and the cost report's figures here are month-to-date totals. The
+Console's own usage view, by time, can.
+
+**For the maintainer:** confirm in the Console that `ilmar-cap-test` shows no
+usage after 2026-11-28 21:24 UTC, and record here which reading is accepted.
+
+- [ ] Billing of run 46191429190 accepted as within its USD 0.25 allowance (reading 1), checked in the Console: ____
