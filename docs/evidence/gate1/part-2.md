@@ -5,7 +5,8 @@ pinned-version live run in which all live tests passed, with its recorded
 stream fixture (4.2). That run's overall workflow conclusion is "failure",
 because of its record-posting job alone (see below). Part 1 (`README.md` in
 this folder) covers the supervised trial run. The last section records the cap
-drill's billing read (runbook step 2), which needs the maintainer's judgement.
+drill's billing read (runbook step 2), including a Console read at daily
+resolution, which needs the maintainer's judgement.
 
 All times are UTC. Two folders hold records copied unchanged from GitHub
 Actions artifacts, each with a `SHA256SUMS` file:
@@ -130,7 +131,7 @@ linked here:
 - [ ] The Anthropic key used: workspace `____`, monthly limit USD `____`.
 - [ ] I accept the other deviations above and in part 1.
 
-## The cap drill's billing (runbook step 2): read, needs the maintainer's judgement
+## The cap drill's billing (runbook step 2): Console read, needs the maintainer's judgement
 
 The cap test that passed is the second, refusal-only drill
 (`cap-drill-refusal.yml`, run 46191429190, 2026-11-28 21:24–21:27; result
@@ -172,14 +173,45 @@ read at 2026-11-29 22:29:55, `paid_requests: 0`, posted on #93
    drill exceeded its allowance.
 
 These files cannot split the USD 1.0079 between the two drills: both ran on
-2026-11-28, and the cost report's figures here are month-to-date totals. The
-Console's own usage view, by time, can.
+2026-11-28, and the cost report's figures here are month-to-date totals.
 
-**Billing compliance is therefore not verified by these files.** For the
-maintainer, one of:
+### The Console read, 2026-12-24
 
-- [ ] **Verified:** the Console's usage view shows no `ilmar-cap-test` usage after 2026-11-28 21:24 UTC (what was checked, and when: ____).
-- [ ] **Accepted as a deviation, not verified:** the attribution gap is accepted on the circumstantial evidence above. This must not be described as verified billing compliance.
+On 2026-12-24 at about 06:30 UTC, Claude Code read the Console's Cost page
+(Spending & usage → Cost, range "Last 30 days", grouped by workspace) in a
+browser where the maintainer had signed in; the maintainer set the grouping.
+The page said it was updated 2026-12-24 05:56 UTC. The page shows **daily**
+totals in UTC, rounded to USD 0.01; it has no finer time resolution.
+
+| Day (UTC) | `ilmar-cap-test` | `ilmar-live` | `Strato VPS - Ilmar` | Total |
+| --- | --- | --- | --- | --- |
+| 2026-11-28 | **USD 1.01** | USD 0 | USD 0 | USD 1.01 |
+| 2026-11-29 | **USD 0** | USD 0.24 | USD 0.23 | USD 0.47 |
+| Every other day from 2026-11-24 to 2026-12-24 | USD 0 | USD 0 | USD 0 | USD 0 |
+
+By model, 2026-11-28 was entirely Haiku 4.5 and 2026-11-29 entirely Opus 5.5.
+
+What this shows:
+
+- All of `ilmar-cap-test`'s spend in the period is the USD 1.01 on
+  2026-11-28. That equals the USD 1.01 the maintainer attested for the first
+  drill **before** the refusal drill began, and the USD 1.0079 month-to-date
+  figure from check run 46318059758.
+- `ilmar-cap-test` has no spend on any later day. The USD 0.47 on 2026-11-29
+  belongs to the other two workspaces.
+- So the refusal drill spent nothing, **to within the Console's daily
+  resolution and its USD 0.01 display rounding**. This settles reading 1
+  above and rules out a real overshoot; reading 2 is only the stale-baseline
+  arithmetic.
+
+What it does not show: the Console cannot split 2026-11-28 into the hours
+before and after 21:24 UTC. The conclusion rests on the day total matching
+the pre-drill attestation, not on an hourly read.
+
+**Billing, for the maintainer, one of:**
+
+- [ ] **Checked at daily resolution:** I accept the Console read above (no `ilmar-cap-test` spend beyond the pre-drill USD 1.01; daily resolution, not hourly) as settling the refusal drill's billing.
+- [ ] **Accepted as a deviation, not verified:** I do not accept the daily read as settling it; the gap is accepted as a deviation. This must not be described as verified billing compliance.
 
 Tooling follow-up: `reconcile` mode cannot settle a refusal drill, and the
 drills take their cost baseline from the lagging report at the precheck
