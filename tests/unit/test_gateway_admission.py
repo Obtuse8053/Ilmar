@@ -289,6 +289,68 @@ def test_real_usage_fields_do_not_change_the_charge(geo: str | None, streamed: b
     assert real.reason == "reported"
 
 
+def full(**usage: Any) -> dict[str, Any]:
+    """A final report in the shape real Claude Code sessions record (#198)."""
+    totals = {"input_tokens": 1_000, "cache_read_input_tokens": 20_000,
+              "cache_creation_input_tokens": 300, "output_tokens": 700,
+              "cache_creation": {"ephemeral_5m_input_tokens": 300,
+                                 "ephemeral_1h_input_tokens": 0}}  # fmt: skip
+    return {
+        **totals,
+        "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+        "service_tier": "standard", "inference_geo": "global", "speed": "standard",
+        "fallback_credit": None, "output_tokens_details": {"thinking_tokens": 163},
+        "iterations": [{"type": "message", **totals}],
+    } | usage  # fmt: skip
+
+
+def settle_full(streamed: bool, **usage: Any) -> Settled:
+    report = full(**usage)
+    if streamed:
+        data = sse(start(), {"type": "message_delta", "usage": report}, STOP)
+    else:
+        data = json.dumps({"type": "message", "stop_reason": "end_turn", "usage": report,
+                           "content": [{"type": "text", "text": "ok"}]}).encode()  # fmt: skip
+    return ga.charge(metered(data, streamed=streamed), PRICE, 10 * DOLLAR)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_full_real_report_is_charged_once(streamed: bool) -> None:
+    plain = ga.charge(metered(sse(start(), delta(), STOP)), PRICE, 10 * DOLLAR)
+    assert settle_full(streamed) == plain
+    nulls = dict.fromkeys(("service_tier", "inference_geo", "speed", "iterations",
+                           "output_tokens_details"))  # fmt: skip
+    assert settle_full(streamed, **nulls) == plain
+
+
+MESSAGE_ENTRY = {"type": "message", "input_tokens": 1_000, "output_tokens": 700}
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("speed", "fast"),
+        ("service_tier", "priority"),
+        ("inference_geo", "us"),
+        ("fallback_credit", {"input_tokens": 1}),
+        ("iterations", []),
+        ("iterations", "message"),
+        ("iterations", ["message"]),
+        ("iterations", [MESSAGE_ENTRY, MESSAGE_ENTRY]),
+        ("iterations", [MESSAGE_ENTRY | {"type": "compaction"}]),
+        ("iterations", [MESSAGE_ENTRY | {"output_tokens": 701}]),
+        ("iterations", [MESSAGE_ENTRY | {"input_tokens": 999}]),
+    ],
+)
+def test_usage_the_prices_do_not_cover_keeps_the_reservation(
+    streamed: bool, key: str, value: Any
+) -> None:
+    settled = settle_full(streamed, **{key: value})
+    assert settled.charged == 10 * DOLLAR
+    assert settled.reason.startswith(key)
+
+
 def test_every_unknown_usage_field_is_named() -> None:
     settled = ga.charge(metered(sse(start(zeta=1, alpha=1), delta(), STOP)), PRICE, 123)
     assert settled == Settled(123, 123, "usage field not understood: alpha, zeta")
