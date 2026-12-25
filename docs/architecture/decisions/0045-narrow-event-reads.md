@@ -47,7 +47,10 @@ then 273 s, as the history grew.
   - one execution's cancellation decisions, resolutions, spend and reason
     codes: only those types. `Worker.lost_claim` alone reads the execution's
     whole history, because it compares an observation with every event of its
-    pass.
+    pass;
+  - an ordinary failure whose claim release is recorded: none. Every pass
+    looks at every finished execution, so any read there grows with history.
+    Tasks blocked for a protected path are still read on each pass.
 - **Unchanged:**
   - the hash chain is verified over the whole log (`ilmar events verify`,
     recovery), never through a filter;

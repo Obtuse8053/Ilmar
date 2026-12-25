@@ -249,6 +249,11 @@ class ExecutionWorker:
             return applied.reports
 
 
+def failed_release(store: ExecutionStore, execution: Execution) -> Operation | None:
+    """The claim release of an ordinary failure, once it was begun."""
+    return store.operation(operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed"))
+
+
 def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
     """Whether a terminal execution still has work: unsettled operations or live sandboxes."""
     if any(o.status in _UNFINISHED for o in store.operations(execution.id)):
@@ -260,6 +265,10 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
         return any(
             r.attempt == execution.attempt and r.kind is ResourceKind.WORKSPACE for r in rows
         )
+    if execution.state is S.FAILED and failed_release(store, execution) is not None:
+        # Only an ordinary failure takes this release, never a blocked one (``finish``),
+        # so its history is not read again on every later pass (#147).
+        return False
     if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
         # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
         return not blocked.release_settled(store, execution)
@@ -268,12 +277,7 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
         return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
                                              BLOCKED_STEP)) is None  # fmt: skip
     if execution.state is S.FAILED:  # its claim must be released
-        return (
-            store.operation(
-                operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed")
-            )
-            is None
-        )
+        return True
     if execution.state is S.CANCELLED and cancellation_accepted(store, execution.id):
         # Cancelled on request: a claim it held must be released (ADR-0025 §5).
         return (
