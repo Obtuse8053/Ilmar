@@ -73,6 +73,7 @@ jobs:
               tests/integration/test_coordinator_podman.py
               tests/integration/test_podman_credentials.py
               tests/integration/test_recovery_podman.py
+              tests/integration/test_supervisor_units_podman.py
     env:
       ILMAR_TEST_PODMAN_IMAGE: docker.io/library/alpine:3.20
       ILMAR_TEST_PODMAN_PROXY_IMAGE: docker.io/library/python:3.12-alpine
@@ -86,6 +87,12 @@ jobs:
           python-version: "3.12"
       - name: Install
         run: python -m pip install -e ".[dev]"
+      - name: A systemd user manager for the supervisor unit tests
+        run: |
+          sudo loginctl enable-linger "$USER"
+          echo "XDG_RUNTIME_DIR=/run/user/$(id -u)" >> "$GITHUB_ENV"
+          echo "ILMAR_TEST_SYSTEMD_USER=1" >> "$GITHUB_ENV"
+          XDG_RUNTIME_DIR="/run/user/$(id -u)" systemctl --user show --property=Version
       - name: Podman environment
         run: |
           podman version

@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Opens rootless Podman's session before Ilmar starts (#202). A systemd *user*
+# unit, shipped and documented only: Ilmar never installs or edits it. Install
+# it beside ilmar.service, which starts it before each of its own starts,
+# automatic restarts included. There is nothing to enable.
+#
+# Rootless Podman creates its user namespace once, with the setuid helper
+# newuidmap, and keeps it open in a pause process. ilmar.service sets
+# NoNewPrivileges=yes, which stops setuid helpers, so after a reboot its first
+# Podman command would fail. This unit has no NoNewPrivileges for that reason
+# alone: it runs one fixed command, reads no Ilmar file and holds no credential.
+#
+# If it fails, Ilmar still starts, finds Podman unusable and says so itself.
+
+[Unit]
+Description=Open rootless Podman's session for Ilmar
+
+[Service]
+# No RemainAfterExit: every start of ilmar.service must run it again.
+Type=oneshot
+ExecStart=/usr/bin/podman info --format rootless={{.Host.Security.Rootless}}
+TimeoutStartSec=2min

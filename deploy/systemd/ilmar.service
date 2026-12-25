@@ -2,7 +2,8 @@
 #
 # Ilmar's supervisor unit (ADR-0033). A systemd *user* unit, shipped and
 # documented only: Ilmar never installs or edits it, and agents never see it.
-# Install as ~/.config/systemd/user/ilmar.service. `ilmar run --loop` needs
+# Install as ~/.config/systemd/user/ilmar.service, with ilmar-podman.service
+# beside it. `ilmar run --loop` needs
 # #91 (loop mode), which also enforces the gate records before it starts.
 #
 # Supervision is OFF by default (ADR-0043 §3): under systemd, `ilmar run
@@ -29,8 +30,11 @@
 
 [Unit]
 Description=Ilmar coordinator (loop mode)
-After=network-online.target
-Wants=network-online.target
+# ilmar-podman.service opens Podman's session, which NoNewPrivileges below would
+# prevent (#202). Wanted, not required: a failure there must not stop Ilmar from
+# starting and reporting it under its own exit codes and start log.
+After=network-online.target ilmar-podman.service
+Wants=network-online.target ilmar-podman.service
 StartLimitIntervalSec=1d
 StartLimitBurst=10
 
