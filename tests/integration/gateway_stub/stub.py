@@ -92,7 +92,7 @@ def _shape(path: str, headers: Any, body: bytes) -> dict[str, Any]:
 
 
 def _sse(model: str) -> bytes:
-    usage = {"input_tokens": 10, "output_tokens": 1}
+    usage = {"input_tokens": 10, "output_tokens": 1, "inference_geo": "global"}
     events = [
         (
             "message_start",
@@ -132,7 +132,7 @@ def _sse(model: str) -> bytes:
             {
                 "type": "message_delta",
                 "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                "usage": {"output_tokens": 1},
+                "usage": {"output_tokens": 1, "output_tokens_details": {"thinking_tokens": 0}},
             },
         ),
         ("message_stop", {"type": "message_stop"}),
@@ -152,7 +152,12 @@ def _message(model: str) -> bytes:
             "content": [{"type": "text", "text": "OK"}],
             "stop_reason": "end_turn",
             "stop_sequence": None,
-            "usage": {"input_tokens": 10, "output_tokens": 1},
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 1,
+                "inference_geo": "global",
+                "output_tokens_details": {"thinking_tokens": 0},
+            },
         }
     ).encode()
 
