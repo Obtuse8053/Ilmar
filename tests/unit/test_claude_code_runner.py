@@ -114,6 +114,7 @@ def test_the_credential_travels_only_in_the_commands_environment(tmp_path: Path)
     assert not any(KEY in arg for arg in argv)
     assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert env["DISABLE_AUTOUPDATER"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"  # #201: no compiled files to publish
     assert "ANTHROPIC_BASE_URL" not in env
     # Never in the container's own environment, so other commands do not see it.
     container = runtime._containers[handle.id]

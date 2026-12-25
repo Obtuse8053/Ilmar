@@ -20,7 +20,9 @@ default permission mode is ``bypassPermissions``, which Claude Code's
 documentation reserves for isolated environments. ``--strict-mcp-config``
 without an MCP config means no MCP servers, hence no extra network
 destinations. ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`` turns off
-auto-updates, telemetry and error reporting.
+auto-updates, telemetry and error reporting. ``PYTHONDONTWRITEBYTECODE`` keeps
+the Python the agent runs, such as a project's tests, from leaving compiled
+files in the workspace: everything there is frozen and published (#201).
 
 **Stream (ADR-0035).** Standard output goes, chunk by chunk, to a
 :class:`~ilmar.adapters.claude_code.stream.StreamValidator`; none of it is
@@ -244,6 +246,7 @@ class ClaudeCodeRunner:
             "DISABLE_AUTOUPDATER": "1",
             "DISABLE_TELEMETRY": "1",
             "DISABLE_ERROR_REPORTING": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         if route is not None:
             env["ANTHROPIC_BASE_URL"] = route.base_url
