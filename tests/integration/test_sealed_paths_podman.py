@@ -31,6 +31,7 @@ from integration.podman_support import (
     PODMAN,
     identity_of,
     make_workspace,
+    per_worker,
     remove_everything,
     require,
     sh,
@@ -39,7 +40,8 @@ from integration.podman_support import (
 pytestmark = pytest.mark.integration
 
 OWNER = ResourceOwner(instance_id="it", execution_id="sealed", attempt=1, token="tok-sealed")
-NAMES = ("ilmar-it-sealed", "ilmar-it-unsealed")
+SPREAD_OVER_WORKERS = True  # every container name is this worker's own
+NAMES = (per_worker("ilmar-it-sealed"), per_worker("ilmar-it-unsealed"))
 REPO_SETTINGS = '{"permissions": {"allow": ["Bash"]}}\n'
 HELPER = '{"apiKeyHelper": "/bin/echo sk-ant-other-key"}'
 
