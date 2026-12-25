@@ -52,6 +52,9 @@ from ilmar.domain.gates import (
     GATE1_URL,
     GATED_MODES,
     PULL_URL,
+    REHEARSAL_KIND,
+    REHEARSAL_MAX_RESTARTS,
+    REHEARSAL_SUPERVISORS,
     RUN_URL,
     SHA256,
     TRIAL_MAX_EXECUTIONS,
@@ -619,6 +622,11 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "starts_at": (_pattern(_ISO_TIME), True),
             "expires_at": (_pattern(_ISO_TIME), True),
             "purpose": (_pattern(GATE1_URL), True),
+            # ADR-0046: a Gate 2 rehearsal's further terms; absent from other trials.
+            "kind": (_one_of((REHEARSAL_KIND,)), False),
+            "max_restarts": (_integer(1, REHEARSAL_MAX_RESTARTS), False),
+            "workspace_cap_micros": (_integer(1), False),
+            "supervisor": (_one_of(REHEARSAL_SUPERVISORS), False),
         },
         EventType.INSTANCE_TRIAL_REVOKED: {  # ADR-0041: which trial
             "record_seq": (_integer(1), True),

@@ -51,6 +51,7 @@ from ilmar.domain.gates import (
     GateEvidence,
     GateRecorded,
     GateRevoked,
+    RehearsalTerms,
     TrialAuthorized,
     TrialCap,
     TrialRevoked,
@@ -1047,8 +1048,84 @@ class TrialAuthorizationContract:
         assert store.trial_records() == ()
 
 
+REHEARSAL = replace(
+    TRIAL, purpose="https://github.com/Obtuse8053/Ilmar/issues/96#issuecomment-1",
+    rehearsal=RehearsalTerms(max_restarts=3, workspace_cap_micros=10_000_000,
+                             supervisor="systemd"),
+)  # fmt: skip
+
+
+class RehearsalContract:
+    """ADR-0046: a trial that needs the Gate 1 record, when written and at every
+    admission; it is never a gate record, and a revoked one stays revoked."""
+
+    def _gate1(self, store: ExecutionStore, fence: Fence, **evidence: Any) -> None:
+        store.commit(fence, Commit(gate=GateRecorded(replace(GATE_EVIDENCE, **evidence), at(1))),
+                     context=person(fence, 1))  # fmt: skip
+
+    def _rehearse(self, store: ExecutionStore, fence: Fence, second: float = 1) -> None:
+        store.commit(fence, Commit(gate=TrialAuthorized(REHEARSAL, at(second))),
+                     context=person(fence, second))  # fmt: skip
+
+    def test_a_rehearsal_is_a_trial_and_never_a_gate_record(self, store: ExecutionStore) -> None:
+        fence = claimed(store)
+        self._gate1(store, fence)
+        self._rehearse(store, fence)
+        (trial,) = store.trial_records()
+        assert trial.terms == REHEARSAL  # every term survives the store
+        assert len(store.gate_records()) == 1  # Gate 1's own, nothing added
+        (event,) = [e for e in store.events() if e.type is EventType.INSTANCE_TRIAL_AUTHORIZED]
+        assert (event.data["kind"], event.data["max_restarts"]) == ("gate2-rehearsal", 3)
+        with pytest.raises(LedgerIntegrityError, match="already in force"):
+            store.commit(fence, Commit(gate=TrialAuthorized(TRIAL, at(2))),
+                         context=person(fence, 2))  # fmt: skip
+        store.commit(fence, Commit(gate=TrialRevoked(at(3))), context=person(fence, 3))
+        self._rehearse(store, fence, 4)  # a new authorization, not the old one again
+        assert [t.revoked_at for t in store.trial_records()] == [at(3), None]
+
+    @pytest.mark.parametrize(
+        ("gate1", "why"),
+        [(None, "needs an unrevoked Gate 1 record"),
+         ({"repository_id": 111}, "is for repository 111"),
+         ({"agent_version": "2.1.319"}, "is for agent 2.1.319")],
+    )  # fmt: skip
+    def test_the_store_refuses_a_rehearsal_without_its_gate_1_record(
+        self, store: ExecutionStore, gate1: dict[str, Any] | None, why: str
+    ) -> None:
+        fence = claimed(store)
+        if gate1 is not None:
+            self._gate1(store, fence, **gate1)
+        with pytest.raises(LedgerIntegrityError, match=why):
+            self._rehearse(store, fence)
+        assert store.trial_records() == ()
+
+    def test_a_revoked_gate_1_record_ends_admissions_under_the_rehearsal(
+        self, store: ExecutionStore
+    ) -> None:
+        fence = claimed(store)
+        self._gate1(store, fence)
+        self._rehearse(store, fence)
+        cap = TrialCap.of(store.trial_records()[0])
+        first, created = MACHINE.start(TASK_A, execution_id="e1", now=at(2))
+        store.commit(fence, Commit(created=((first, created),), trial=cap))
+        store.commit(fence, Commit(gate=GateRevoked("supervised", at(3))),
+                     context=person(fence, 3))  # fmt: skip
+        with pytest.raises(LedgerIntegrityError, match="needs an unrevoked"):
+            store.commit(fence, Commit(gate=TrialAuthorized(
+                replace(REHEARSAL, starts_at=at(3601), expires_at=at(3700)), at(3601))),
+                context=person(fence, 3601))  # fmt: skip
+        step, moved = MACHINE.advance(first, S.CLAIMED, now=at(4), reason="claim")
+        with pytest.raises(SuspendedError, match="Gate 1 record"):
+            store.commit(fence, Commit(applied=((step, moved),), trial=cap))
+        assert store.get("e1") == first  # nothing was written
+
+
 class ExecutionStoreContract(
-    FencingContract, EventLogContract, GateRecordContract, TrialAuthorizationContract
+    FencingContract,
+    EventLogContract,
+    GateRecordContract,
+    TrialAuthorizationContract,
+    RehearsalContract,
 ):
     def make_store(self, tmp_path: Path) -> Iterator[ExecutionStore]:
         raise NotImplementedError

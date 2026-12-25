@@ -50,7 +50,7 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0043](0043-restart-backoff-and-cooldown.md) | Exponential restart backoff, a cooldown and configurable, stricter-only limits | Proposed |
 | [0044](0044-gateway-configuration.md) | Configuring the model gateway: opt-in, manual mode only, key outside the sandbox | Proposed |
 | [0045](0045-narrow-event-reads.md) | Narrow event reads, filtered before decoding | Proposed |
-| [0046](0046-gate2-rehearsal-authorization.md) | A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts | Proposed |
+| [0046](0046-gate2-rehearsal-authorization.md) | A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts | Accepted |
 | [0047](0047-operator-requests-to-a-running-loop.md) | Revoking a trial or suspending while a loop runs, through a request the owner applies | Accepted |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR

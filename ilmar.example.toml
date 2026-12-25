@@ -69,7 +69,8 @@ kind = "claude-code"
 # The agent sandbox reaches only api.anthropic.com (or the host of base_url).
 options = { image = "localhost/ilmar-claude-code:pinned", api_key_env = "ANTHROPIC_API_KEY" }
 #
-# ADR-0044: the model gateway, OFF by default, and only in manual mode. To use
+# ADR-0044: the model gateway, OFF by default, and only in manual mode or for a
+# Gate 2 rehearsal (ADR-0046: docs/operations/supervisor.md). To use
 # it, replace api_key_env above with model_route = "gateway", and add to
 # [adapters.container_runtime] options:
 #   gateway_image = "docker.io/library/python@sha256:<64 hex>"   # pinned by digest

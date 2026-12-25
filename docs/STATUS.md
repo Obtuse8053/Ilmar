@@ -28,8 +28,7 @@ on `main`; closing them is the maintainer's decision.
 `gate2-plan.md` owns the order and says what each step needs. In short:
 
 1. Without credentials: gateway hardening (#111), provider outages (#193).
-2. The maintainer's decision on the Gate 2 rehearsal (ADR-0046, Proposed),
-   then building it.
+2. The Gate 2 rehearsal (ADR-0046, accepted): built, not yet used.
 3. With credentials: the gateway against the real API, then the unattended
    soak run on the disposable repository.
 4. The Mode 2 ADR and its gate record (#96).
@@ -40,12 +39,14 @@ on a disposable copy of Ilmar (#19, Gate 3 #98).
 
 ## Recommended next task
 
-The maintainer's decisions: ADR-0046, and the handling of provider outages
-(#193). Everything in step 2 and after waits on the first.
+The maintainer's decision on the handling of provider outages
+(#193). Step 3 also needs a person: the credentials, the installed supervisor
+and the rehearsal's authorization.
 
 What stays in force:
 - Ilmar runs supervised only. Unattended operation, `[supervisor] enabled` and
-  the gateway outside manual mode are refused until Gate 2 is recorded.
+  the gateway outside manual mode are refused until Gate 2 is recorded, except in
+  a Gate 2 rehearsal that a person authorized (ADR-0046).
 - #111 (the model gateway) comes before Mode 2, untrusted repositories or
   self-hosting.
 - `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
@@ -53,6 +54,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-25: **ADR-0046 accepted and built**: `ilmar gate rehearsal`, a bounded,
+  expiring authorization to run the trial loop under systemd and through the
+  gateway, on the disposable repository only. Tested with fakes; no rehearsal has
+  been run, and neither real systemd nor the paid API has been used with it.
 - 2026-12-25: **Gate 1 recorded** (#93, closed): supervised mode, gate record
   #1, with the evidence and its deviations in the sign-off on #93.
   - Merged for Gate 2: the gateway configuration (#146, ADR-0044; manual mode

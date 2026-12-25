@@ -775,6 +775,7 @@ class SQLiteExecutionStore:
             check_trial(
                 changes,
                 trial=lambda seq: next((t for t in _trial_records(conn) if t.seq == seq), None),
+                gates=lambda: _gate_records(conn),
                 created_since=lambda at: _integer(conn.execute(
                     "SELECT COUNT(*) FROM executions WHERE created_at >= ?", (_encode_time(at),)
                 ).fetchone()[0]),

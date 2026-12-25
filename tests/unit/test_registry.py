@@ -821,6 +821,8 @@ def test_the_gateway_is_refused_outside_manual_mode(tmp_path: Path, tools: dict[
     with pytest.raises(ConfigError) as refused:
         plan(config(raw, tmp_path))
     assert "not available in mode 'supervised'" in str(refused.value), refused.value
+    raw["supervisor"] = {"rehearsal": True}  # ADR-0046 §3: a Gate 2 rehearsal only
+    plan(config(raw, tmp_path))
 
 
 def test_the_gateway_needs_a_budget(tmp_path: Path, tools: dict[str, str]) -> None:

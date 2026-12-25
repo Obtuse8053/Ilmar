@@ -184,6 +184,7 @@ class InMemoryExecutionStore:
             check_trial(
                 changes,
                 trial=lambda seq: next((t for t in self._trials if t.seq == seq), None),
+                gates=lambda: self._gates,
                 created_since=lambda at: sum(
                     1 for e in self._executions.values() if e.created_at >= at
                 ),

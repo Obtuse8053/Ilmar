@@ -29,7 +29,7 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,7 +43,14 @@ from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
 from ilmar.core.safe_fs import ensure_directory, require_canonical_root
-from ilmar.core.starts import StartLimits, account_start
+from ilmar.core.starts import (
+    StartLimits,
+    StartRecord,
+    account_start,
+    read_starts,
+    start_log_path,
+    starts_since,
+)
 from ilmar.core.state_machine import RetryBackoff
 from ilmar.core.trial_admission import TrialAdmissionStore
 from ilmar.domain.budget import Suspension, SuspensionReason
@@ -59,6 +66,7 @@ from ilmar.domain.errors import (
 from ilmar.domain.events import EventType
 from ilmar.domain.gates import TrialCap, trial_in_force
 from ilmar.domain.ledger import Commit
+from ilmar.domain.workspace import NetworkPolicy
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
@@ -125,6 +133,7 @@ def run(
             layout.coordinator_root, now=now(), boot_id=(boot_id or _boot_id)(),
             limits=limits or start_limits(config),
         )  # fmt: skip
+        starts = read_starts(start_log_path(layout.coordinator_root)) if trial else ()
     except (StartLogError, OSError) as exc:
         print(f"error: the start log is unusable; nothing started: {exc}", file=err)
         return int(ExitCode.SUSPENDED)
@@ -136,6 +145,11 @@ def run(
               "terminal inherited INVOCATION_ID from systemd: unset it first.",
               file=err)  # fmt: skip
         return int(ExitCode.CONFIGURATION)
+    if config.supervisor.rehearsal and not trial:
+        # ADR-0046 §3: what this setting lifts, it lifts for the trial loop alone.
+        print("error: [supervisor] rehearsal = true runs only with `ilmar run --loop --trial` "
+              "(ADR-0046); nothing started", file=err)  # fmt: skip
+        return int(ExitCode.CONFIGURATION)
     try:
         components = builder(config)
     except ConfigError as exc:
@@ -143,6 +157,14 @@ def run(
         return int(ExitCode.CONFIGURATION)
     stop = stop or _signal_stop()
     with components:
+        if (
+            config.supervisor.rehearsal
+            and components.agent_sandbox.network is not NetworkPolicy.GATEWAY
+        ):
+            print("error: a Gate 2 rehearsal needs the model gateway (model_route = "
+                  '"gateway"): it never runs with the model key inside the sandbox (ADR-0046)',
+                  file=err)  # fmt: skip
+            return int(ExitCode.CONFIGURATION)
         try:
             ownership = Ownership.take(layout=components.layout, store=components.execution_store,
                                        instance_id=components.instance_id, now=now())  # fmt: skip
@@ -202,7 +224,7 @@ def run(
                     live = str(exc)[:200]
                 runner = config.adapters.get("agent_runner")
                 version = runner.options.get("expected_version") if runner else None
-                use = trial_use(store, config, now()) if trial else None
+                use = trial_use(store, config, now(), starts=starts) if trial else None
                 if (
                     use is not None
                     and use.record is not None
@@ -221,7 +243,7 @@ def run(
                     gates=store.gate_records(), kill_switch_engaged=engaged(),
                     suspension=store.suspension(),
                     latest_update=store.latest_update(), now=now(),
-                    trial=use,
+                    trial=use, rehearsal=config.supervisor.rehearsal,
                 ))  # fmt: skip
 
             def run_pass() -> int:
@@ -248,8 +270,11 @@ def run(
                     os.close(inbox)
 
 
-def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
-    """The trial in force and what was used under it (ADR-0041), from the store."""
+def trial_use(
+    store: Any, config: IlmarConfig, at: datetime, *, starts: Sequence[StartRecord] = ()
+) -> TrialUse:
+    """The trial in force and what was used under it (ADR-0041), from the store and,
+    for a rehearsal's starts, the start log as this loop found it when it started."""
     records = store.trial_records()
     record = trial_in_force(records, at)
     executions = spent = 0
@@ -267,7 +292,9 @@ def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
                 spent += int(event.data.get("amount_micros", 0))
     reserve = config.budget.limits.reserve_micros if config.budget else 0
     return TrialUse(record=record, latest=records[-1] if records else None,
-                    executions=executions, spent_micros=spent, reserve_micros=reserve)  # fmt: skip
+                    executions=executions, spent_micros=spent, reserve_micros=reserve,
+                    starts=starts_since(starts, record.terms.starts_at) if record else 0,
+                    )  # fmt: skip
 
 
 def _operator_inbox(layout: WorkspaceLayout, err: Any) -> int | None:

@@ -332,3 +332,107 @@ def test_a_trial_needs_supervised_mode(config: Path, checkout: Path) -> None:
     code, _, err = ilmar("gate", "trial", "--config", str(config), "--as", "alice", *TRIAL,
                          checkout=checkout)  # fmt: skip
     assert (code, "needs [autonomy] mode" in err) == (3, True)
+
+
+# -- the Gate 2 rehearsal (ADR-0046) ------------------------------------------------------
+
+REHEARSAL = [
+    "--repository-id", "987654321", "--repository", "someone/ilmar-disposable",
+    "--agent-version", "2.1.318", "--max-executions", "3", "--max-spend-usd", "5",
+    "--expires-in", "48h", "--max-restarts", "4", "--workspace-cap-usd", "10",
+    "--supervisor", "systemd", "--disposable",
+    "--authorization", "https://github.com/Obtuse8053/Ilmar/issues/96#issuecomment-123",
+]  # fmt: skip
+
+
+def rehearse(config: Path, checkout: Path, argv: list[str]) -> tuple[int, str, str]:
+    return ilmar("gate", "rehearsal", "--config", str(config), "--as", "alice", *argv,
+                 checkout=checkout)  # fmt: skip
+
+
+@pytest.fixture
+def gated(supervised: Path, checkout: Path) -> Path:
+    code, _, err = ilmar("gate", "record", "--config", str(supervised), "--as", "alice", *RECORD,
+                         checkout=checkout)  # fmt: skip
+    assert code == 0, err
+    return supervised
+
+
+def test_a_rehearsal_is_authorized_shown_and_ended(gated: Path, checkout: Path) -> None:
+    code, out, err = rehearse(gated, checkout, REHEARSAL)
+    assert (code, err) == (0, ""), err
+    assert out.startswith("authorized: Gate 2 rehearsal for repository 987654321")
+    assert "until 2026-03-03T12:00:00+00:00" in out
+    assert "at most 4 start(s) under systemd, workspace cap 10.00 USD" in out
+    assert "it is not a gate record" in out
+    code, out, _ = ilmar("gate", "show", "--config", str(gated), checkout=checkout)
+    assert "trial #1 (gate2-rehearsal) unrevoked" in out
+    assert "issues/96#issuecomment-123" in out
+    assert out.count("supervised active") == 1  # Gate 1's record only
+    code, _, err = rehearse(gated, checkout, REHEARSAL)
+    assert (code, "already in force" in err) == (3, True)
+    code, _, _ = ilmar("gate", "end-trial", "--config", str(gated), "--as", "bob",
+                       checkout=checkout)  # fmt: skip
+    assert code == 0
+
+
+def test_a_rehearsal_before_gate_1_is_refused(supervised: Path, checkout: Path) -> None:
+    code, _, err = rehearse(supervised, checkout, REHEARSAL)
+    assert (code, "needs an unrevoked Gate 1 record" in err) == (3, True), err
+
+
+def test_a_rehearsal_after_gate_1_was_revoked_is_refused(gated: Path, checkout: Path) -> None:
+    ilmar("gate", "revoke", "--config", str(gated), "--as", "alice", "--mode", "supervised",
+          checkout=checkout)  # fmt: skip
+    code, _, err = rehearse(gated, checkout, REHEARSAL)
+    assert (code, "needs an unrevoked Gate 1 record" in err) == (3, True), err
+
+
+@pytest.mark.parametrize("flag", [a for a in REHEARSAL if a.startswith("--")])
+def test_every_term_of_a_rehearsal_must_be_given(
+    gated: Path, checkout: Path, flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    argv = list(REHEARSAL)
+    at = argv.index(flag)
+    del argv[at : at + (1 if flag == "--disposable" else 2)]
+    with pytest.raises(SystemExit):
+        rehearse(gated, checkout, argv)
+    assert f"required: {flag}" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--repository-id", "111", "not the configured [autonomy] repository_id"),
+        ("--expires-in", "73h", "--expires-in must be more than 0 and at most 72"),
+        ("--expires-in", "0h", "at most 72"),
+        ("--max-executions", "21", "1 to 20"),
+        ("--max-restarts", "0", "1 to 10"),
+        ("--max-restarts", "11", "1 to 10"),
+        ("--workspace-cap-usd", "51", "provider_cap_attested_usd"),
+        ("--workspace-cap-usd", "4", "may not exceed --workspace-cap-usd"),
+        ("--workspace-cap-usd", "nan", "must be finite"),
+        ("--max-spend-usd", "0.5", "below one attempt"),
+        ("--agent-version", "2.1.319", "is for agent 2.1.318"),
+        ("--authorization", "https://github.com/Obtuse8053/Ilmar/issues/96", "a comment on"),
+        ("--authorization", "https://github.com/Obtuse8053/Ilmar/issues/93#issuecomment-1",
+         "a comment on"),
+        ("--authorization", "https://github.com/someone/Ilmar/issues/96#issuecomment-1",
+         "a comment on"),
+    ],
+)  # fmt: skip
+def test_a_rehearsal_outside_its_bounds_is_refused(
+    gated: Path, checkout: Path, flag: str, value: str, message: str
+) -> None:
+    argv = list(REHEARSAL)
+    argv[argv.index(flag) + 1] = value
+    code, _, err = rehearse(gated, checkout, argv)
+    assert (code, message in err) == (3, True), err
+
+
+@pytest.mark.parametrize("value", ["48", "2d", "-1h", "1e1h"])
+def test_the_expiry_names_its_unit(gated: Path, checkout: Path, value: str) -> None:
+    argv = list(REHEARSAL)
+    argv[argv.index("--expires-in") + 1] = value
+    with pytest.raises(SystemExit):
+        rehearse(gated, checkout, argv)

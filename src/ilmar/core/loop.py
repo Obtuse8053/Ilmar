@@ -34,7 +34,13 @@ from datetime import datetime
 
 from ilmar.domain.budget import Suspension
 from ilmar.domain.changes import RepositoryIdentity
-from ilmar.domain.gates import ILMAR_REPOSITORY_ID, GateRecord, TrialRecord, active_gate
+from ilmar.domain.gates import (
+    ILMAR_REPOSITORY_ID,
+    GateRecord,
+    TrialRecord,
+    active_gate,
+    rehearsal_blocker,
+)
 
 NOT_ENABLED, SUSPENDED, STOPPED = 3, 78, 0
 WAIT_SLICE_SECONDS = 5.0
@@ -63,6 +69,8 @@ class LoopFacts:
     trial: TrialUse | None = None
     """``--loop --trial`` (ADR-0041): the trial in force and its use so far;
     ``None`` for the permanent loop, which never accepts a trial."""
+    rehearsal: bool = False
+    """``[supervisor] rehearsal`` (ADR-0046): only a Gate 2 rehearsal will do."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +87,9 @@ class TrialUse:
     """Reservations and charges made since the trial started."""
     reserve_micros: int
     """What one more attempt reserves: it must still fit the trial's cap."""
+    starts: int = 0
+    """Starts on record since the trial started, this one included, counted once
+    when the loop started (ADR-0046 §1)."""
 
 
 def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
@@ -101,6 +112,9 @@ def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
             else f"trial {latest.seq} starts at {latest.terms.starts_at.isoformat()}"
         )  # fmt: skip
         return NOT_ENABLED, f"no trial authorization in force: {why} (ilmar gate trial)", ""
+    refused = _rehearsal(facts, trial, use.starts)
+    if refused is not None:
+        return NOT_ENABLED, refused, ""
     if use.executions >= trial.terms.max_executions:
         return (
             NOT_ENABLED,
@@ -117,6 +131,26 @@ def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
             "",
         )
     return trial.terms.repository_id, trial.terms.agent_version
+
+
+def _rehearsal(facts: LoopFacts, trial: TrialRecord, starts: int) -> str | None:
+    """ADR-0046 §1 and §3: a rehearsal's own conditions. The configuration and the
+    authorization must agree on whether this is one."""
+    terms = trial.terms.rehearsal
+    if terms is None:
+        if facts.rehearsal:
+            return (f"trial {trial.seq} is not a Gate 2 rehearsal, but [supervisor] rehearsal is "
+                    "true (ilmar gate rehearsal)")  # fmt: skip
+        return None
+    if not facts.rehearsal:
+        return (f"trial {trial.seq} is a Gate 2 rehearsal, which needs [supervisor] "
+                "rehearsal = true")  # fmt: skip
+    blocker = rehearsal_blocker(trial.terms, facts.gates)
+    if blocker is not None:
+        return blocker
+    if starts > terms.max_restarts:
+        return f"the rehearsal's {terms.max_restarts} start(s) are used up"
+    return None
 
 
 def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:

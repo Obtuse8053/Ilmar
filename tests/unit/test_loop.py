@@ -44,6 +44,7 @@ from ilmar.domain.gates import (
     GateRecord,
     GateRecorded,
     GateRevoked,
+    RehearsalTerms,
     TrialAuthorized,
     TrialCap,
     TrialRecord,
@@ -201,7 +202,7 @@ def config(world: dict[str, Any], mode: str = "supervised") -> Path:
     path: Path = world["tmp"] / "ilmar.toml"
     text = CONFIG.format(state=world["tmp"] / "state", mode=mode, kill=world["tmp"] / "KILL",
                          adapters=world["adapters"])  # fmt: skip
-    path.write_text(text)
+    path.write_text(world.get("extra", "") + text)
     return path
 
 
@@ -212,9 +213,9 @@ def builder(world: dict[str, Any]) -> Callable[[Any], Components]:
         return Components(
             instance_id="inst", layout=layout, task_provider=FakeTaskProvider((task("1"),)),
             source_control=world["scm"], container_runtime=WorkspaceRuntime(),
-            agent_runner=ScriptedAgent(), execution_store=world["store"],
-            agent_sandbox=AgentSandbox("localhost/agent:1", NetworkPolicy.ALLOWLIST,
-                                       ("api.example",)),
+            agent_runner=world.get("agent") or ScriptedAgent(), execution_store=world["store"],
+            agent_sandbox=world.get("sandbox") or AgentSandbox(
+                "localhost/agent:1", NetworkPolicy.ALLOWLIST, ("api.example",)),
             target=Target(REPO, "main"), verification=policy(),
         )  # fmt: skip
 
@@ -713,3 +714,215 @@ def test_admissions_beyond_the_trial_are_refused_by_the_store_not_only_the_check
     refused = [r for r in (*first.results, *second.results) if r.code == "trial-limit"]
     assert refused, [r.line() for r in (*first.results, *second.results)]
     assert admits_work(Commit()) is False
+
+
+# -- the Gate 2 rehearsal (ADR-0046) ------------------------------------------------------
+
+REHEARSAL = replace(
+    TERMS, purpose="https://github.com/Obtuse8053/Ilmar/issues/96#issuecomment-1",
+    starts_at=NOW, expires_at=NOW + timedelta(hours=72), max_executions=20,
+    max_spend_micros=10_000_000,
+    rehearsal=RehearsalTerms(max_restarts=3, workspace_cap_micros=10_000_000,
+                             supervisor="systemd"),
+)  # fmt: skip
+GATEWAY = AgentSandbox("localhost/agent:1", NetworkPolicy.GATEWAY, ())
+SYSTEMD = {"INVOCATION_ID": "0123456789abcdef"}
+
+
+class Crash(BaseException):
+    """The process dies in the middle of a pass."""
+
+
+@pytest.fixture
+def rehearsing(world: dict[str, Any]) -> dict[str, Any]:
+    """Gate 1 recorded, a rehearsal in force, the gateway and its configuration."""
+    world["extra"] = "[supervisor]\nenabled = true\nrehearsal = true\n"
+    world["sandbox"] = GATEWAY
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    gate(world, TrialAuthorized(REHEARSAL, NOW))
+    return world
+
+
+def rehearse(
+    world: dict[str, Any], *, trial: bool = True, at: datetime = NOW, passes: int = 1,
+    limits: StartLimits = ANY_RATE, between: Callable[[], None] | None = None,
+) -> tuple[int, str]:  # fmt: skip
+    """One start of the loop by systemd; ``between`` runs before the second check."""
+    stop = threading.Event()
+    seen = [0]
+    real = world["scm"].repository_identity
+
+    def counting(repository: Any) -> RepositoryIdentity:
+        seen[0] += 1
+        if seen[0] == 2 and between is not None:
+            between()
+        if seen[0] > passes:
+            stop.set()
+        found: RepositoryIdentity = real(repository)
+        return found
+
+    world["scm"].repository_identity = counting
+    err = io.StringIO()
+    try:
+        code = cli_loop.run(config(world), trial=trial, now=lambda: at, stop=stop,
+                            builder=builder(world), boot_id=lambda: "boot-1", limits=limits,
+                            environ=SYSTEMD, out=io.StringIO(), err=err)  # fmt: skip
+    finally:
+        world["scm"].repository_identity = real
+    return code, err.getvalue()
+
+
+def test_a_rehearsal_runs_under_systemd_through_the_gateway(rehearsing: dict[str, Any]) -> None:
+    code, err = rehearse(rehearsing)
+    assert (code, worked(rehearsing)) == (0, True), err
+    assert len(rehearsing["store"].gate_records()) == 1  # nothing recorded by itself
+
+
+def test_the_permanent_loop_never_runs_on_a_rehearsal(rehearsing: dict[str, Any]) -> None:
+    """Neither with the rehearsal's configuration, nor, without it, on its record."""
+    code, err = rehearse(rehearsing, trial=False)
+    assert (code, "runs only with `ilmar run --loop --trial`" in err) == (3, True), err
+    rehearsing["extra"] = ""
+    gate(rehearsing, GateRevoked("supervised", NOW))
+    code, err = loop(rehearsing)
+    assert (code, "no active supervised gate record" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+def test_one_pass_by_hand_refuses_the_rehearsal_configuration(
+    rehearsing: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    from ilmar.cli import main
+
+    assert main(["run", "--once", "--config", str(config(rehearsing))]) == 3
+    assert "runs only with `ilmar run --loop --trial`" in capsys.readouterr().err
+
+
+def test_a_rehearsal_never_runs_with_the_model_key_in_the_sandbox(
+    rehearsing: dict[str, Any],
+) -> None:
+    rehearsing["sandbox"] = None  # the allow-listed route, which gives the agent the key
+    code, err = rehearse(rehearsing)
+    assert (code, "needs the model gateway" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+def test_a_rehearsal_needs_its_own_configuration(rehearsing: dict[str, Any]) -> None:
+    rehearsing["extra"] = ""
+    code, err = trial_loop(rehearsing)
+    assert (code, "needs [supervisor] rehearsal = true" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+@pytest.mark.parametrize("ordinary", [False, True], ids=["nothing", "a-gate-1-trial"])
+def test_only_a_rehearsal_in_force_will_do(world: dict[str, Any], ordinary: bool) -> None:
+    world["extra"] = "[supervisor]\nenabled = true\nrehearsal = true\n"
+    world["sandbox"] = GATEWAY
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    if ordinary:
+        gate(world, TrialAuthorized(TERMS, NOW))
+    code, err = rehearse(world)
+    why = "is not a Gate 2 rehearsal" if ordinary else "none was authorized"
+    assert (code, why in err) == (3, True), err
+    assert not worked(world)
+
+
+def test_an_expired_rehearsal_does_nothing(rehearsing: dict[str, Any]) -> None:
+    code, err = rehearse(rehearsing, at=NOW + timedelta(hours=72))
+    assert (code, "expired" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+def test_a_revoked_rehearsal_does_nothing(rehearsing: dict[str, Any]) -> None:
+    gate(rehearsing, TrialRevoked(NOW))
+    code, err = rehearse(rehearsing)
+    assert (code, "was revoked" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+def test_revoking_a_rehearsal_stops_the_running_loop(rehearsing: dict[str, Any]) -> None:
+    submit = leave_request(rehearsing, "end-trial", trial=1)
+    code, err = rehearse(rehearsing, passes=5, between=lambda: submit(Path()))
+    assert (code, "was revoked" in err) == (3, True), err
+
+
+def test_revoking_gate_1_ends_the_rehearsal(rehearsing: dict[str, Any]) -> None:
+    gate(rehearsing, GateRevoked("supervised", NOW))
+    code, err = rehearse(rehearsing)
+    assert (code, "needs an unrevoked Gate 1 record" in err) == (3, True), err
+    assert not worked(rehearsing)
+
+
+@pytest.mark.parametrize(
+    ("gate1", "why"),
+    [({"repository_id": 111}, "is for repository 111"),
+     ({"agent_version": "2.1.319"}, "is for agent 2.1.319")],
+)  # fmt: skip
+def test_the_gate_1_record_must_be_for_the_same_target(gate1: dict[str, Any], why: str) -> None:
+    held = replace(GATE, evidence=replace(EVIDENCE, **gate1))
+    trial = use(TrialRecord(1, REHEARSAL, "alice"))
+    assert loop_blocker(facts(trial=trial, rehearsal=True)) is None
+    refused = loop_blocker(facts(trial=trial, rehearsal=True, gates=(held,)))
+    assert refused is not None
+    assert (refused[0], why in refused[1]) == (3, True)
+
+
+def test_a_rehearsal_for_another_repository_than_the_configured_one() -> None:
+    refused = loop_blocker(facts(
+        trial=use(TrialRecord(1, REHEARSAL, "alice")), rehearsal=True, repository_id=111,
+    ))  # fmt: skip
+    assert refused == (3, f"the trial authorization is for repository {REPO_ID}, not the "
+                       "configured 111")  # fmt: skip
+
+
+def test_a_crash_is_restarted_within_the_backoff_until_the_starts_are_used_up(
+    rehearsing: dict[str, Any],
+) -> None:
+    """The start log's own limits apply, and the rehearsal's on top of them: three
+    starts, then exit 3, which the unit never restarts."""
+
+    def die() -> None:
+        raise Crash
+
+    rehearsing["agent"] = ScriptedAgent(during=die)
+    with pytest.raises(Crash):
+        rehearse(rehearsing, limits=StartLimits())
+    rehearsing["agent"] = None
+    second = NOW + timedelta(minutes=10)
+    code, err = rehearse(rehearsing, at=second, limits=StartLimits())
+    assert code == 0, err  # the supervisor's restart recovers and goes on
+    assert rehearse(rehearsing, at=second + timedelta(hours=1), limits=StartLimits())[0] == 0
+    before = len(tuple(rehearsing["store"].events()))
+    code, err = rehearse(rehearsing, at=second + timedelta(hours=8), limits=StartLimits())
+    assert (code, "the rehearsal's 3 start(s) are used up" in err) == (3, True), err
+    after = [e.type.value for e in rehearsing["store"].events()][before:]
+    assert not any(kind.startswith("execution.") for kind in after)
+
+
+def test_a_restart_faster_than_the_backoff_still_suspends(rehearsing: dict[str, Any]) -> None:
+    assert rehearse(rehearsing, limits=StartLimits())[0] == 0
+    code, err = rehearse(rehearsing, at=NOW + timedelta(seconds=30), limits=StartLimits())
+    assert (code, "restart loop" in err) == (78, True), err
+
+
+def test_starts_of_the_first_day_still_count_on_the_third(rehearsing: dict[str, Any]) -> None:
+    """The start log forgets old starts; never one a rehearsal still counts."""
+    for hours in (0, 1, 2):
+        assert rehearse(rehearsing, at=NOW + timedelta(hours=hours))[0] == 0
+    code, err = rehearse(rehearsing, at=NOW + timedelta(hours=71))
+    assert (code, "start(s) are used up" in err) == (3, True), err
+    log = start_log_path(rehearsing["tmp"] / "state" / "coordinator")
+    assert len(read_starts(log)) == 4
+
+
+def test_an_ordinary_trials_stored_terms_are_unchanged() -> None:
+    """Records and events written before ADR-0046 read and encode as they did."""
+    text = TERMS.to_json()
+    assert "rehearsal" not in text
+    assert "kind" not in text
+    assert TrialTerms.from_json(text) == TERMS
+    assert TrialTerms.from_json(REHEARSAL.to_json()) == REHEARSAL
+    with pytest.raises(ValueError, match="not understood"):
+        TrialTerms.from_json(text[:-1] + ',"kind":"gate2-rehearsal"}')
+    with pytest.raises(ValueError, match="unknown kind"):
+        TrialTerms.from_json(REHEARSAL.to_json().replace("gate2-rehearsal", "gate9"))
