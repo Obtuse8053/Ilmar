@@ -24,6 +24,7 @@ import secrets
 import socket
 import threading
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -314,8 +315,10 @@ def test_the_internal_gateway_offers_nothing(allow: Sandbox) -> None:
         "{{range .Subnets}}{{.Gateway}}{{end}}",
     ).stdout.strip()
     assert gateway, "the internal network reports no gateway"
-    for port in (22, 53, 80, 443, 3128):
-        assert not can_connect(allow, gateway, port), f"gateway {gateway}:{port} is reachable"
+    ports = (22, 53, 80, 443, 3128)
+    with ThreadPoolExecutor(len(ports)) as pool:  # each attempt waits for its own timeout
+        reached = list(pool.map(lambda port: can_connect(allow, gateway, port), ports))
+    assert not any(reached), f"gateway {gateway}: {dict(zip(ports, reached, strict=True))}"
 
 
 # -- neighbours ------------------------------------------------------------------------------------

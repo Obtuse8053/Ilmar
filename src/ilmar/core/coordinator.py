@@ -37,7 +37,7 @@ from functools import partial
 
 from ilmar.core import blocked, tracker
 from ilmar.core.cancel_watcher import WATCH_INTERVAL_SECONDS
-from ilmar.core.cancellation import cancellation_accepted
+from ilmar.core.cancellation import cancel_requests, cancellation_accepted
 from ilmar.core.clock import NonDecreasingClock
 from ilmar.core.components import Components
 from ilmar.core.effects import (
@@ -553,9 +553,11 @@ class Coordinator:
     def _created_after(self, ref: TaskRef, seq: int) -> bool:
         """Whether an execution of the task was created after ``seq`` (store order)."""
         return any(
-            e.type is EventType.EXECUTION_CREATED and (e.seq or 0) > seq
+            (e.seq or 0) > seq
             for execution in self._executions_of(ref)
-            for e in self._store.events(execution_id=execution.id)
+            for e in self._store.events(
+                execution_id=execution.id, types=(EventType.EXECUTION_CREATED,)
+            )
         )
 
     def _orphan_key(self, claim: HeldClaim) -> str:
@@ -685,7 +687,7 @@ class Coordinator:
         for execution in self._store.list_in_states({S.CANCELLED}):
             if not cancellation_accepted(self._store, execution.id):
                 continue  # not claimed in the first place: eligible again
-            reason = tracker.accepted_reason(self._store.events(execution_id=execution.id))
+            reason = tracker.accepted_reason(cancel_requests(self._store, execution.id))
             if reason not in tracker.REPICKABLE:
                 finished.add(execution.task)
         for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
