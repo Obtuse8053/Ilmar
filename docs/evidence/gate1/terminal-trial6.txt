@@ -1,0 +1,27 @@
+==== PREP 6 ====
+rm exit 0
+resumed: the operator-suspended suspension is lifted
+resume exit 0
+authorized: trial for repository 1449724127 (Obtuse8053/ilmar-disposable), agent 2.1.318, at most 1 execution(s) and 2.00 USD, until 2026-11-29T21:06:20.295960+00:00, by obtuse8053. Only `ilmar run --loop --trial` accepts it; it is not a gate record and authorizes nothing else.
+trial exit 0
+today (UTC): 10 of 12 USD reserved
+this month: 10 of 12 USD reserved
+reservation per attempt: 2 USD
+not suspended
+budget exit 0
+(.venv) ilmar@ubuntu:~/ilmar$ echo ==== DRILL 7b v2 ====; date -u +%FT%TZ; ilmar run --loop --trial --config ~/.config/ilmar/ilmar.gate1.toml; echo "exit $?"; date -u +%FT%TZ
+==== DRILL 7b v2 ====
+2026-11-29T13:06:40Z
+no eligible task
+loop stopped: the configuration changed, vanished or cannot be read since the loop started (sha256:2503cc83a61c0cb39ff30be6ed905cbc28364b6e960ab863cefcf51d0eafbb88); restart the loop to apply a change
+exit 3
+2026-11-29T13:08:49Z
+(.venv) ilmar@ubuntu:~/ilmar$ echo ==== DRILL 7c v2 ====; date -u +%FT%TZ; ilmar run --loop --trial --config ~/.config/ilmar/ilmar.gate1.toml; echo "exit $?"; date -u +%FT%TZ
+==== DRILL 7c v2 ====
+2026-11-29T13:09:03Z
+no eligible task
+operator request: end-trial by obtuse8053 (q-bb0b458eeae7606a66485b6570275071): applied (trial #6)
+loop stopped: no trial authorization in force: trial 6 was revoked (ilmar gate trial)
+exit 3
+2026-11-29T13:09:27Z
+(.venv) ilmar@ubuntu:~/ilmar$

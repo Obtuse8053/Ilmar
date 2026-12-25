@@ -306,6 +306,9 @@ ADDED_CODES = {
     "clock-anomaly",  # ADR-0029 §2 and §3 (#18)
     "operator-resumed",  # ADR-0029 §2 and §3 (#18)
     "restart-loop",  # ADR-0033 §3
+    "stale",  # ADR-0047 §3: a declined operator request
+    "already-suspended",  # ADR-0047 §3
+    "duplicate",  # ADR-0047 §3
 }
 
 

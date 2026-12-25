@@ -65,6 +65,9 @@ EXPECTED = {
 REQUEST = AgentRequest(
     task=task("42"), instructions="Fix the bug.", timeout_seconds=60, stall_timeout_seconds=5
 )
+# A real runtime waits this out, so it is short; longer than the stall timeout, so
+# that only the timeout can end an agent that keeps showing progress.
+HANGING_REQUEST = dataclasses.replace(REQUEST, timeout_seconds=10)
 
 
 class StopObservingRuntime:
@@ -146,7 +149,8 @@ class AgentRunnerContract:
         self, runner: AgentRunner, scenario: AgentScenario
     ) -> None:
         runtime, container = self.arrange(scenario)
-        result = runner.run(runtime, container, REQUEST)
+        request = HANGING_REQUEST if scenario is AgentScenario.HANGS else REQUEST
+        result = runner.run(runtime, container, request)
         assert result.outcome is EXPECTED[scenario]
 
     def test_completed_result_carries_a_summary(self, runner: AgentRunner) -> None:

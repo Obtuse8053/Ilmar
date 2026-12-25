@@ -1,0 +1,21 @@
+# The second shell during trial #6 (2026-11-29, times UTC), on Ilmar bbe5b1d.
+# Verbatim output of the commands that triggered drills 8.3 and 8.2 while the
+# loop ran in the gate1 session (its own output: terminal-trial6.txt).
+
+## Runbook 8.3, configuration change
+# The watcher's output. The line was appended by:
+#   echo "# gate1 drill 7b: configuration change $(date -u +%FT%TZ)" >> ~/.config/ilmar/ilmar.gate1.toml
+# and removed after the exit by:
+#   sed -i '$ { /^# gate1 drill 7b: configuration change /d }' ~/.config/ilmar/ilmar.gate1.toml
+loop running (pid 190096); appending comment at 13:07:00
+--- loop gone by 13:08:51
+# then the appended line was removed; the file is mode 600:
+600 /home/ilmar/.config/ilmar/ilmar.gate1.toml
+
+## Runbook 8.2, revocation of the running loop
+loop running (pid 190516)
+--- end-trial at 13:09:23:
+$ ilmar gate end-trial --config ~/.config/ilmar/ilmar.gate1.toml --as obtuse8053
+requested (q-bb0b458eeae7606a66485b6570275071): revoke trial #6. A loop is running; it applies the request at its next check (after the current pass, or within seconds while it waits) and then stops with exit 3
+end-trial exit 0
+--- loop gone by 13:09:27

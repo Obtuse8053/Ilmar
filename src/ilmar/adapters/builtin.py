@@ -13,8 +13,10 @@ agent sandbox may reach come from the agent adapter, not from options.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import stat
 import urllib.parse
 from pathlib import Path
 from typing import Any
@@ -284,6 +286,15 @@ def sqlite_store(options: Options, context: BuildContext) -> Plan:
         return SQLiteExecutionStore(resolved)
 
     def read_only() -> SQLiteExecutionStore:
+        # Absent is "no store yet" (FileNotFoundError), told apart from a store that
+        # exists but cannot be opened, which SQLite reports as its own error (#170).
+        # Other filesystem errors (permissions, …) propagate as they are.
+        try:
+            info = resolved.stat()
+        except FileNotFoundError:
+            raise FileNotFoundError(errno.ENOENT, "no execution store yet", str(resolved)) from None
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError(errno.EINVAL, "the execution store is not a regular file", str(resolved))
         return SQLiteExecutionStore.open_read_only(resolved)  # creates nothing, not even a dir
 
     return Plan(create, close=_close, read_only=read_only)
