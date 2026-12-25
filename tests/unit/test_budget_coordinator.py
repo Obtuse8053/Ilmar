@@ -246,3 +246,59 @@ class _Exploding:
         if name == "agent_workspace":
             raise _CoordinatorDied
         return getattr(self.inner, name)
+
+
+# -- provider outages (ADR-0029 §5, #193) -------------------------------------------------
+
+DOWN: tuple[AgentOutcome, dict[str, str]] = (AgentOutcome.PROVIDER_UNAVAILABLE, {})
+ROOMY = BudgetLimits(daily_micros=50_000_000, monthly_micros=50_000_000,
+                     reserve_micros=1_000_000)  # fmt: skip
+
+
+def suspended_for(setup: Setup) -> SuspensionReason | None:
+    held = setup.store.suspension()
+    return None if held is None else held.reason
+
+
+def test_two_outages_in_a_row_suspend_in_the_commit_of_the_second(setup: Setup) -> None:
+    setup.agent.plan = [DOWN, DOWN, (AgentOutcome.COMPLETED, FIXED)]
+    report = setup.coordinator(budget=ROOMY, retry_backoff=NO_WAIT).run_once()
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert (execution.state, execution.attempt) == (S.RETRY_WAIT, 2)  # kept, not failed
+    assert report.code is ExitCode.SUSPENDED
+    assert suspended_for(setup) is SuspensionReason.PROVIDER_UNAVAILABLE
+    events = setup.store.events()
+    suspended = next(e for e in events if e.type is EventType.INSTANCE_SUSPENDED)
+    before = next(e for e in events if e.seq == (suspended.seq or 0) - 1)
+    assert (before.type, before.reason) == (
+        EventType.EXECUTION_TRANSITIONED, "provider-unavailable")  # fmt: skip
+
+
+def test_one_outage_is_only_retried(setup: Setup) -> None:
+    setup.agent.plan = [DOWN, (AgentOutcome.COMPLETED, FIXED)]
+    setup.coordinator(budget=ROOMY, retry_backoff=NO_WAIT).run_once()
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert (execution.attempt, suspended_for(setup)) == (2, None)
+    assert execution.state is not S.FAILED
+
+
+def test_an_answer_in_between_starts_the_count_again(setup: Setup) -> None:
+    setup.agent.plan = [DOWN, (AgentOutcome.STALLED, {}), DOWN]
+    setup.coordinator(budget=ROOMY, retry_backoff=NO_WAIT).run_once()
+    assert suspended_for(setup) is None
+
+
+def test_an_outage_on_the_last_attempt_still_suspends(setup: Setup) -> None:
+    """That execution is lost, as ``attempts-exhausted``; the rest of the backlog is not."""
+    setup.agent.plan = [(AgentOutcome.STALLED, {}), DOWN, DOWN]
+    setup.coordinator(budget=ROOMY, retry_backoff=NO_WAIT).run_once()
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert (execution.state, execution.attempt) == (S.FAILED, 3)
+    assert suspended_for(setup) is SuspensionReason.PROVIDER_UNAVAILABLE
+
+
+def test_the_operator_decides_when_an_outage_is_over() -> None:
+    assert blocker(SuspensionReason.PROVIDER_UNAVAILABLE) is None

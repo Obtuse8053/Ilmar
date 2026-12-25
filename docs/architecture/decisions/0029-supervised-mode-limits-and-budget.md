@@ -279,6 +279,33 @@ version merged before it.
 
 ## Amendments
 
+### 2026-12-25: provider outages (maintainer, #193)
+
+§5 left a provider outage out, so it failed the task for good, as if the agent
+had failed. The maintainer decided:
+
+| What Claude Code reports | Handling |
+| --- | --- |
+| HTTP 500, 502, 503 or 504, or a connection refused, dropped or timed out | Transient (`provider-unavailable`): it counts as an attempt, keeps its reservation and backs off, like a rate limit |
+| A refusal by the model gateway because a fault halted the attempt (ADR-0037) | The same. An outage behind the gateway ends this way, so ending the task here would lose it |
+| A refusal by the model gateway about cost: the attempt's budget is used up, or a request cost more than its reservation | The execution fails (`attempt-budget-used`); never retried |
+
+- **Two in a row suspend.** When two agent runs in a row, of any task, end as
+  `provider-unavailable`, Ilmar suspends with that reason, in the same commit as the
+  second. An outage therefore never uses up the backlog. The count is of agent
+  runs, not finished executions: an execution's own attempts would otherwise be
+  used up first. Any other end of a run starts the count again.
+- **Resume:** `ilmar resume`, without a confirmation. Ilmar cannot check that the
+  outage is over. A resume does not reset the count: until a run gets an answer,
+  one more outage suspends again.
+- **Limit:** a task whose earlier attempts were used up for other reasons can
+  still end as `attempts-exhausted` when its last attempt meets an outage.
+- **Through the gateway,** a failed request's cost is unknown, so the
+  `spend-uncertain` suspension and its review stay as they are (ADR-0039).
+- Spend and authentication errors still win over an outage.
+- The texts are recorded from Claude Code 2.1.318 against a stand-in provider
+  (`tests/fixtures/provider_errors`).
+
 ### 2026-11-13: what a suspension does to running work (maintainer, #18)
 
 §3 said that a running agent "is cancelled at its next safe point through the

@@ -160,6 +160,9 @@ class SuspensionReason(enum.Enum):
     BUDGET_DAILY = "budget-daily"
     BUDGET_MONTHLY = "budget-monthly"
     PROVIDER_CAP = "provider-cap"
+    PROVIDER_UNAVAILABLE = "provider-unavailable"
+    """Agent runs in a row met a provider outage (ADR-0029 §5, #193). Nothing can
+    show Ilmar that it is over, so the operator decides when to resume."""
     KILL_SWITCH = "kill-switch"
     OPERATOR = "operator-suspended"
     CLOCK_ANOMALY = "clock-anomaly"

@@ -166,6 +166,11 @@ class WorkerResult:
         return f"{self.execution_id}: {self.outcome.value} {code}{self.detail}".strip()
 
 
+OUTAGE_LIMIT = 2
+"""Agent runs in a row that meet a provider outage before new work is suspended
+(#193): fewer than an execution's default attempts, so an outage does not use them up."""
+
+
 class _Deterministic(Exception):  # noqa: N818 - internal control flow, never escapes
     def __init__(self, reason: str, *, code: str) -> None:
         super().__init__(reason)
@@ -435,6 +440,16 @@ class _Run:
             # suspends all new work, in the same commit as the failure.
             suspend = Suspension(SuspensionReason.PROVIDER_CAP, now, detail="the model provider "
                                  f"refused execution {self.id}")  # fmt: skip
+        elif (
+            target in (S.RETRY_WAIT, S.FAILED)
+            and current.state is S.RUNNING_AGENT
+            and self.outage_continues(current)
+            and self.store.suspension() is None
+        ):
+            suspend = Suspension(
+                SuspensionReason.PROVIDER_UNAVAILABLE, now,
+                detail=f"{OUTAGE_LIMIT} agent runs in a row met a provider outage, the last in "
+                f"execution {self.id}")  # fmt: skip
         return Commit(
             applied=((updated, transition),),
             reasons={self.id: code} if code is not None else {},
@@ -442,6 +457,31 @@ class _Run:
             charges=charges,
             budget=self.w.budget if charges else None,
             suspend=suspend,
+        )
+
+    def met_outage(self, execution_id: str, attempt: int) -> bool:
+        run = self.store.operation(operation_key(K.RUN_AGENT, execution_id, attempt))
+        return (
+            run is not None
+            and run.status is ST.SUCCEEDED
+            and run.result.get("outcome") == AgentOutcome.PROVIDER_UNAVAILABLE.value
+        )
+
+    def outage_continues(self, current: Execution) -> bool:
+        """Whether this agent run and the ones just before it, of any task, all met a
+        provider outage (ADR-0029 §5, #193). Read from the store, so a restart does
+        not forget it. A resume does not reset it: until a run gets an answer, one
+        more outage suspends again."""
+        if not self.met_outage(self.id, current.attempt):
+            return False
+        ended = [
+            (e.execution, e.attempt)
+            for e in self.store.events(types=(EventType.EXECUTION_TRANSITIONED,))
+            if e.data["from"] == S.RUNNING_AGENT.value
+        ][-(OUTAGE_LIMIT - 1) :]
+        return len(ended) == OUTAGE_LIMIT - 1 and all(
+            execution is not None and attempt is not None and self.met_outage(execution, attempt)
+            for execution, attempt in ended
         )
 
     def suspension_reason(self) -> str | None:
@@ -785,6 +825,10 @@ class _Run:
             raise TransientError(
                 "the provider rate-limited the agent", code="provider-rate-limited"
             )
+        if result.outcome is AgentOutcome.PROVIDER_UNAVAILABLE:  # #193: like a rate limit
+            raise TransientError("the model provider was unavailable", code="provider-unavailable")
+        if result.outcome is AgentOutcome.BUDGET_USED:
+            raise _Deterministic("the attempt used up its model budget", code="attempt-budget-used")
         if result.outcome is AgentOutcome.PROVIDER_REFUSED:
             # ADR-0029 §5: spend cap, billing or authentication: never retried.
             # #18 makes this a durable suspension of all new work.

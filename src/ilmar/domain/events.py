@@ -132,6 +132,10 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "candidate-secret": "The candidate or its change request contains one of the "
         "deployment's own secrets; nothing is published (ADR-0038).",
         "provider-rate-limited": "The model provider rate-limited the agent; it is retried.",
+        "provider-unavailable": "The model provider was down or could not be reached. The "
+        "attempt is retried; as a suspension: this happened to agent runs in a row (#193).",
+        "attempt-budget-used": "The attempt used up its model budget at the gateway; it is "
+        "not retried (#193).",
         "provider-refused": "The model provider refused: spend limit, billing or authentication.",
         "verification-failed": "A verification run did not pass.",
         "attempts-exhausted": "No attempt is left.",

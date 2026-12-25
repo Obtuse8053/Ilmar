@@ -26,7 +26,9 @@ import pytest
 
 from coordinator_support import Setup, make_setup
 from ilmar.core.components import AgentSandbox
+from ilmar.core.state_machine import RetryBackoff
 from ilmar.core.worker import Outcome
+from ilmar.domain.agent import AgentOutcome
 from ilmar.domain.budget import BudgetLimits, ChargeKind, ModelSpend, SuspensionReason
 from ilmar.domain.errors import ContainmentError, ProviderError
 from ilmar.domain.events import EventType
@@ -227,3 +229,21 @@ def test_a_non_gateway_attempt_never_reads_a_spend(tmp_path: Path) -> None:
     assert setup.runtime.spend_reads == []
     assert spends(setup) == []
     assert K.RUN_AGENT in [o.kind for o in setup.store.operations("e1")]
+
+
+def test_an_outage_behind_the_gateway_keeps_the_spend_review_and_the_task(setup: Setup) -> None:
+    """#193: the second outage in a row also leaves the spend unknown. That suspension
+    is written first and stays the one in force; the task keeps its last attempt."""
+    down: tuple[AgentOutcome, dict[str, str]] = (AgentOutcome.PROVIDER_UNAVAILABLE, {})
+    setup.agent.plan = [down, down]
+    setup.runtime.model_spends[name(setup)] = ModelSpend(requests=1, charged_micros=100_000)
+    setup.runtime.model_spends[name(setup, 2)] = ModelSpend(
+        requests=1, charged_micros=1_000_000, uncertain="a report the gateway did not trust"
+    )
+    report = setup.coordinator(budget=LIMITS, retry_backoff=RetryBackoff(1.0, 1.0)).run_once()
+    held = setup.store.suspension()
+    assert held is not None
+    assert held.reason is SuspensionReason.SPEND_UNCERTAIN
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert (execution.state.value, execution.attempt) == ("retry_wait", 2), report

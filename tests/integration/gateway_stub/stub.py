@@ -13,6 +13,11 @@ on the host's own address, as the provider the gateway forwards to.
 If a file named ``refuse-cap`` is next to the log file, every model request
 is refused as the real API refused the capped workspace in the Gate 1 test
 (#93): HTTP 400, ``invalid_request_error``, the workspace usage-limit message.
+
+If a file named ``outage`` is there, every model request meets the outage it
+names (#193): an HTTP status, ``html-<status>`` (a proxy's page, not the API's
+JSON), ``halted`` (the gateway's own refusal of a stopped attempt), ``reset``
+(the connection closes without an answer) or ``hang`` (no answer at all).
 Standard library only.
 """
 
@@ -21,12 +26,18 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 PORT, LOG, TOKEN = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 BIND = sys.argv[4] if len(sys.argv) > 4 else "127.0.0.1"
 REFUSE_CAP = os.path.join(os.path.dirname(os.path.abspath(LOG)), "refuse-cap")
+OUTAGE = os.path.join(os.path.dirname(os.path.abspath(LOG)), "outage")
+OUTAGE_ERRORS = {
+    500: ("api_error", "Internal server error"),
+    529: ("overloaded_error", "Overloaded"),
+}
 CAP_REFUSAL = json.dumps(
     {
         "type": "error",
@@ -161,6 +172,24 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _outage(self, kind: str) -> None:
+        if kind == "hang":
+            time.sleep(600)
+        if kind in ("hang", "reset"):
+            self.close_connection = True
+            return
+        if kind.startswith("html-"):
+            status = int(kind[5:])
+            self._send(status, b"<html><body>upstream error</body></html>", "text/html")
+            return
+        if kind == "halted":  # as model_gateway.py refuses it
+            status, name, message = 429, "budget_exceeded", "the attempt is halted"
+        else:
+            status = int(kind)
+            name, message = OUTAGE_ERRORS.get(status, ("api_error", "Service unavailable"))
+        error = {"type": "error", "error": {"type": name, "message": message}}
+        self._send(status, json.dumps(error).encode(), "application/json")
+
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("content-length") or 0))
         shape = self._record(body)
@@ -174,7 +203,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = str(shape["model"] or "stub")
         path = self.path.split("?")[0]
-        if os.path.exists(REFUSE_CAP) and path.startswith("/v1/messages"):
+        if os.path.exists(OUTAGE) and path.startswith("/v1/messages"):
+            with open(OUTAGE, encoding="utf-8") as kind:
+                self._outage(kind.read().strip())
+        elif os.path.exists(REFUSE_CAP) and path.startswith("/v1/messages"):
             self._send(400, CAP_REFUSAL, "application/json")
         elif path.endswith("/count_tokens"):
             self._send(200, b'{"input_tokens": 10}', "application/json")

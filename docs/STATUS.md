@@ -27,7 +27,7 @@ on `main`; closing them is the maintainer's decision.
 
 `gate2-plan.md` owns the order and says what each step needs. In short:
 
-1. Without credentials: gateway hardening (#111), provider outages (#193).
+1. Without credentials: a dedicated egress network for the gateway (#111, point 5).
 2. The Gate 2 rehearsal (ADR-0046, accepted): built, not yet used.
 3. With credentials: the gateway against the real API, then the unattended
    soak run on the disposable repository.
@@ -39,9 +39,8 @@ on a disposable copy of Ilmar (#19, Gate 3 #98).
 
 ## Recommended next task
 
-The maintainer's decision on the handling of provider outages
-(#193). Step 3 also needs a person: the credentials, the installed supervisor
-and the rehearsal's authorization.
+Step 3. It needs a person: the credentials, the installed supervisor and the
+rehearsal's authorization.
 
 What stays in force:
 - Ilmar runs supervised only. Unattended operation, `[supervisor] enabled` and
@@ -54,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-25: **Provider outages (#193, ADR-0029 amendment):** an outage is
+  retried instead of failing the task, and two agent runs in a row that meet one
+  suspend Ilmar. The texts were recorded from the pinned Claude Code against a
+  stand-in provider, not from a real outage.
 - 2026-12-25: **ADR-0046 accepted and built**: `ilmar gate rehearsal`, a bounded,
   expiring authorization to run the trial loop under systemd and through the
   gateway, on the disposable repository only. Tested with fakes; no rehearsal has
@@ -249,7 +252,8 @@ What stays in force:
   - **Provider failures:** a spend, usage, credit or billing limit, or an
     authentication failure, ends the execution without a retry
     (`provider-refused`). An ordinary rate limit or overload is transient
-    (`provider-rate-limited`).
+    (`provider-rate-limited`), and so is an outage (`provider-unavailable`); two
+    outages in a row suspend (#193).
   - **Review fixes (ADR-0036, Proposed):**
     - The probe is strictly fail-closed: a missing tool, an unreadable file or
       any unfinished step means Claude Code does not start.

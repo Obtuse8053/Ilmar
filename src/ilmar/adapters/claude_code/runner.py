@@ -201,6 +201,10 @@ class ClaudeCodeRunner:
             return AgentResult(AgentOutcome.FAILED, summary, exit_code)
         if failure is ProviderFailure.RATE_LIMIT:
             outcome = AgentOutcome.RATE_LIMITED
+        elif failure is ProviderFailure.UNAVAILABLE:
+            outcome = AgentOutcome.PROVIDER_UNAVAILABLE
+        elif failure is ProviderFailure.BUDGET:
+            outcome = AgentOutcome.BUDGET_USED
         else:  # CAP or AUTH: fail closed, never retried
             outcome = AgentOutcome.PROVIDER_REFUSED
         return AgentResult(outcome, f"provider {failure.value}: {summary}", exit_code)
