@@ -247,7 +247,13 @@ second terminal:
 
        ilmar gate end-trial --config ~/.config/ilmar/ilmar.gate1.toml --as <you>
 
-   **Expected:** the loop exits 3 at its next check.
+   While the loop runs, the command does not write the store itself: it leaves
+   a request (`requested (q-…): revoke trial #N`) and exits 0 (ADR-0047). The
+   loop applies it with you as the actor, within about five seconds while it
+   waits between passes, or right after the current pass.
+
+   **Expected:** the loop prints `operator request: end-trial by <you> (q-…):
+   applied (trial #N)` and exits 3.
 3. **Configuration change.** Edit the configuration while the loop waits
    between passes. **Expected:** exit 3 before another pass.
 
@@ -282,6 +288,12 @@ second terminal:
 Stop and suspend:
 
     ilmar suspend --config ~/.config/ilmar/ilmar.gate1.toml --as <you> --note "<why>"
+
+This works while a loop runs too: it leaves a request that the loop applies
+after the current pass, or within about five seconds while it waits, and the
+loop then exits 78 (ADR-0047). To stop a running agent at once, use the kill
+switch (`touch /var/tmp/ilmar-gate1-KILL`). `ilmar resume` needs the loop to
+have stopped.
 
 Then keep the output and open an issue. Never edit the store by hand.
 

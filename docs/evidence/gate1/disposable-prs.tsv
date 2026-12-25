@@ -1,0 +1,11 @@
+#25	OPEN	2026-11-29T09:24:46Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_24-d99e851c9f3b	Add multiply(a, b) to calc.py
+#23	OPEN	2026-11-29T08:49:18Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_20-8f1487683fcc	Document calc.py in the README
+#22	OPEN	2026-11-29T08:34:09Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_19-b2be56385510	divide should refuse a zero divisor
+#21	OPEN	2026-11-29T08:31:32Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_18-8b038323e904	Add subtract(a, b) to calc.py
+#15	CLOSED	2026-11-08T09:08:52Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_14-a97fb6ab9b37	add() subtracts instead of adding (11080908-c95b18)
+#13	MERGED	2026-11-08T09:08:01Z	merged=2026-11-08T09:08:07Z	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_12-42dac91ba2e5	add() subtracts instead of adding (11080907-f6429f)
+#10	CLOSED	2026-11-08T09:07:25Z	merged=-	by=Obtuse8053	ilmar-live/probe-20261108090721	ilmar permission probe (closed at once)
+#9	CLOSED	2026-11-08T08:11:15Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_8-9ea8ddd35bd5	add() subtracts instead of adding (11080810-c71148)
+#7	CLOSED	2026-11-08T08:10:42Z	merged=-	by=Obtuse8053	ilmar/Obtuse8053_ilmar-disposable_6-e590ea91b77d	add() subtracts instead of adding (11080810-186805)
+#4	CLOSED	2026-11-08T08:10:11Z	merged=-	by=Obtuse8053	ilmar-live/probe-20261108081006	ilmar permission probe (closed at once)
+#1	CLOSED	2026-11-07T21:25:47Z	merged=-	by=Obtuse8053	ilmar-live/probe-20261107212542	ilmar permission probe (closed at once)

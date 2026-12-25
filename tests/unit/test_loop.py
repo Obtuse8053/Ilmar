@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import io
+import os
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -26,11 +28,12 @@ import pytest
 from coordinator_support import BASE_FILES, REPO, ScriptedAgent, WorkspaceRuntime, policy, task
 from ilmar import cli_loop
 from ilmar.adapters.memory import InMemoryExecutionStore
+from ilmar.core import operator_requests
 from ilmar.core.components import AgentSandbox, Components, Target
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
-from ilmar.core.starts import StartLimits, start_log_path
+from ilmar.core.starts import StartLimits, read_starts, start_log_path
 from ilmar.domain.budget import Suspension, SuspensionReason
 from ilmar.domain.changes import RepositoryIdentity
 from ilmar.domain.events import Actor, ActorKind, EventContext
@@ -232,7 +235,8 @@ ANY_RATE = StartLimits(min_interval_seconds=0)
 
 def loop(world: dict[str, Any], *, passes: int = 1, mode: str = "supervised",
          limits: StartLimits = ANY_RATE,
-         between: Callable[[Path], None] | None = None) -> tuple[int, str]:  # fmt: skip
+         between: Callable[[Path], None] | None = None,
+         environ: dict[str, str] | None = None) -> tuple[int, str]:  # fmt: skip
     """``between(config)`` runs right before the second check, after one pass."""
     stop = threading.Event()
     seen = [0]
@@ -253,7 +257,7 @@ def loop(world: dict[str, Any], *, passes: int = 1, mode: str = "supervised",
     try:
         code = cli_loop.run(config(world, mode), now=lambda: NOW, stop=stop,
                             builder=builder(world), boot_id=lambda: "boot-1", limits=limits,
-                            out=io.StringIO(), err=err)  # fmt: skip
+                            environ=environ or {}, out=io.StringIO(), err=err)  # fmt: skip
     finally:
         world["scm"].repository_identity = real
     return code, err.getvalue()
@@ -420,6 +424,31 @@ def worked_beyond(world: dict[str, Any], *known: str) -> bool:
                for e in world["store"].events())  # fmt: skip
 
 
+# -- supervision is off by default (ADR-0043 §3) --------------------------------------
+
+
+def test_under_systemd_the_loop_refuses_while_supervision_is_off(world: dict[str, Any]) -> None:
+    code, err = loop(world, environ={"INVOCATION_ID": "0123456789abcdef"})
+    assert code == 3  # never restarted by the unit
+    assert "[supervisor] enabled is not true" in err
+    assert not worked(world)
+    # The start is on record before the refusal: a supervisor that restarts
+    # exit 3 anyway is still bounded by the log.
+    records = read_starts(start_log_path(world["tmp"] / "state" / "coordinator"))
+    assert len(records) == 1
+
+
+def test_every_refused_start_is_still_counted(world: dict[str, Any]) -> None:
+    """A supervisor that restarts exit 3 anyway does no work, and every one of
+    its starts is on record for the start log's limits."""
+    for count in (1, 2, 3):
+        code, _ = loop(world, environ={"INVOCATION_ID": "x"})
+        assert code == 3
+        records = read_starts(start_log_path(world["tmp"] / "state" / "coordinator"))
+        assert len(records) == count
+    assert not worked(world)
+
+
 # -- the Gate 1 trial (ADR-0041) ----------------------------------------------------------
 
 TERMS = TrialTerms(
@@ -545,6 +574,82 @@ def test_the_spending_cap_counts_reservations_made_under_the_trial(
     gate(world, TrialAuthorized(replace(TERMS, max_spend_micros=1_500_000), NOW))
     code, err = trial_loop(world, passes=5)  # 1 USD per attempt: only one fits
     assert (code, "spending cap" in err) == (3, True)
+
+
+def leave_request(world: dict[str, Any], kind: str, **values: Any) -> Callable[[Path], None]:
+    """What ``ilmar gate end-trial`` or ``ilmar suspend`` does while the loop holds
+    the lock (ADR-0047 §1), run between two checks of a live loop."""
+
+    def submit(_: Path) -> None:
+        layout = WorkspaceLayout.under(world["tmp"] / "state")
+        inbox = operator_requests.open_operator_inbox(layout, create=True)
+        try:
+            operator_requests.submit(inbox, kind, "bob", now=NOW, **values)
+        finally:
+            os.close(inbox)
+
+    return submit
+
+
+def test_an_end_trial_request_stops_a_running_trial_loop(world: dict[str, Any]) -> None:
+    """#168: revocation reaches the running loop, which then stops with exit 3."""
+    gate(world, TrialAuthorized(TERMS, NOW))
+    code, err = trial_loop(world, passes=3, between=leave_request(world, "end-trial", trial=1))
+    assert code == 3
+    assert "operator request: end-trial by bob" in err
+    assert "applied (trial #1)" in err
+    assert "revoked" in err
+    (trial,) = world["store"].trial_records()
+    assert trial.revoked_by == "bob"
+    assert not (world["tmp"] / "state" / "coordinator" / "requests" / "operator"
+                / "end-trial.json").exists()  # fmt: skip
+
+
+def test_a_suspend_request_stops_a_running_trial_loop(world: dict[str, Any]) -> None:
+    gate(world, TrialAuthorized(TERMS, NOW))
+    code, err = trial_loop(world, passes=3,
+                           between=leave_request(world, "suspend", note="look at it"))  # fmt: skip
+    assert code == 78
+    assert "operator request: suspend by bob" in err
+    held = world["store"].suspension()
+    assert held == Suspension(SuspensionReason.OPERATOR, NOW, "look at it")
+
+
+def test_a_pending_request_ends_the_wait_between_passes() -> None:
+    """ADR-0047 §3: a request is noticed within a slice, not after the whole wait."""
+    stop = threading.Event()
+    checks = [0]
+    asked = [0]
+
+    def check() -> tuple[int, str] | None:
+        checks[0] += 1
+        return (3, "revoked") if checks[0] == 2 else None
+
+    def pending() -> bool:
+        asked[0] += 1
+        return True
+
+    started = time.monotonic()
+    code = run_loop(check=check, run_pass=lambda: 0, poll_interval=60, stop=stop,
+                    report=lambda _: None, pending=pending, slice_seconds=0.01)  # fmt: skip
+    assert (code, checks[0], asked[0]) == (3, 2, 1)
+    assert time.monotonic() - started < 5  # not the 60-second poll interval
+
+
+def test_without_anything_pending_the_whole_interval_is_waited() -> None:
+    stop = threading.Event()
+    asked = [0]
+
+    def pending() -> bool:
+        asked[0] += 1
+        if asked[0] == 4:
+            stop.set()
+        return False
+
+    code = run_loop(check=lambda: None, run_pass=lambda: 0, poll_interval=0.05, stop=stop,
+                    report=lambda _: None, pending=pending, slice_seconds=0.01)  # fmt: skip
+    assert code == 0
+    assert asked[0] >= 4
 
 
 def test_a_permanent_loop_ignores_a_trial(world: dict[str, Any]) -> None:

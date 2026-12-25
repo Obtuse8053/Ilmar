@@ -579,6 +579,9 @@ def test_the_configuration_names_variables_and_is_valid(tmp_path: Path) -> None:
     config = load_config(path)
     assert config.state_dir == state
     assert config.limits.max_attempts == 3
+    # The crash drill's retry waits out the backoff in one short sleep (#174).
+    assert config.limits.retry_backoff_base_seconds == 1
+    assert config.limits.retry_backoff_max_seconds == 1
 
 
 def test_the_child_environment_carries_exactly_two_credentials() -> None:

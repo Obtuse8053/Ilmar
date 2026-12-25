@@ -27,7 +27,8 @@ from ilmar.domain.errors import ConfigError
 DIRECTORY_VARIABLE = "CREDENTIALS_DIRECTORY"
 MAX_BYTES = 16 * 1024
 _NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,254}$")
-_READ = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+# O_NONBLOCK: opening a FIFO never waits for a writer; it is then refused.
+_READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 
 
 def read_credentials(names: Iterable[str], *, environ: Mapping[str, str]) -> dict[str, str]:

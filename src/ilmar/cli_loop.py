@@ -25,17 +25,18 @@ Order, each step fail closed:
 from __future__ import annotations
 
 import hashlib
+import os
 import signal
 import sys
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from ilmar.adapters.registry import build
 from ilmar.config import IlmarConfig, load_config
-from ilmar.core import kill_switch
+from ilmar.core import kill_switch, operator_requests
 from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
 from ilmar.core.layout import WorkspaceLayout
@@ -97,7 +98,8 @@ def run(
     stop: threading.Event | None = None,
     builder: Callable[[IlmarConfig], Any] = build,
     boot_id: Callable[[], str] | None = None,
-    limits: StartLimits = StartLimits(),  # noqa: B008 - immutable defaults
+    limits: StartLimits | None = None,
+    environ: Mapping[str, str] | None = None,
     out: Any = None,
     err: Any = None,
 ) -> int:
@@ -120,11 +122,20 @@ def run(
     try:
         layout.coordinator_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         breach = account_start(
-            layout.coordinator_root, now=now(), boot_id=(boot_id or _boot_id)(), limits=limits
-        )
+            layout.coordinator_root, now=now(), boot_id=(boot_id or _boot_id)(),
+            limits=limits or start_limits(config),
+        )  # fmt: skip
     except (StartLogError, OSError) as exc:
         print(f"error: the start log is unusable; nothing started: {exc}", file=err)
         return int(ExitCode.SUSPENDED)
+    if under_systemd(os.environ if environ is None else environ) and not config.supervisor.enabled:
+        # ADR-0043 §3: supervision is off by default. The start is on record; a
+        # supervisor never restarts exit 3.
+        print("error: started by systemd, but [supervisor] enabled is not true: supervisor "
+              "restarts are off (ADR-0043); nothing started. If you started it by hand, your "
+              "terminal inherited INVOCATION_ID from systemd: unset it first.",
+              file=err)  # fmt: skip
+        return int(ExitCode.CONFIGURATION)
     try:
         components = builder(config)
     except ConfigError as exc:
@@ -154,8 +165,35 @@ def run(
                     components.execution_store = TrialAdmissionStore(store, cap)
             coordinator = make_coordinator(config, components, ownership, now)
             engaged = kill_switch.checker(config.budget.kill_switch_file if config.budget else None)
+            inbox = _operator_inbox(components.layout, err)
+
+            def apply_requests() -> tuple[int, str] | None:
+                """ADR-0047 §3: a person's requests, applied by this owner under its
+                fence before the check that then acts on them."""
+                if inbox is None:
+                    return None
+                try:
+                    applied = operator_requests.apply_pending(
+                        store, ownership, inbox, instance_id=components.instance_id, now=now
+                    )
+                except (FencingError, OwnershipConflictError) as exc:
+                    return 3, f"ownership lost: {exc}"
+                except (LedgerIntegrityError, OSError) as exc:
+                    return 3, f"an operator request could not be applied: {exc}"
+                for outcome in applied:
+                    print(f"operator request: {outcome.describe()}", file=err)
+                return None
+
+            def pending() -> bool:
+                try:
+                    waiting = inbox is not None and operator_requests.pending(inbox)
+                except OSError:
+                    waiting = True  # let the check look, and fail closed there
+                return waiting or engaged()
 
             def check() -> tuple[int, str] | None:
+                if (refused := apply_requests()) is not None:
+                    return refused
                 try:
                     live: RepositoryIdentity | str = components.source_control.repository_identity(
                         components.target.repository
@@ -199,10 +237,15 @@ def run(
                 print(report.summary, file=out)
                 return int(report.code)
 
-            return run_loop(
-                check=check, run_pass=run_pass, poll_interval=config.autonomy.poll_interval_seconds,
-                stop=stop, report=lambda line: print(line, file=err),
-            )  # fmt: skip
+            try:
+                return run_loop(
+                    check=check, run_pass=run_pass,
+                    poll_interval=config.autonomy.poll_interval_seconds,
+                    stop=stop, report=lambda line: print(line, file=err), pending=pending,
+                )  # fmt: skip
+            finally:
+                if inbox is not None:
+                    os.close(inbox)
 
 
 def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
@@ -227,6 +270,16 @@ def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
                     executions=executions, spent_micros=spent, reserve_micros=reserve)  # fmt: skip
 
 
+def _operator_inbox(layout: WorkspaceLayout, err: Any) -> int | None:
+    """The inbox for a person's requests (ADR-0047), created if missing. An unsafe
+    inbox is reported and ignored, as ADR-0025 does: nothing in it is applied."""
+    try:
+        return operator_requests.open_operator_inbox(layout, create=True)
+    except (operator_requests.UnsafeInboxError, OSError) as exc:
+        print(f"warning: the operator request inbox is ignored: {exc}", file=err)
+        return None
+
+
 def configuration_digest(path: Path) -> str:
     """``sha256:<hex>`` of the configuration file's bytes, or why it cannot be read.
     The loop never reloads its configuration: any difference stops it."""
@@ -245,6 +298,22 @@ def _suspend_restart_loop(store: Any, ownership: Ownership, breach: str, at: dat
     except LedgerIntegrityError:
         if store.suspension() is None:
             raise
+
+
+def start_limits(config: IlmarConfig) -> StartLimits:
+    """The start log's limits, from ``[supervisor]`` (ADR-0043 §2)."""
+    policy = config.supervisor
+    return StartLimits(
+        min_interval_seconds=policy.min_interval_seconds, per_hour=policy.per_hour,
+        per_day=policy.per_day, backoff_max_seconds=policy.backoff_max_seconds,
+        cooldown_seconds=policy.cooldown_seconds,
+    )  # fmt: skip
+
+
+def under_systemd(environ: Mapping[str, str]) -> bool:
+    """Whether systemd started this process: it sets ``INVOCATION_ID`` for every
+    unit it runs. Another supervisor is not detected (ADR-0043, Consequences)."""
+    return bool(environ.get("INVOCATION_ID"))
 
 
 def _boot_id() -> str:

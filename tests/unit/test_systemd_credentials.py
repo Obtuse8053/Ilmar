@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -127,6 +128,13 @@ def test_a_directory_in_place_of_a_file_is_refused(directory: Path) -> None:
     (directory / "SUBDIR").mkdir(mode=0o700)
     with pytest.raises(ConfigError, match=r"cannot be opened|not a regular file"):
         read_credentials(["SUBDIR"], environ=env(directory))
+
+
+def test_a_fifo_is_refused_without_waiting_for_a_writer(directory: Path) -> None:
+    directory.chmod(0o700)
+    os.mkfifo(directory / "PIPE", 0o400)
+    with pytest.raises(ConfigError, match="not a regular file"):
+        read_credentials(["PIPE"], environ=env(directory))
 
 
 @pytest.mark.parametrize("name", ["..", ".", "../escape", "a/b", "", "-leading-dash"])

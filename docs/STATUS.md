@@ -66,6 +66,11 @@ spend settlement (ADR-0039), the secret scan (#110) and the runtime limits
 (#90, awaiting its acceptance audit). What remains is evidence the maintainer
 collects (see #93).
 
+Done so far: the cap-enforcement test passed on 2026-11-28 (change log).
+Its billing is settled by a free read after 2026-11-29 21:26 UTC. Next: the
+supervised trial run (`ilmar run --loop --trial`, ADR-0041), once #132 is
+merged and the remaining hard gates below are met.
+
 Hard gates that stay in force:
 - the real-Podman coordinator-SIGKILL test in #90, which Gate 1 also needs;
 - a passed pinned-version live test and a reviewed, recorded stream fixture
@@ -78,6 +83,24 @@ Hard gates that stay in force:
 
 ## Change log
 
+- 2026-11-28: **Gate 1 cap-enforcement test passed** (#93, run 46191429190,
+  `refusal-handled-by-ilmar`; record on #93, comment 7246026821).
+  - The capped `ilmar-cap-test` workspace was past its USD 1.00 limit, and
+    Anthropic refused its key with HTTP 400, `invalid_request_error`: "You
+    have reached your specified workspace API usage limits".
+  - Ilmar's real coordinator ran the pinned Claude Code (2.1.318) on
+    ilmar-disposable 17. The refusal was classified `provider-refused`, the
+    execution failed, and `provider-cap` was written in the same commit.
+    `ilmar budget` and a second pass both exited 78, with no new attempt, no
+    container and no PR.
+  - The test sent no paid request, and the cost report shows no change; the
+    billing is settled only by a free read after 2026-11-29 21:26 UTC.
+  - Earlier attempts and their fixes: #160 (Ilmar's path), #161 (CLI
+    arguments), #163 (image references, label listing, event codes), #162
+    and #164 (one reviewed retry each). The first drill (run 46153946879)
+    reached no refusal: the Console limit acted minutes late.
+  - The free gateway-compat run 46187802705 confirmed the same
+    classification with a stand-in API.
 - 2026-11-14: **#124, #125 and #126 merged.** C1 re-run on Claude Code 2.1.318
   passed with strict admission (run 43567969214, recorded on #111).
   - **P5 part 2b submitted: gateway spend settlement** (#127, ADR-0039,

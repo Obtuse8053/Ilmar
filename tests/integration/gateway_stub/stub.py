@@ -9,18 +9,34 @@ pinned Claude Code sends through a plain-HTTP ``ANTHROPIC_BASE_URL``.
 Usage: ``python3 stub.py <port> <log file> <expected token> [<bind address>]``.
 The bind address defaults to ``127.0.0.1``; the separate-sidecar test runs it
 on the host's own address, as the provider the gateway forwards to.
+
+If a file named ``refuse-cap`` is next to the log file, every model request
+is refused as the real API refused the capped workspace in the Gate 1 test
+(#93): HTTP 400, ``invalid_request_error``, the workspace usage-limit message.
 Standard library only.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 PORT, LOG, TOKEN = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 BIND = sys.argv[4] if len(sys.argv) > 4 else "127.0.0.1"
+REFUSE_CAP = os.path.join(os.path.dirname(os.path.abspath(LOG)), "refuse-cap")
+CAP_REFUSAL = json.dumps(
+    {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "You have reached your specified workspace API usage limits. "
+            "You will regain access on 2026-12-01 at 00:00 UTC.",
+        },
+    }
+).encode()
 SERVER_TOOL_PREFIXES = ("web_search", "web_fetch", "code_execution", "bash_2", "text_editor_2")
 
 
@@ -158,7 +174,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         model = str(shape["model"] or "stub")
         path = self.path.split("?")[0]
-        if path.endswith("/count_tokens"):
+        if os.path.exists(REFUSE_CAP) and path.startswith("/v1/messages"):
+            self._send(400, CAP_REFUSAL, "application/json")
+        elif path.endswith("/count_tokens"):
             self._send(200, b'{"input_tokens": 10}', "application/json")
         elif path.endswith("/v1/messages"):
             if shape["stream"]:
