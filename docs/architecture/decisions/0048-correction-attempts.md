@@ -115,3 +115,10 @@ gone, its spend settled and its verdict on record.
 2. The limits: default 0, at most 2, 16 KiB per check?
 3. Before or after Gate 2? Recommended: build it now, off, and switch it on in
    supervised mode first. It needs no paid run to test.
+
+## Revisit when
+
+- Supervised runs show how often a correction succeeds, and what it costs.
+- A correction weakens a check and the review rule does not flag it.
+- Self-hosting (Gate 3) is planned: a correction on Ilmar's own code may need
+  stricter limits.
