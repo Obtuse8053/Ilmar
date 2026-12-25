@@ -1,0 +1,14 @@
+{
+  "agent_sandboxes": [
+    "ilmar-live-11291553-b6f-xb1f83bc2d8b4-1",
+    "ilmar-live-11291553-b6f-xb1f83bc2d8b4-2"
+  ],
+  "at": "2026-11-29T15:54:34.440427+00:00",
+  "attempts": 2,
+  "hosts_contacted": [
+    "api.anthropic.com"
+  ],
+  "killed_after_seconds_of_agent_work": 2.0,
+  "pull_request": "https://github.com/Obtuse8053/ilmar-disposable/pull/36",
+  "run": "11291553-b6f221"
+}
