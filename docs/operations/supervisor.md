@@ -92,13 +92,58 @@ development container run 255) cannot encrypt user-scoped credentials. On
 those hosts, keep `source = "environment"` and run Ilmar by hand, which is
 how Mode 1 runs anyway.
 
+## The Gate 2 rehearsal (ADR-0046)
+
+Gate 2 needs evidence of unattended running, which Ilmar otherwise refuses. A
+rehearsal allows it for a while, on the disposable repository only, within limits
+a person states. It is a trial (ADR-0041), never a gate record.
+
+It costs money: the agent makes real requests, up to the limits you give.
+
+1. **Gate 1 must be recorded** and unrevoked, for the same repository ID and agent
+   version.
+2. **Comment on #96** as the maintainer, naming the repository ID, the expiry and
+   every limit.
+3. **Configure it.** Keep `[autonomy] mode = "supervised"`, set up the gateway
+   (`ilmar.example.toml`, ADR-0044), and add:
+
+   ```toml
+   [supervisor]
+   enabled = true
+   rehearsal = true
+   ```
+
+   With `rehearsal = true`, only `ilmar run --loop --trial` does any work: the
+   permanent loop and `ilmar run --once` exit 3.
+4. **Authorize it.** Every option is required; there are no defaults.
+
+   ```sh
+   ilmar gate rehearsal --config <file> --as <you> \
+     --repository-id <id> --repository <owner/name> --agent-version <x.y.z> \
+     --expires-in 48h --max-executions 10 --max-spend-usd 5 --max-restarts 6 \
+     --workspace-cap-usd 10 --supervisor systemd --disposable \
+     --authorization https://github.com/Obtuse8053/Ilmar/issues/96#issuecomment-<n>
+   ```
+
+   `--max-restarts` counts every start of the loop while the rehearsal is in
+   force, **the first one included**, and also starts that were refused. A retry
+   after a crash counts as an execution today (#169), so leave some to spare.
+5. **Add `--trial`** to the unit's `ExecStart`, and start the unit yourself.
+6. **Afterwards**, remove `--trial` and both settings, and disable the unit.
+
+It ends by itself: at its expiry, or when its starts, executions or spending are
+used up, the loop exits 3, which the unit never restarts. To end it sooner, use
+`ilmar gate end-trial`; to stop at once, use the kill switch. Revoking the Gate 1
+record ends it too.
+
 ## How restarts are bounded
 
 Restarts are bounded twice, and the two bounds are independent of each other.
 
 **Supervision is off by default** (ADR-0043 §3). Under systemd, `ilmar run
 --loop` exits 3 (never restarted) unless `[supervisor] enabled = true`. That
-setting is refused until a Mode 2 gate exists, so do not enable the unit yet.
+setting is refused until a Mode 2 gate exists, except for a Gate 2 rehearsal
+(above), so do not enable the unit for anything else yet.
 
 **1. systemd's own limits.** These are set in the unit:
 - `Restart=on-failure`, with a delay that grows from `RestartSec=2min` to
@@ -139,6 +184,8 @@ replaced.
 - **A broken log:** if the log is unreadable, unwritable or malformed, Ilmar
   exits 78 and starts nothing. This includes a record cut off by a crash.
   Inspect the file, remove the broken line and start again.
+- **How long records are kept:** at least 72 hours, so a rehearsal's starts are
+  all still counted at its end.
 - **Manual runs:** `ilmar run --once` writes no record.
 
 ## Resuming after a restart loop

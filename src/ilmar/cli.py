@@ -169,6 +169,10 @@ def _run_once(path: Path) -> int:
     """One coordinator pass. Exit codes: 0 success, 1 failure, 2 blocked, 3 configuration."""
     try:
         config = load_config(path)
+        if config.supervisor.rehearsal:  # ADR-0046 §3: lifted for the trial loop alone
+            raise ConfigError(
+                "[supervisor] rehearsal = true runs only with `ilmar run --loop --trial` (ADR-0046)"
+            )
         config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         components = build(config)
     except ConfigError as exc:

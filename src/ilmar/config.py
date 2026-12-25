@@ -131,11 +131,16 @@ class Autonomy:
 class Supervisor:
     """``[supervisor]`` (ADR-0043): restarts by an outside supervisor (systemd).
 
-    Off by default, and it cannot be turned on yet: supervisor restarts belong
-    to Mode 2, which needs its own gate (#96). The limits may only be made
-    stricter than these defaults; loosening one needs a new ADR."""
+    Off by default, and it can be turned on only for a Gate 2 rehearsal: other
+    supervisor restarts belong to Mode 2, which needs its own gate (#96). The
+    limits may only be made stricter than these defaults; loosening one needs a
+    new ADR."""
 
     enabled: bool = False
+    rehearsal: bool = False
+    """ADR-0046 §3: this configuration is for a Gate 2 rehearsal. It lets
+    ``enabled`` and the gateway route load in ``supervised`` mode, and then only
+    ``ilmar run --loop --trial``, with a rehearsal in force, does any work."""
     min_interval_seconds: float = 60.0
     backoff_max_seconds: float = 3600.0
     cooldown_seconds: float = 21600.0
@@ -246,10 +251,20 @@ def parse_config(
     if config.autonomy.mode == "supervised":
         self_target = _table(data, "verification", "[verification]").get("self_repository")
         _check_supervised(config, self_target=self_target is True)
-    if config.supervisor.enabled and config.autonomy.mode not in SUPERVISOR_MODES:
+    if config.supervisor.rehearsal and config.autonomy.mode != "supervised":
+        raise ConfigError(
+            f"[supervisor] rehearsal = true is not available in mode {config.autonomy.mode!r}: "
+            'a Gate 2 rehearsal runs under every rule of "supervised" (ADR-0046)'
+        )
+    if (
+        config.supervisor.enabled
+        and not config.supervisor.rehearsal
+        and config.autonomy.mode not in SUPERVISOR_MODES
+    ):
         raise ConfigError(
             f"[supervisor] enabled = true is not available in mode {config.autonomy.mode!r}: "
-            "supervisor restarts need Mode 2 and its gate (ADR-0043)"
+            "supervisor restarts need Mode 2 and its gate (ADR-0043), or a Gate 2 rehearsal "
+            "(ADR-0046)"
         )
     return config
 
@@ -277,10 +292,13 @@ _SUPERVISOR_FLOORS: dict[str, tuple[float, float]] = {
 
 def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
     """ADR-0043 §2: every limit may only be stricter than its default."""
-    _reject_unknown(raw, {"enabled", *_SUPERVISOR_FLOORS}, "[supervisor]")
+    _reject_unknown(raw, {"enabled", "rehearsal", *_SUPERVISOR_FLOORS}, "[supervisor]")
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("[supervisor] enabled must be true or false")
+    rehearsal = raw.get("rehearsal", False)
+    if not isinstance(rehearsal, bool):
+        raise ConfigError("[supervisor] rehearsal must be true or false")
     defaults = Supervisor()
     values: dict[str, float | int] = {}
     for key, (low, high) in _SUPERVISOR_FLOORS.items():
@@ -308,7 +326,7 @@ def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
             "[supervisor] cooldown_seconds must be at least backoff_max_seconds and its "
             f"default of {defaults.cooldown_seconds:g} (only stricter; ADR-0043)"
         )
-    return Supervisor(enabled=enabled, **values)  # type: ignore[arg-type]
+    return Supervisor(enabled=enabled, rehearsal=rehearsal, **values)  # type: ignore[arg-type]
 
 
 def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:

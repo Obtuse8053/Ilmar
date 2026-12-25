@@ -381,7 +381,7 @@ def test_a_chain_older_than_a_day_keeps_its_backoff(tmp_path: Path) -> None:
     for _ in range(8):  # a full chain, one an hour, over the cap
         assert start(tmp_path, minute, limits) is None
         minute += 60
-    minute += 2 * 24 * 60  # beyond the daily window, inside the cooldown
+    minute += 4 * 24 * 60  # beyond every window (a rehearsal's 72 hours too), inside the cooldown
     assert start(tmp_path, minute, limits) is None
     assert len(read_starts(start_log_path(tmp_path))) == limits.chain_depth + 1
     found = start(tmp_path, minute + 59, limits)  # the cap still holds: one hour

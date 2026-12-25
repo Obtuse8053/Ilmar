@@ -30,6 +30,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import sys
 from collections.abc import Callable
@@ -51,11 +52,15 @@ from ilmar.domain.errors import (
 from ilmar.domain.events import Actor, ActorKind, EventContext
 from ilmar.domain.gates import (
     GATED_MODES,
+    REHEARSAL_KIND,
+    REHEARSAL_MAX_RESTARTS,
+    REHEARSAL_SUPERVISORS,
     TRIAL_MAX_DURATION,
     GateChange,
     GateEvidence,
     GateRecorded,
     GateRevoked,
+    RehearsalTerms,
     TrialAuthorized,
     TrialRevoked,
     TrialTerms,
@@ -78,9 +83,12 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         "trial", help="authorize a bounded, expiring loop trial for the Gate 1 run (ADR-0041)"
     )
     end = actions.add_parser("end-trial", help="revoke the trial authorization")
-    for parser in (record, revoke, show, trial, end):
+    rehearsal = actions.add_parser(
+        "rehearsal", help="authorize a bounded, expiring Gate 2 rehearsal under a supervisor "
+        "(ADR-0046); every limit must be given")  # fmt: skip
+    for parser in (record, revoke, show, trial, end, rehearsal):
         parser.add_argument("--config", required=True, help="the configuration file")
-    for parser in (trial, end):
+    for parser in (trial, end, rehearsal):
         parser.add_argument(
             "--as",
             dest="actor",
@@ -88,26 +96,41 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
             metavar="NAME",
             help="who, recorded with the event (a short lower-case label)",
         )
-    trial.add_argument(
-        "--repository-id",
-        required=True,
-        type=int,
-        help="the disposable repository's immutable GitHub ID",
-    )
-    trial.add_argument("--repository", required=True, help="its owner/name today")
-    trial.add_argument("--agent-version", required=True, help="the exact x.y.z to run")
-    trial.add_argument("--max-executions", required=True, type=int, help="at most 20")
-    trial.add_argument(
-        "--max-spend-usd",
-        required=True,
-        type=float,
-        help="reservations and charges under the trial, in USD",
-    )
+    for parser in (trial, rehearsal):
+        parser.add_argument(
+            "--repository-id",
+            required=True,
+            type=int,
+            help="the disposable repository's immutable GitHub ID",
+        )
+        parser.add_argument("--repository", required=True, help="its owner/name today")
+        parser.add_argument("--agent-version", required=True, help="the exact x.y.z to run")
+        parser.add_argument("--max-executions", required=True, type=int, help="at most 20")
+        parser.add_argument(
+            "--max-spend-usd",
+            required=True,
+            type=float,
+            help="reservations and charges under the trial, in USD",
+        )
+        parser.add_argument("--disposable", action="store_true", required=True,
+                            help="you confirm the repository is dedicated and disposable, with "
+                            "no credentials in its content, history or workflows")  # fmt: skip
     trial.add_argument("--hours", required=True, type=float, help="until expiry; at most 72")
     trial.add_argument("--purpose", required=True, help="the Gate 1 issue or comment URL")
-    trial.add_argument("--disposable", action="store_true", required=True,
-                       help="you confirm the repository is dedicated and disposable, with "
-                       "no credentials in its content, history or workflows")  # fmt: skip
+    rehearsal.add_argument("--authorization", required=True, metavar="URL",
+                           help="the maintainer's comment on #96 naming the repository ID, the "
+                           "expiry and every limit")  # fmt: skip
+    rehearsal.add_argument("--expires-in", required=True, type=_hours, dest="hours",
+                           metavar="HOURS",
+                           help="until expiry, such as 48h; at most 72h")  # fmt: skip
+    rehearsal.add_argument("--max-restarts", required=True, type=int,
+                           help="starts of the loop while it is in force, the first one "
+                           f"included; 1 to {REHEARSAL_MAX_RESTARTS}")  # fmt: skip
+    rehearsal.add_argument("--workspace-cap-usd", required=True, type=float,
+                           help="the provider workspace's spend cap, "
+                           "as you verified it")  # fmt: skip
+    rehearsal.add_argument("--supervisor", required=True, choices=REHEARSAL_SUPERVISORS,
+                           help="you installed this supervisor's unit yourself")  # fmt: skip
     for parser in (record, revoke):
         parser.add_argument(
             "--as",
@@ -140,6 +163,13 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     record.add_argument("--gate1", required=True, help="the Gate 1 record (#93)")  # fmt: skip
 
 
+def _hours(text: str) -> float:
+    """``48h``: a bare number is refused, so nobody means minutes or days by it."""
+    if not re.fullmatch(r"\d{1,3}(\.\d{1,2})?h", text):
+        raise argparse.ArgumentTypeError("give hours, such as 48h")
+    return float(text[:-1])
+
+
 def run(
     args: argparse.Namespace,
     *,
@@ -163,7 +193,7 @@ def run(
         return CONFIGURATION
     at = now()
     gate: GateChange
-    if args.gate_command == "trial":
+    if args.gate_command in ("trial", "rehearsal"):
         try:
             terms = _terms(args, config, at)
         except ValueError as exc:
@@ -221,11 +251,13 @@ def run(
             close()
     if isinstance(gate, TrialAuthorized):
         t = gate.terms
-        print(f"authorized: trial for repository {t.repository_id} ({t.repository}), agent "
+        what = "trial" if t.rehearsal is None else "Gate 2 rehearsal"
+        print(f"authorized: {what} for repository {t.repository_id} ({t.repository}), agent "
               f"{t.agent_version}, at most {t.max_executions} execution(s) and "
               f"{t.max_spend_micros / 1_000_000:.2f} USD, until {t.expires_at.isoformat()}, "
-              f"by {args.actor}. Only `ilmar run --loop --trial` accepts it; it is not a gate "
-              "record and authorizes nothing else.", file=out)  # fmt: skip
+              f"{_rehearsal_text(t)}by {args.actor}. Only `ilmar run --loop --trial` "
+              "accepts it; it is not a gate record and authorizes nothing else.",
+              file=out)  # fmt: skip
     elif isinstance(gate, TrialRevoked):
         print("revoked: the trial authorization (no loop was running)", file=out)
     elif isinstance(gate, GateRecorded):
@@ -333,14 +365,37 @@ def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> Trial
         raise ValueError("--max-spend-usd may not exceed the attested provider cap")
     if spend < config.budget.limits.reserve_micros:
         raise ValueError("--max-spend-usd is below one attempt's reservation")
+    rehearsing = args.gate_command == "rehearsal"
     if not 0 < args.hours <= TRIAL_MAX_DURATION.total_seconds() / 3600:
-        raise ValueError("--hours must be more than 0 and at most 72")
+        flag = "--expires-in" if rehearsing else "--hours"
+        raise ValueError(f"{flag} must be more than 0 and at most 72")
+    rehearsal = None
+    if rehearsing:
+        if not math.isfinite(args.workspace_cap_usd):
+            raise ValueError("--workspace-cap-usd must be finite")
+        cap = round(args.workspace_cap_usd * 1_000_000)
+        if cap > config.budget.provider_cap_attested_micros:
+            raise ValueError(
+                "--workspace-cap-usd may not exceed [budget] provider_cap_attested_usd"
+            )
+        if spend > cap:
+            raise ValueError("--max-spend-usd may not exceed --workspace-cap-usd")
+        rehearsal = RehearsalTerms(args.max_restarts, cap, args.supervisor)
     return TrialTerms(
         repository_id=args.repository_id, repository=args.repository,
         agent_version=args.agent_version, max_executions=args.max_executions,
         max_spend_micros=spend, starts_at=at, expires_at=at + timedelta(hours=args.hours),
-        purpose=args.purpose,
+        purpose=args.authorization if rehearsing else args.purpose, rehearsal=rehearsal,
     )  # fmt: skip
+
+
+def _rehearsal_text(terms: TrialTerms) -> str:
+    """A rehearsal's further terms, for a person to read; nothing for another trial."""
+    r = terms.rehearsal
+    if r is None:
+        return ""
+    return (f"at most {r.max_restarts} start(s) under {r.supervisor}, workspace cap "
+            f"{r.workspace_cap_micros / 1_000_000:.2f} USD, ")  # fmt: skip
 
 
 def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
@@ -368,11 +423,13 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
     for t in trials:
         state = (f"revoked {t.revoked_at.isoformat()} by {t.revoked_by}"
                  if t.revoked_at is not None else "unrevoked")  # fmt: skip
-        print(f"trial #{t.seq} {state}: repository {t.terms.repository_id} "
+        kind = "" if t.terms.rehearsal is None else f" ({REHEARSAL_KIND})"
+        print(f"trial #{t.seq}{kind} {state}: repository {t.terms.repository_id} "
               f"({t.terms.repository}), agent {t.terms.agent_version}, "
               f"{t.terms.max_executions} execution(s), {t.terms.max_spend_micros} micro-USD, "
               f"{t.terms.starts_at.isoformat()} to {t.terms.expires_at.isoformat()}, "
-              f"by {t.authorized_by}; for {t.terms.purpose}", file=out)  # fmt: skip
+              f"{_rehearsal_text(t.terms)}by {t.authorized_by}; for {t.terms.purpose}",
+              file=out)  # fmt: skip
     if not records:
         print("no gate records", file=out)
     for r in records:

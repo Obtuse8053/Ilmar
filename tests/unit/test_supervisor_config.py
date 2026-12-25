@@ -90,3 +90,37 @@ def test_looser_or_inconsistent_limits_are_refused(looser: dict[str, Any], messa
 def test_malformed_values_are_refused(bad: dict[str, Any]) -> None:
     with pytest.raises(ConfigError, match=r"\[supervisor\]"):
         parsed(**bad)
+
+
+# -- the Gate 2 rehearsal (ADR-0046 §3) -----------------------------------------------------
+
+
+def supervised(**supervisor: Any) -> Any:
+    ports: dict[str, Any] = {port: {"kind": "fake"} for port in PORT_NAMES}
+    ports["agent_runner"]["options"] = {"expected_version": "2.1.318"}
+    return parse_config(
+        {
+            "adapters": ports,
+            "limits": {"max_concurrent_executions": 1},
+            "autonomy": {"mode": "supervised", "repository_id": 7},
+            "budget": {"daily_usd": 5, "monthly_usd": 10, "reserve_per_execution_usd": 1,
+                       "provider_cap_attested_usd": 10, "kill_switch_file": "/run/KILL"},
+            "verification": {"image": "localhost/verify:1", "commands": [
+                {"name": "tests", "job": "unit", "argv": ["pytest"]}]},
+            "supervisor": supervisor,
+        },
+        base_dir=BASE,
+    )  # fmt: skip
+
+
+def test_a_rehearsal_lets_supervision_load_in_supervised_mode_only() -> None:
+    assert supervised(enabled=True, rehearsal=True).supervisor.enabled is True
+    assert supervised().supervisor.rehearsal is False
+    with pytest.raises(ConfigError, match="need Mode 2"):
+        supervised(enabled=True)
+    with pytest.raises(ConfigError, match="need Mode 2"):
+        supervised(enabled=True, rehearsal=False)
+    with pytest.raises(ConfigError, match=r"rehearsal = true is not available in mode 'manual'"):
+        parsed(rehearsal=True)
+    with pytest.raises(ConfigError, match="rehearsal must be true or false"):
+        supervised(rehearsal="yes")

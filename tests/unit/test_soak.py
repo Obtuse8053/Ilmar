@@ -55,7 +55,15 @@ from ilmar.domain.budget import BudgetLimits, Suspension, SuspensionReason
 from ilmar.domain.changes import ChangeRequestState
 from ilmar.domain.events import Actor, ActorKind, Event, EventContext
 from ilmar.domain.execution import ExecutionState
-from ilmar.domain.gates import GateEvidence, GateRecorded
+from ilmar.domain.gates import (
+    REHEARSAL_MAX_RESTARTS,
+    TRIAL_MAX_DURATION,
+    GateEvidence,
+    GateRecorded,
+    RehearsalTerms,
+    TrialAuthorized,
+    TrialTerms,
+)
 from ilmar.domain.ledger import Commit
 from ilmar.domain.workspace import NetworkPolicy
 
@@ -117,6 +125,8 @@ class World:
     )
     plan: list[tuple[AgentOutcome, dict[str, str]]] = field(default_factory=list)
     log: list[str] = field(default_factory=list)
+    rehearsal: bool = False
+    """Run as a Gate 2 rehearsal (ADR-0046): ``--trial``, supervised, via the gateway."""
     decodes: list[int] = field(default_factory=lambda: [0])
     per_check: list[float] = field(default_factory=list)
     """Events decoded per loop check, one entry per working lifetime (#147)."""
@@ -143,6 +153,8 @@ class World:
         adapters += (
             '[adapters.agent_runner]\nkind = "fake"\noptions = { expected_version = "2.1.318" }\n'
         )
+        if self.rehearsal:
+            adapters += "[supervisor]\nenabled = true\nrehearsal = true\n"
         path = self.tmp / "ilmar.toml"
         path.write_text(CONFIG.format(
             state=self.state, repo_id=REPO_ID, daily=DAILY_USD, monthly=MONTHLY_USD,
@@ -157,8 +169,9 @@ class World:
             source_control=self.scm, container_runtime=WorkspaceRuntime(),
             agent_runner=ScriptedAgent(plan=list(self.plan) or [(AgentOutcome.COMPLETED, EDIT)]),
             execution_store=self.store,
-            agent_sandbox=AgentSandbox("localhost/agent:1", NetworkPolicy.ALLOWLIST,
-                                       ("api.example",)),
+            agent_sandbox=AgentSandbox("localhost/agent:1", NetworkPolicy.GATEWAY, ())
+            if self.rehearsal
+            else AgentSandbox("localhost/agent:1", NetworkPolicy.ALLOWLIST, ("api.example",)),
             target=Target(REPO, "main"), verification=policy(),
         )  # fmt: skip
 
@@ -245,7 +258,8 @@ def lifetime(w: World, *, passes: int, during: Callable[[int], None] | None = No
     decoded = w.decodes[0]
     try:
         code = cli_loop.run(w.config_path(), now=lambda: w.now, stop=stop, builder=w.build,
-                            boot_id=lambda: "boot-1", limits=StartLimits(),
+                            boot_id=lambda: "boot-1", limits=StartLimits(), trial=w.rehearsal,
+                            environ={"INVOCATION_ID": "soak"} if w.rehearsal else {},
                             out=io.StringIO(), err=io.StringIO())  # fmt: skip
     finally:
         w.scm.repository_identity = real  # type: ignore[method-assign]
@@ -373,6 +387,51 @@ def test_an_unattended_soak_keeps_every_invariant(world: World) -> None:
     """The default soak: the harness also verifies the whole chain after every pass."""
     lifetimes = int(os.environ.get("ILMAR_SOAK_LIFETIMES", "24"))
     soak(world, lifetimes, int(os.environ.get("ILMAR_SOAK_SEED", "1")))
+
+
+def test_a_rehearsal_soak_ends_by_itself(world: World) -> None:
+    """ADR-0046: the same loop under a rehearsal, restarted by a supervisor through
+    faults. Every invariant holds, and once the rehearsal's starts are used up every
+    further start exits 3 and does no work, with nobody acting."""
+    world.rehearsal = True
+    terms = TrialTerms(
+        repository_id=REPO_ID, repository="someone/ilmar-disposable", agent_version="2.1.318",
+        max_executions=20, max_spend_micros=100_000_000, starts_at=world.now,
+        expires_at=world.now + TRIAL_MAX_DURATION,
+        purpose="https://github.com/Obtuse8053/Ilmar/issues/96#issuecomment-1",
+        rehearsal=RehearsalTerms(REHEARSAL_MAX_RESTARTS, 100_000_000, "systemd"),
+    )  # fmt: skip
+    with world.human() as owner:
+        world.store.commit(owner.fence, Commit(gate=TrialAuthorized(terms, world.now)),
+                           context=world.context(owner))  # fmt: skip
+    faults = ("none", "agent-failure", "rate-limited", "kill-switch", "provider-cap")
+    suspended = 0
+    for number in range(REHEARSAL_MAX_RESTARTS):
+        fault = faults[number % len(faults)]
+        world.plan = [(OUTCOMES.get(fault, AgentOutcome.COMPLETED), EDIT)]
+
+        def during(n: int, fault: str = fault) -> None:
+            if fault == "kill-switch" and n == 1:
+                world.kill_file.write_text("stop")
+
+        code = lifetime(world, passes=1, during=during)
+        check_invariants(world, code)
+        if code == 78:
+            suspended += 1
+            world.kill_file.unlink(missing_ok=True)
+            if try_resume(world, provider_cap=True) is not None:  # the day's budget is used up
+                next_day(world)
+                assert try_resume(world, provider_cap=True) is None
+        world.clock[0] += timedelta(hours=2)
+    assert suspended, "the schedule must exercise suspensions"
+    assert world.now < terms.expires_at, "the starts run out first, not the time"
+    before = len(all_executions(world))
+    assert before
+    for _ in range(2):
+        assert lifetime(world, passes=1) == 3
+        world.clock[0] += timedelta(hours=2)
+    assert len(all_executions(world)) == before
+    assert len(world.store.gate_records()) == 1  # nothing recorded by itself
 
 
 @pytest.mark.events_unchecked  # verified every 25 lifetimes instead of every pass

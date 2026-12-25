@@ -543,8 +543,8 @@ GATEWAY_MODES = ("manual",)
 def _check_gateway(
     config: IlmarConfig, sandbox: AgentSandbox, networks: frozenset[NetworkPolicy], runtime: str
 ) -> None:
-    """ADR-0044: the gateway on both sides or neither, in manual mode only, with a
-    budget whose attested provider cap stays the backstop."""
+    """ADR-0044: the gateway on both sides or neither, in manual mode or for a Gate 2
+    rehearsal (ADR-0046) only, with a budget whose attested provider cap stays the backstop."""
     wanted = sandbox.network is NetworkPolicy.GATEWAY
     if NetworkPolicy.GATEWAY in networks and not wanted:
         raise ConfigError(
@@ -553,7 +553,7 @@ def _check_gateway(
         )
     if not wanted:
         return
-    if config.autonomy.mode not in GATEWAY_MODES:
+    if config.autonomy.mode not in GATEWAY_MODES and not config.supervisor.rehearsal:
         raise ConfigError(
             f"the model gateway is not available in mode {config.autonomy.mode!r}: only in "
             f"{', '.join(GATEWAY_MODES)} until Mode 2's own decision (ADR-0044)"

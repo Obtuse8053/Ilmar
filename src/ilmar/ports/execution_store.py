@@ -27,7 +27,7 @@ from ilmar.domain.errors import (
 )
 from ilmar.domain.events import Event, EventContext, EventType
 from ilmar.domain.execution import Execution, ExecutionState, Transition
-from ilmar.domain.gates import GateRecord, TrialRecord
+from ilmar.domain.gates import GateRecord, TrialAuthorized, TrialRecord, rehearsal_blocker
 from ilmar.domain.ledger import (
     Commit,
     Fence,
@@ -403,6 +403,7 @@ def check_trial(
     changes: Commit,
     *,
     trial: Callable[[int], TrialRecord | None],
+    gates: Callable[[], Sequence[GateRecord]],
     created_since: Callable[[datetime], int],
     charged_since: Callable[[datetime], int],
 ) -> None:
@@ -416,7 +417,13 @@ def check_trial(
     * Executions created since the trial started, with this commit's, stay
       within ``max_executions``.
     * Money reserved or charged since the trial started, with this commit's
-      charges, stays within ``max_spend_micros``."""
+      charges, stays within ``max_spend_micros``.
+    * A Gate 2 rehearsal still has its Gate 1 record (ADR-0046 §1). Writing one
+      without it is refused here too, with ``LedgerIntegrityError``."""
+    if isinstance(changes.gate, TrialAuthorized):
+        blocker = rehearsal_blocker(changes.gate.terms, gates())
+        if blocker is not None:
+            raise LedgerIntegrityError(blocker)
     cap = changes.trial
     if cap is None:
         return
@@ -427,6 +434,8 @@ def check_trial(
     record = trial(cap.trial_seq)
     if record is None or record.revoked_at is not None or not cap.matches(record):
         refuse(f"trial {cap.trial_seq} is revoked, missing or not the one authorized")
+    if record is not None and (blocker := rehearsal_blocker(record.terms, gates())) is not None:
+        refuse(blocker)
     created = [t for e, t in changes.created if not e.state.is_terminal]
     admitting = created + [t for _, t in changes.applied if t.to_state in _ADMITTING]
     for transition in admitting:
