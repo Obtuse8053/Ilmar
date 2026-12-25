@@ -242,7 +242,10 @@ second terminal:
        rm /var/tmp/ilmar-gate1-KILL
        ilmar resume --config ~/.config/ilmar/ilmar.gate1.toml --as <you>
 
-   Restart the loop.
+   Restart the loop. The interrupted execution is retried only if the trial has
+   an execution to spare: today the restarted loop counts it as used, so with
+   `--max-executions 1` it stops at once with exit 3 (#169). Give the trial at
+   least one more execution than you plan to run.
 2. **Revocation.**
 
        ilmar gate end-trial --config ~/.config/ilmar/ilmar.gate1.toml --as <you>
