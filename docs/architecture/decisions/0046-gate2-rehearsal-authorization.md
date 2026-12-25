@@ -1,10 +1,11 @@
 # ADR-0046: A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts
 
 - Status: Proposed
-- Date: 2026-11-16, revised 2026-11-17 after review
+- Date: 2026-11-16, revised 2026-11-17 after review and 2026-12-25 (Gate 1
+  recorded; ADR-0047)
 - Depends on: ADR-0040 (gate records), ADR-0041 (trial authorization),
   ADR-0043 (restart backoff, Proposed), ADR-0044 (gateway configuration,
-  Proposed)
+  Proposed), ADR-0047 (requests to a running loop, Proposed)
 - Issues: #96 (Gate 2), #95 (restarts), #111 (gateway)
 
 ## Context and problem
@@ -87,6 +88,10 @@ none has a default, and the command refuses if any is missing:
 
 **Revocation.** `ilmar gate end-trial` revokes it, like any trial:
 
+- a running loop holds the instance lock, so the command leaves a request that
+  the loop applies (ADR-0047). This matters more here than for Gate 1: nobody
+  watches the loop. The kill switch does not depend on the loop reading an
+  inbox, and stays the immediate stop;
 - it takes effect at the next check, at the latest at the next admission;
   a pass already admitted finishes under Ilmar's ordinary limits and the
   next start exits 3;
@@ -153,6 +158,11 @@ Everything else is unchanged:
 - Bad: the operator edits the unit's `ExecStart` to add `--trial` for the
   rehearsal, and removes it afterwards. The loop refuses to run if it is
   missing, so a forgotten edit fails safe.
+
+- Bad: a crash uses up more than a restart. An attempt interrupted by a crash
+  is retried after the restart, and today that retry also counts against
+  `max_executions` (#169). A rehearsal that plans crashes needs executions to
+  spare, or #169 decided first.
 
 ## Tests required
 

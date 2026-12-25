@@ -21,6 +21,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -1349,6 +1350,32 @@ def crash_scenario(tmp_path: Path, name: str, switch: Switch, label: str) -> lis
     crashed.exit()
     recover(world)
     return check(world)
+
+
+# ``Worker.lost_claim`` compares the observation with every event of its pass.
+READS_A_WHOLE_EXECUTION = {"lost_claim"}
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_a_pass_asks_only_for_the_event_types_it_uses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """ADR-0045 (#147): decoding an execution's whole history at every safe point
+    makes a pass slower with every event it writes."""
+    typed: set[str] = set()
+    whole: set[str] = set()
+    real = SQLiteExecutionStore.events
+
+    def recording(self: SQLiteExecutionStore, **kwargs: Any) -> Any:
+        if kwargs.get("execution_id") is not None:
+            caller = sys._getframe(1).f_code.co_name
+            (whole if kwargs.get("types") is None else typed).add(caller)
+        return real(self, **kwargs)
+
+    monkeypatch.setattr(SQLiteExecutionStore, "events", recording)
+    scenario_points(tmp_path, name)
+    assert typed, "no narrow read was seen: the recorder is not in place"
+    assert whole <= READS_A_WHOLE_EXECUTION
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))

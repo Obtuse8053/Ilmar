@@ -32,6 +32,7 @@ from integration.podman_support import (
     PODMAN,
     identity_of,
     make_workspace,
+    per_worker,
     podman,
     remove_everything,
     require,
@@ -42,7 +43,14 @@ pytestmark = pytest.mark.integration
 KEY = "sk-ant-integration-test-not-real"
 OWNER = ResourceOwner(instance_id="it", execution_id="claude", attempt=1, token="tok-claude")
 FAKE = ".ilmar-fake"
-NAMES = tuple(f"ilmar-it-claude-{s.value.replace('_', '-')}" for s in AgentScenario)
+SPREAD_OVER_WORKERS = True  # every container name is this worker's own
+
+
+def container(scenario: AgentScenario) -> str:
+    return per_worker(f"ilmar-it-claude-{scenario.value.replace('_', '-')}")
+
+
+NAMES = tuple(container(s) for s in AgentScenario)
 
 
 @pytest.fixture(autouse=True)
@@ -77,7 +85,7 @@ class TestClaudeCodeRunnerOnRealPodman(AgentRunnerContract):
         return ClaudeCodeRunner(api_key=KEY, settings=settings())
 
     def arrange(self, scenario: AgentScenario) -> tuple[ContainerRuntime, ContainerHandle]:
-        name = f"ilmar-it-claude-{scenario.value.replace('_', '-')}"
+        name = container(scenario)
         remove_everything(name)
         workspace = make_workspace(self._layout, f"claude-{len(self._workspaces)}")
         fake = workspace / FAKE
@@ -154,7 +162,7 @@ def test_another_credential_route_refuses_before_claude_runs_on_real_podman(
     """ADR-0029 §5: the real probe in a real sandbox finds a route set by the
     container's own environment or by project settings, and Claude Code never
     starts."""
-    name = "ilmar-it-claude-route"
+    name = per_worker("ilmar-it-claude-route")
     remove_everything(name)
     workspace = make_workspace(layout, "claude-route")
     fake = workspace / FAKE

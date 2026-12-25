@@ -1,0 +1,16 @@
+{
+  "agent_sandboxes": [
+    "ilmar-live-11291552-e17-x04d3e8fc1c5d-1"
+  ],
+  "at": "2026-11-29T15:53:37.256305+00:00",
+  "attempts": 1,
+  "candidate": "0af23a3caf7684ee84c3663b09f8902a0464545d",
+  "claude_code_version": "2.1.318",
+  "claude_image_digest": "sha256:a95ec3d526b0a6ceea93f9c44ebf7060b9131afccb5927de86e399f255c8aa1a",
+  "hosts_contacted": [
+    "api.anthropic.com"
+  ],
+  "pull_request": "https://github.com/Obtuse8053/ilmar-disposable/pull/34",
+  "run": "11291552-e17810",
+  "seconds": 38
+}

@@ -16,11 +16,14 @@ from __future__ import annotations
 
 import contextlib
 import enum
+import io
 import os
+import selectors
 import shutil
 import socket
 import subprocess
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +42,13 @@ REQUIRED = os.environ.get("ILMAR_TEST_PODMAN_REQUIRED") == "1"
 PODMAN = shutil.which("podman")
 
 Sandbox = tuple[PodmanRuntime, ContainerHandle]
+
+
+def per_worker(name: str) -> str:
+    """``name``, made this pytest-xdist worker's own. A file whose tests are spread
+    over workers (``SPREAD_OVER_WORKERS``, conftest.py) uses it for every container."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    return f"{name}-{worker}" if worker else name
 
 
 def require(*needs: tuple[str, object]) -> None:
@@ -64,6 +74,33 @@ def remove_everything(*names: str) -> None:
         for container in (name, f"{name}-egress"):
             podman("rm", "--force", "--time", "0", container, check=False)
         podman("network", "rm", "--force", f"{name}-net", check=False)
+
+
+def wait_for_line(
+    child: subprocess.Popen[bytes], prefix: str, *, timeout: float
+) -> tuple[str | None, list[str]]:
+    """The child's first output line starting with ``prefix``, or ``None`` if it ends or
+    ``timeout`` seconds pass first; and every line read.
+
+    The child needs ``bufsize=0``. A buffered stream may take several lines at once and
+    return one: ``select`` then sees an empty pipe while the wanted line is waiting.
+    """
+    assert child.stdout is not None
+    assert not isinstance(child.stdout, io.BufferedReader), "start the child with bufsize=0"
+    seen: list[str] = []
+    deadline = time.monotonic() + timeout
+    with selectors.DefaultSelector() as selector:
+        selector.register(child.stdout, selectors.EVENT_READ)
+        while time.monotonic() < deadline:
+            if not selector.select(timeout=min(1.0, timeout)):
+                continue
+            line = child.stdout.readline()
+            if not line:
+                break
+            seen.append(line.decode(errors="replace").rstrip())
+            if seen[-1].startswith(prefix):
+                return seen[-1], seen
+    return None, seen
 
 
 def make_workspace(layout: WorkspaceLayout, execution: str = "exec-1") -> Path:
