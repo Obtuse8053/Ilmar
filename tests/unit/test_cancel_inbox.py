@@ -156,8 +156,13 @@ def _directory(root: Path) -> None:
 def _socket(root: Path) -> None:
     import socket
 
-    with socket.socket(socket.AF_UNIX) as server:
-        server.bind(str(box(root) / FINAL))
+    # Through a descriptor: a pytest-xdist worker's tmp_path is too long for AF_UNIX.
+    directory = os.open(box(root), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"/proc/self/fd/{directory}/{FINAL}")
+    finally:
+        os.close(directory)
 
 
 def _group_readable(root: Path) -> None:

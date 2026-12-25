@@ -36,7 +36,7 @@ jobs:
       - name: Type check
         run: mypy
       - name: Test
-        run: pytest
+        run: pytest -n auto --dist worksteal
       - name: Validate example configuration
         run: ilmar config validate ilmar.example.toml
 
@@ -44,9 +44,34 @@ jobs:
     # Real rootless Podman: the ContainerRuntime contract, the ADR-0011 sandbox
     # profile (#5) and the §9 network suite with the egress proxy (#40).
     # ILMAR_TEST_PODMAN_REQUIRED turns a skip into a failure.
-    name: Podman sandbox (integration)
+    # Split over separate runners, because the tests share container names and
+    # owners. The parts take about equally long; test_ci_podman_job.py checks
+    # that every Podman test file is in exactly one of them.
+    name: Podman sandbox (${{ matrix.part }})
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: runtime
+            tests: >-
+              tests/integration/test_podman_runtime.py
+              tests/integration/test_podman_egress.py
+              tests/integration/test_podman_gateway.py
+              tests/integration/test_podman_gateway_crash.py
+          - part: agent
+            tests: >-
+              tests/integration/test_claude_code_podman.py
+              tests/integration/test_sealed_paths_podman.py
+          - part: coordinator
+            tests: >-
+              tests/integration/test_sigkill_podman.py
+              tests/integration/test_coordinator_podman.py
+              tests/integration/test_podman_credentials.py
+              tests/integration/test_recovery_podman.py
+              tests/integration/test_verification_podman.py
+              tests/integration/test_registry_podman.py
     env:
       ILMAR_TEST_PODMAN_IMAGE: docker.io/library/alpine:3.20
       ILMAR_TEST_PODMAN_PROXY_IMAGE: docker.io/library/python:3.12-alpine
@@ -88,20 +113,7 @@ jobs:
       - name: Let the tests bind self-hosted targets on ports 53, 80 and 443
         run: sudo sysctl -w net.ipv4.ip_unprivileged_port_start=0
       - name: Podman integration tests
-        run: >-
-          pytest -m integration -v -rs
-          tests/integration/test_podman_runtime.py
-          tests/integration/test_podman_egress.py
-          tests/integration/test_claude_code_podman.py
-          tests/integration/test_verification_podman.py
-          tests/integration/test_registry_podman.py
-          tests/integration/test_coordinator_podman.py
-          tests/integration/test_recovery_podman.py
-          tests/integration/test_podman_credentials.py
-          tests/integration/test_sigkill_podman.py
-          tests/integration/test_sealed_paths_podman.py
-          tests/integration/test_podman_gateway.py
-          tests/integration/test_podman_gateway_crash.py
+        run: pytest -m integration -v -rs ${{ matrix.tests }}
 
   licenses:
     name: Dependency licenses
