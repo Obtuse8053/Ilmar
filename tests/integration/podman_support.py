@@ -41,6 +41,13 @@ PODMAN = shutil.which("podman")
 Sandbox = tuple[PodmanRuntime, ContainerHandle]
 
 
+def per_worker(name: str) -> str:
+    """``name``, made this pytest-xdist worker's own. A file whose tests are spread
+    over workers (``SPREAD_OVER_WORKERS``, conftest.py) uses it for every container."""
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    return f"{name}-{worker}" if worker else name
+
+
 def require(*needs: tuple[str, object]) -> None:
     missing = [what for what, present in needs if not present]
     if missing:

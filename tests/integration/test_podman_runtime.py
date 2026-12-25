@@ -60,6 +60,7 @@ from integration.podman_support import (
     identity_of,
     inside,
     make_workspace,
+    per_worker,
     podman,
     remove_everything,
     require,
@@ -70,7 +71,10 @@ from integration.podman_support import (
 
 pytestmark = pytest.mark.integration
 
-NAMES = (NAME, NAME + "-other", "ilmar-it-profile", "ilmar-it-open")
+SPREAD_OVER_WORKERS = True  # every container name is this worker's own
+PROFILE = per_worker("ilmar-it-profile")
+OPEN = per_worker("ilmar-it-open")
+NAMES = (NAME, NAME + "-other", PROFILE, OPEN)
 SENTINEL = "ilmar-sentinel-must-not-leak"
 
 
@@ -171,7 +175,7 @@ def sandbox(layout: WorkspaceLayout, monkeypatch: pytest.MonkeyPatch) -> Iterato
     spec = ContainerSpec(
         image=IMAGE,
         host_workspace=workspace,
-        name="ilmar-it-profile",
+        name=PROFILE,
         owner=OWNER,
         workspace_identity=identity_of(workspace),
         env={"ILMAR_ALLOWED": "yes"},
@@ -252,7 +256,7 @@ def test_missing_images_are_never_pulled(layout: WorkspaceLayout) -> None:
     spec = ContainerSpec(
         image="localhost/ilmar-does-not-exist:0",
         host_workspace=workspace,
-        name="ilmar-it-profile",
+        name=PROFILE,
         owner=OWNER,
         workspace_identity=identity_of(workspace),
     )
@@ -335,7 +339,7 @@ def test_the_same_probe_reaches_the_target_without_isolation(layout: WorkspaceLa
         ContainerSpec(
             image=IMAGE,
             host_workspace=workspace,
-            name="ilmar-it-open",
+            name=OPEN,
             owner=OWNER,
             workspace_identity=identity_of(workspace),
             network=NetworkPolicy.UNRESTRICTED,
