@@ -310,17 +310,24 @@ def _read_gateway_policy(path: Path, options: Options) -> str:
     """The attested prices: a trusted file, parsed exactly as the sidecar will."""
     from ilmar.adapters.podman import gateway_admission
 
-    try:
-        info = os.stat(path, follow_symlinks=False)
+    try:  # checked and read through one descriptor; O_NONBLOCK: never wait on a FIFO
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as error:
         raise options.error("gateway_policy", f"cannot be read: {error.strerror}") from None
-    if not stat.S_ISREG(info.st_mode):
-        raise options.error("gateway_policy", "must be a regular file")
-    if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_uid not in {os.geteuid(), 0}:
-        raise options.error(
-            "gateway_policy", "must be owned by this user or root and writable by nobody else"
-        )
-    text = path.read_text(encoding="utf-8")
+    with os.fdopen(fd, "rb") as file:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise options.error("gateway_policy", "must be a regular file")
+        if info.st_mode & (stat.S_IWGRP | stat.S_IWOTH) or info.st_uid not in {os.geteuid(), 0}:
+            raise options.error(
+                "gateway_policy", "must be owned by this user or root and writable by nobody else"
+            )
+        try:
+            text = file.read().decode("utf-8")
+        except OSError as error:
+            raise options.error("gateway_policy", f"cannot be read: {error.strerror}") from None
+        except UnicodeDecodeError:
+            raise options.error("gateway_policy", "is not UTF-8 text") from None
     try:
         gateway_admission.policy_from_json(text)
     except (ValueError, TypeError, KeyError) as error:

@@ -821,6 +821,45 @@ def test_a_policy_others_can_write_is_refused(tmp_path: Path, tools: dict[str, s
     assert "writable by nobody else" in plan_error(raw, tmp_path)
 
 
+def test_a_policy_that_is_not_a_readable_text_file_is_refused(
+    tmp_path: Path, tools: dict[str, str]
+) -> None:
+    raw = gateway_data(tools, tmp_path)
+    policy = Path(options(raw, "container_runtime")["gateway_policy"])
+    policy.write_bytes(b"\xff\xfe{}")
+    assert "not UTF-8" in plan_error(raw, tmp_path)
+    real = tmp_path / "real.json"
+    policy.rename(real)
+    policy.symlink_to(real)
+    assert "cannot be read" in plan_error(raw, tmp_path)
+    policy.unlink()
+    os.mkfifo(policy, 0o600)
+    assert "must be a regular file" in plan_error(raw, tmp_path)
+
+
+def test_the_policy_is_checked_and_read_as_one_file(
+    tmp_path: Path, tools: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replacing the path after the check changes nothing: the checked file is read."""
+    raw = gateway_data(tools, tmp_path)
+    policy = Path(options(raw, "container_runtime")["gateway_policy"])
+    real_open = os.open
+    swapped: list[Any] = []
+
+    def open_then_swap(path: Any, *args: Any, **kwargs: Any) -> int:
+        fd = real_open(path, *args, **kwargs)
+        if Path(os.fsdecode(path)) == policy and not swapped:
+            swapped.append(path)
+            policy.unlink()
+            policy.write_text("{not json")
+            policy.chmod(0o666)
+        return fd
+
+    monkeypatch.setattr(os, "open", open_then_swap)
+    plan(config(raw, tmp_path))
+    assert swapped
+
+
 def test_the_gateway_route_takes_no_agent_key_or_base_url(
     tmp_path: Path, tools: dict[str, str]
 ) -> None:
