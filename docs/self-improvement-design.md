@@ -73,7 +73,11 @@ mapped to modules:
   authorization;
 - the protected-list module itself;
 - the loop's stop rules and the CLI commands that record human decisions
-  (`gate`, `resume`, `blocked`, `quarantine`).
+  (`gate`, `resume`, `blocked`, `quarantine`, `cancel`, `suspend`);
+- **both request inboxes**: the operator requests that revoke a trial or
+  suspend a running loop (ADR-0047, `core/operator_requests.py`) and the
+  cancellation inbox whose routines they share (ADR-0025). Whoever could
+  change how they are read could make Ilmar ignore a person's stop.
 
 **Initially also in the kernel** (**decided**, 2026-11-16): every
 credential operation, every policy (verification, protection, budget,
@@ -93,6 +97,8 @@ Everything else (other CLI output, docs, ordinary tests) is ordinary code.
 - **Import closure.** A kernel module may import only the standard library,
   `ilmar.domain` types the kernel lists, and other kernel modules. Otherwise
   a change to ordinary code could change kernel behaviour indirectly.
+  **This is necessary, not sufficient**: see "What import closure does not
+  stop" below.
 - **Exact listing.** Every module is either kernel or ordinary. A new module
   is kernel until the maintainer classifies it.
 - **Kernel tests are kernel.** The tests of kernel modules, contract suites,
@@ -100,6 +106,33 @@ Everything else (other CLI output, docs, ordinary tests) is ordinary code.
   protected, so Ilmar cannot weaken the tests that hold the kernel.
 - **The list can only grow without an ADR.** Narrowing it needs an ADR and a
   matching test change, as now.
+
+**What import closure does not stop.** It limits what the kernel imports. It
+does not limit what ordinary code does to the kernel, because both run in one
+Python process with the same rights. Ordinary code could still:
+
+- replace a kernel function or attribute at run time, or change a mutable
+  kernel object it was handed;
+- run code at import time, start a thread, or import by a computed name;
+- read the process's memory, environment, open files and the store;
+- change what gets installed or run: build settings, entry points,
+  dependencies, `__init__.py` files, start-up hooks.
+
+So the kernel ADR must also decide these:
+
+- **Packaging is kernel:** `pyproject.toml`, entry points, every
+  `__init__.py`, the lock and build files, and anything Python runs at
+  start-up.
+- **Static checks on ordinary code** (in `tests/architecture/`): no assignment
+  to or deletion of a kernel module's attributes, no dynamic import, `exec`,
+  `eval`, `ctypes` or `sys.modules` access, no import-time side effects, no
+  threads. They catch mistakes and simple attempts. **They are not a security
+  boundary**: Python can always be written around them.
+- **The real boundary is one of two.** Either a person reviews every line of
+  every ordinary change before it merges (the rule in every mode today), or
+  ordinary code runs in a separate process that holds no credential, no store
+  and no forge access. If human review is ever to be relaxed, the process
+  boundary must come first.
 
 **Alternative considered:** keep all of `src/ilmar/` protected and let Ilmar
 change only docs and tests. That is simpler, but it gives Ilmar almost
@@ -166,7 +199,8 @@ All must hold at once. Each maps to a test or a recorded check.
 | Tasks only from a person's `ilmar:ready` label | the task provider's claim rules (ADR-0026) |
 | Ilmar opens PRs and never merges | Mode 1 and 2 rules; branch protection (#28); an identity without merge rights |
 | Safety-kernel paths frozen for review | the protected-control check against the running release's list (ADR-0031) |
-| Kernel import closure | `tests/architecture/` (new, with the kernel ADR) |
+| Kernel import closure and the static checks on ordinary code | `tests/architecture/` (new, with the kernel ADR); not a security boundary on their own |
+| Every ordinary change read by a person before it merges | branch protection (#28); this is the boundary while kernel and ordinary code share a process |
 | Isolated execution | the sandbox (ADR-0014, ADR-0036): no network but the model route, no forge credential |
 | Spending | `[budget]`, the gateway (ADR-0037, ADR-0044) and the workspace cap |
 | Restarts | the start log, backoff (ADR-0043), never after 3 or 78 |

@@ -1,10 +1,10 @@
 # Gate 2 plan: from Gate 1 to unattended operation (proposal)
 
-*Proposed 2026-11-14, for the maintainer's approval.* Once approved, the
+*Proposed 2026-11-14, updated 2026-12-25; for the maintainer's approval.* Once approved, the
 order moves into `STATUS.md` and the issues. Work that needs no live
 credential comes first, so it can proceed while Gate 1 waits on manual steps.
 
-## Reconciliation: issues and ADRs against what has shipped
+## Reconciliation: issues and ADRs against what has shipped (as of 2026-11-14)
 
 These are recommendations only. Closing an issue or accepting an ADR is the
 maintainer's decision.
@@ -88,18 +88,19 @@ maintainer's decision.
 14. **#19:** self-hosting on a disposable copy of Ilmar. Then **#98**,
     Gate 3.
 
-## Progress (2026-11-16)
+## Progress (2026-12-25)
 
-| Step | PR / issue | State |
-| --- | --- | --- |
-| A1 safety fixes | #138 (gateway fail-closed and adversarial tests), #140 → #141 (restarts), #142 (credentials) | open, sensitive |
-| A2 gateway concurrency | #138 audit; `max_in_flight` defaults to 1 in #146 | decision pending |
-| A5 gateway wiring | #145 (ADR-0044) → #146 | open, sensitive; manual mode only |
-| A7 soak rehearsal | #148 (fake-provider soak) | open, test only |
-| Per-pass reads decode the whole event log | #147 | **found by the soak; Gate 2 blocker** |
-| A4 the Mode 2 mode | — | next ADR |
-| A3 gateway hardening (buffer cap, body timeout, header allow-list, network) | #111 | to do |
-| A6 provider-outage handling | — | to do; the soak covers refusals and rate limits |
+**Gate 1 is recorded** (#93, 2026-12-25). Done from the list above: A1
+(#138, #140 to #142), A2 (exactly one request at a time, ADR-0044), A5
+(#145, #146; manual mode only), A7 (#148) and #147.
+
+| Step | State |
+| --- | --- |
+| A3 gateway hardening (buffer cap, body timeout, header allow-list, egress network) | to do (#111) |
+| A4 the Mode 2 mode | to do; its evidence needs a rehearsal first (ADR-0046, Proposed) |
+| A6 provider-outage handling | to do; the soak covers refusals and rate limits |
+| B9 the gateway against the real API | needs a paid run and the maintainer's key |
+| B10 the soak run | needs ADR-0046 accepted and built, and an operator-installed supervisor |
 
 ## Gate 2 acceptance criteria (proposed for #96)
 
@@ -134,10 +135,9 @@ record's form (ADR-0040).
 7. **Human control:** every PR is left for a person. Every suspension's
    resume is a person's command, with the event in the log.
 
-## Recommended next PRs for approval, in order
+## Recommended next steps, in order
 
-1. #144 (Gate 1 command sheet; docs).
-2. #138, then #140 → #141, and #142 (sensitive).
-3. #145 → #146 (sensitive).
-4. #148 (test only).
-5. Then #147 and the Mode 2 ADR.
+1. A3, gateway hardening, and A6, provider-outage handling. No live
+   credential or decision is needed.
+2. The maintainer's decision on ADR-0046, then its implementation.
+3. B9, then B10, then the Mode 2 ADR and gate record.
