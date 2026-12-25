@@ -279,7 +279,7 @@ def read_validated(
         if fields is None:
             return None, problem
         if info.st_nlink == 2 and not _only_companion(fd, inbox, key, fields, info):
-            return None, "a hard link to the request from elsewhere"
+            return None, _EXTRA_LINK
     except OSError as error:
         return None, f"cannot read the request ({_code(error)})"
     finally:
@@ -359,7 +359,7 @@ def _check_file(info: os.stat_result, owner: int) -> str | None:
     if info.st_size > MAX_BYTES:
         return "the request is larger than 1 KiB"
     if info.st_nlink not in (1, 2):
-        return "a hard link to the request from elsewhere"
+        return _EXTRA_LINK
     return None
 
 
@@ -448,6 +448,9 @@ def _step(name: str) -> None:
     """A point between the protocol's steps; tests replace it to crash a submitter."""
 
 
+_EXTRA_LINK = "a hard link to the request from elsewhere"
+
+
 def submit(
     inbox: int,
     execution_id: str,
@@ -465,8 +468,10 @@ def submit(
     execution id or actor label."""
     if not _actor_ok(actor):
         raise ValueError("--as must be a short lower-case label, such as 'alice'")
-    for _ in range(_ATTEMPTS):
-        submission = _publish(inbox, execution_id, actor, now=now, uid=uid, new_id=new_id)
+    for attempt in range(1, _ATTEMPTS + 1):
+        submission = _publish(
+            inbox, execution_id, actor, now=now, uid=uid, new_id=new_id, last=attempt == _ATTEMPTS
+        )
         if submission is not None:
             return submission
     raise InvalidEntryError(f"the inbox entry for {execution_id} kept changing; try again")
@@ -483,10 +488,15 @@ def _publish(
     now: datetime,
     uid: int | None,
     new_id: Callable[[], str],
+    last: bool,
 ) -> Submission | None:
     """One attempt; ``None`` when nothing was published and the inbox changed under
     it (a standing entry was taken, or the temporary name was removed by the
-    coordinator), so the caller tries again."""
+    coordinator), so the caller tries again.
+
+    A second link can be the coordinator's: it renames a submitter's temporary name
+    to a private one before unlinking it. Only one that is still there on the
+    ``last`` attempt is refused."""
     request_id = new_id()
     fields = {
         "schema": SCHEMA,
@@ -501,7 +511,7 @@ def _publish(
         standing = read_cancel_request(inbox, execution_id, uid=uid)
         if standing.request is not None:
             return Submission(standing.request, created=False)
-        if standing.empty:
+        if standing.empty or (standing.problem == _EXTRA_LINK and not last):
             return None
         raise InvalidEntryError(
             f"the inbox holds an invalid entry for {execution_id} ({standing.problem}); the "
