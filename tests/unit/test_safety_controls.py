@@ -42,6 +42,7 @@ REQUIRED = [
     "scripts/live_ci.py",
     "images/claude-code/Containerfile",
     "deploy/systemd/ilmar.service",
+    "deploy/systemd/ilmar-podman.service",
     "src/ilmar/adapters/options.py",  # credentials
     "src/ilmar/adapters/claude_code/credential_route.py",
     "src/ilmar/core/secret_scan.py",

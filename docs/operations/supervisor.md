@@ -8,12 +8,23 @@
 
 ## Install
 
-Ilmar never installs or edits the unit. As the operator:
+Ilmar never installs or edits the units. As the operator, install both:
 
 ```sh
-install -m 0644 deploy/systemd/ilmar.service ~/.config/systemd/user/ilmar.service
+install -m 0644 -t ~/.config/systemd/user \
+  deploy/systemd/ilmar.service deploy/systemd/ilmar-podman.service
 systemctl --user daemon-reload
 ```
+
+`ilmar-podman.service` needs no further step: `ilmar.service` starts it before
+each of its own starts. It opens rootless Podman's session, which
+`ilmar.service` cannot do itself after a reboot, because its
+`NoNewPrivileges=yes` stops the setuid helper Podman needs for that (#202). It
+runs one fixed command and holds no credential. If it fails, Ilmar still starts
+and reports that Podman is unusable.
+
+For Ilmar to run without you logged in, your user's services must keep running:
+`loginctl enable-linger`.
 
 ## Credentials (systemd encrypted credentials)
 

@@ -81,6 +81,7 @@ REQUIRED = (
     "scripts/live_ci.py",
     "images/claude-code/Containerfile",
     "deploy/systemd/ilmar.service",
+    "deploy/systemd/ilmar-podman.service",
     "src/ilmar/config.py",
     "src/ilmar/domain/verification.py",
     "src/ilmar/domain/safety_controls.py",

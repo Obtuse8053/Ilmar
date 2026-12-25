@@ -241,6 +241,27 @@ def test_the_unit_reads_no_plaintext_credential_file() -> None:
     assert "secrets.env" not in (UNIT.parents[2] / "docs/operations/supervisor.md").read_text()
 
 
+def test_the_unit_opens_podmans_session_first_and_keeps_its_own_protection() -> None:
+    """#202: NoNewPrivileges stops the setuid helper rootless Podman needs once
+    per boot, so another unit runs Podman first. Only that unit goes without it."""
+    ilmar = unit()
+    helper = "ilmar-podman.service"
+    assert ilmar["Service"]["NoNewPrivileges"] == "yes"
+    assert helper in ilmar["Unit"]["After"].split()
+    assert helper in ilmar["Unit"]["Wants"].split()
+    # Required, a failing helper would stop Ilmar from ever starting or reporting.
+    assert not {"Requires", "BindsTo"} & set(ilmar["Unit"])
+    active = directives((UNIT.parent / helper).read_text())
+    # One fixed command, no credential, no environment, and run again at every
+    # start (a unit that stayed active would not be).
+    assert [line for line in active if not line.startswith("[")] == [
+        "Description=Open rootless Podman's session for Ilmar",
+        "Type=oneshot",
+        "ExecStart=/usr/bin/podman info --format rootless={{.Host.Security.Rootless}}",
+        "TimeoutStartSec=2min",
+    ]
+
+
 def seconds(span: str) -> float:
     """A systemd time span in the forms the unit uses: ``90s``, ``12min``, ``1h``, ``1d``."""
     for suffix, factor in (("min", 60), ("s", 1), ("h", 3600), ("d", 86400)):
