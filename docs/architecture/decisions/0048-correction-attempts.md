@@ -6,23 +6,24 @@
 - Issues: #14 (attempt handoff and legible verification output)
 - Would amend: ADR-0021 (failure table: `REJECTED_CHECKS_FAILED` is never
   retried), ADR-0022 (no attempt runs the agent after any attempt froze a
-  candidate), ADR-0018 (check output is kept only as a digest)
+  candidate: I3), ADR-0018 (of a check's output, only a digest and the last
+  error line are kept)
 
 ## Context and problem
 
 When Ilmar's own checks fail on a candidate, the execution ends as
 `verification-failed`. The agent never learns which check failed, and nothing
 tries again. A person has to read the evidence and start over, and even the
-evidence holds only a digest of the output.
+evidence holds only a digest of the output and its last error line.
 
 A failing test is the most common and most useful feedback there is. Without
 it, Ilmar finishes only the tasks its agent gets right the first time.
 Self-improvement depends on this more than on any other single step.
 
 #14 asks to give a retry the failing output. That cannot be built as written:
-no retry follows a failed check. The rule is deliberate. ADR-0022 forbids
-running the agent after a freeze, so that a crash can never mix a frozen
-candidate with a still-running agent. Changing it needs this decision.
+no retry follows a failed check. The rule is deliberate: ADR-0021 calls a
+failed check deterministic, and ADR-0022's invariant I3 forbids running the
+agent after any attempt froze a candidate. Changing it needs this decision.
 
 ## Considered options
 
@@ -38,7 +39,9 @@ candidate with a still-running agent. Changing it needs this decision.
    sandbox, workspace, reservation and candidate are all new. Only two things
    carry over: the rejected change, and a bounded extract of the output.
 
-## Proposed decision
+## Decision
+
+Proposed, not in force until the maintainer accepts it.
 
 ### 1. When
 
@@ -77,7 +80,7 @@ candidate with a still-running agent. Changing it needs this decision.
 - A candidate that changes tests is still marked for human review.
 - People merge.
 
-### 5. ADR-0022's guarantee, restated
+### 5. ADR-0022's I3, restated
 
 The agent never runs **in an attempt** after that attempt froze a candidate.
 Before a correction starts, the previous attempt's sandboxes must be confirmed
