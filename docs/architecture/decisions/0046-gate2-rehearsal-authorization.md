@@ -5,7 +5,7 @@
   recorded; ADR-0047)
 - Depends on: ADR-0040 (gate records), ADR-0041 (trial authorization),
   ADR-0043 (restart backoff, Proposed), ADR-0044 (gateway configuration,
-  Proposed), ADR-0047 (requests to a running loop, Proposed)
+  Proposed), ADR-0047 (requests to a running loop)
 - Issues: #96 (Gate 2), #95 (restarts), #111 (gateway)
 
 ## Context and problem
