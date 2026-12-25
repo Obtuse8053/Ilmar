@@ -98,7 +98,7 @@ maintainer's decision.
 | --- | --- |
 | A3 gateway hardening (buffer cap, body timeout, header allow-list, egress network) | to do (#111) |
 | A4 the Mode 2 mode | to do; its evidence needs a rehearsal first (ADR-0046, built, not yet run) |
-| A6 provider-outage handling | to do; the soak covers refusals and rate limits |
+| A6 provider-outage handling | done (#193); the soak covers outages, refusals and rate limits |
 | B9 the gateway against the real API | needs a paid run and the maintainer's key |
 | B10 the soak run | needs a person to authorize the rehearsal (ADR-0046, built) and install the supervisor |
 
@@ -137,7 +137,7 @@ record's form (ADR-0040).
 
 ## Recommended next steps, in order
 
-1. A3, gateway hardening, and A6, provider-outage handling. No live
-   credential or decision is needed.
+1. A3, gateway hardening, and A6, provider-outage handling: done, except the
+   sidecar's own egress network (#111, point 5).
 2. ADR-0046, the Gate 2 rehearsal: accepted and built; not yet run.
 3. B9, then B10, then the Mode 2 ADR and gate record.

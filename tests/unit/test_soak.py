@@ -104,12 +104,13 @@ argv = ["pytest"]
 timeout_seconds = 600
 {adapters}
 """
-FAULTS = ("none", "none", "agent-failure", "provider-cap", "rate-limited", "kill-switch",
-          "operator", "quiet-day")  # fmt: skip
+FAULTS = ("none", "none", "agent-failure", "provider-cap", "rate-limited", "outage",
+          "kill-switch", "operator", "quiet-day")  # fmt: skip
 OUTCOMES = {
     "agent-failure": AgentOutcome.FAILED,
     "provider-cap": AgentOutcome.PROVIDER_REFUSED,
     "rate-limited": AgentOutcome.RATE_LIMITED,
+    "outage": AgentOutcome.PROVIDER_UNAVAILABLE,
 }
 EDIT = {"src/app.py": "print('fixed')\n"}
 
@@ -307,6 +308,9 @@ def check_invariants(w: World, code: int) -> None:
     assert len(in_progress) <= 1, in_progress
     merged = [r for r in w.scm._change_requests.values() if r.state is ChangeRequestState.MERGED]
     assert merged == []  # Mode 1: Ilmar never merges
+    lost = [e for e in all_executions(w) if e.state is ExecutionState.FAILED
+            and (e.last_error or "").endswith("provider was unavailable")]  # fmt: skip
+    assert all(e.attempt == 3 for e in lost), lost  # never before its attempts are used
 
 
 def suspended_does_no_work(w: World) -> None:
@@ -324,6 +328,8 @@ def operate(w: World, rng: random.Random, number: int) -> None:
     fault = rng.choice(FAULTS)
     w.log.append(f"{number}: {fault}")
     w.plan = [(OUTCOMES.get(fault, AgentOutcome.COMPLETED), EDIT), (AgentOutcome.COMPLETED, EDIT)]
+    if fault == "outage":  # for this whole lifetime, whatever is tried
+        w.plan = [(AgentOutcome.PROVIDER_UNAVAILABLE, {})] * 20
     if fault == "quiet-day":
         next_day(w)
         return
@@ -387,6 +393,30 @@ def test_an_unattended_soak_keeps_every_invariant(world: World) -> None:
     """The default soak: the harness also verifies the whole chain after every pass."""
     lifetimes = int(os.environ.get("ILMAR_SOAK_LIFETIMES", "24"))
     soak(world, lifetimes, int(os.environ.get("ILMAR_SOAK_SEED", "1")))
+
+
+def test_an_outage_never_uses_up_the_backlog(world: World) -> None:
+    """#193: a day-long outage, with a supervisor that keeps restarting the loop. It
+    costs two attempts and no task; after the resume the same tasks are finished."""
+    down = [(AgentOutcome.PROVIDER_UNAVAILABLE, dict[str, str]())] * 50
+    for _ in range(12):
+        world.plan = list(down)
+        check_invariants(world, lifetime(world, passes=3))
+        world.clock[0] += timedelta(hours=2)
+    held = world.store.suspension()
+    assert held is not None
+    assert held.reason is SuspensionReason.PROVIDER_UNAVAILABLE
+    met = all_executions(world)
+    assert sum(e.attempt for e in met) == 2
+    assert not any(e.state.is_terminal for e in met)
+    assert try_resume(world) is None
+    for _ in range(3):
+        world.plan = [(AgentOutcome.COMPLETED, EDIT)] * 5
+        check_invariants(world, lifetime(world, passes=3))
+        world.clock[0] += timedelta(hours=2)
+    after = {e.id: e for e in all_executions(world)}
+    assert all(after[e.id].state is not ExecutionState.FAILED for e in met)
+    assert all(after[e.id].state is not ExecutionState.RETRY_WAIT for e in met)
 
 
 def test_a_rehearsal_soak_ends_by_itself(world: World) -> None:

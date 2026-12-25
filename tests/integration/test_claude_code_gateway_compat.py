@@ -214,6 +214,63 @@ def test_pinned_claude_code_reports_a_workspace_limit_as_a_provider_refusal(
     assert "spend or usage limit" in result.summary, result.summary
 
 
+# -- #193: a provider outage, as the pinned Claude Code reports it -------------------------
+
+OUTAGES = ("500", "502", "503", "504", "529", "html-502", "html-503", "reset", "hang", "refused",
+           "halted")  # fmt: skip
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_pinned_claude_code_reports_an_outage(tmp_path: Path, outage: str) -> None:
+    """Claude Code's own retries and request timeout are shortened: only its final
+    text counts, and that does not depend on them."""
+    pinned = version()
+    assert pinned is not None
+    name = f"ilmar-it-outage-{outage}"
+    remove_everything(name)
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "outage")
+    helper = workspace / HERE
+    helper.mkdir()
+    (helper / "stub.py").write_text(STUB.read_text())
+    (helper / "outage").write_text(outage)
+    wrapper = WRAPPER.replace(
+        'exec claude "$@"',
+        'export CLAUDE_CODE_MAX_RETRIES=1 API_TIMEOUT_MS=4000\nexec claude "$@"',
+    )
+    if outage == "refused":  # nothing listens there
+        wrapper = wrapper.replace(
+            f"URL=http://127.0.0.1:{PORT}", f"URL=http://127.0.0.1:{PORT + 1}"
+        )
+    (helper / "claude-via-gateway").write_text(wrapper)
+    (helper / "claude-via-gateway").chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwout", attempt=1, token="tok-gwout")
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=IMAGE, host_workspace=workspace, name=name, owner=owner,
+                      workspace_identity=identity_of(workspace), network=NetworkPolicy.NONE,
+                      sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    try:
+        runner = ClaudeCodeRunner(
+            api_key=TOKEN,
+            settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude-via-gateway",
+                                        max_turns=1, expected_version=pinned),
+        )  # fmt: skip
+        result = runner.run(
+            runtime, handle,
+            AgentRequest(task=task("outage"), instructions="Reply with OK.",
+                         timeout_seconds=180, stall_timeout_seconds=120),
+        )  # fmt: skip
+    finally:
+        runtime.stop(handle, owner=owner)
+        remove_everything(name)
+    print(f"RECORDED {outage} | {result.outcome.value} | {result.exit_code} | {result.summary}")
+    expected = AgentOutcome.RATE_LIMITED if outage == "529" else AgentOutcome.PROVIDER_UNAVAILABLE
+    assert result.outcome is expected, result.summary
+
+
 # -- C1: the same, through a separate gateway sidecar (ADR-0037 §1, P4) ----------------
 
 SIDECAR_NAME = "ilmar-it-gateway-sidecar"

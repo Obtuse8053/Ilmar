@@ -295,6 +295,8 @@ ADDED_CODES = {
     "trial-revoked",  # ADR-0041 (#93)
     "provider-rate-limited",  # ADR-0029 §5 (#90)
     "provider-refused",  # ADR-0029 §5 (#90)
+    "provider-unavailable",  # ADR-0029 §5 (#193): also the suspension reason
+    "attempt-budget-used",  # ADR-0029 §5 (#193)
     "candidate-secret",  # ADR-0038 (#110)
     "protected-path",  # ADR-0031 (#92)
     "budget-reserved",  # ADR-0029 §2 and §3 (#18)
