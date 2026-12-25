@@ -132,7 +132,9 @@ def run(
         # ADR-0043 §3: supervision is off by default. The start is on record; a
         # supervisor never restarts exit 3.
         print("error: started by systemd, but [supervisor] enabled is not true: supervisor "
-              "restarts are off (ADR-0043); nothing started", file=err)  # fmt: skip
+              "restarts are off (ADR-0043); nothing started. If you started it by hand, your "
+              "terminal inherited INVOCATION_ID from systemd: unset it first.",
+              file=err)  # fmt: skip
         return int(ExitCode.CONFIGURATION)
     try:
         components = builder(config)

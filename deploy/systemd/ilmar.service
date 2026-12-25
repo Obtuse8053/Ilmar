@@ -40,7 +40,8 @@ Restart=on-failure
 RestartSec=2min
 RestartSteps=6
 RestartMaxDelaySec=2h
-# 3: disabled or misconfigured. 78: suspended. Never restarted.
+# 2: blocked, needs a person. 3: disabled or misconfigured. 78: suspended.
+# Never restarted.
 RestartPreventExitStatus=2 3 78
 # Credentials are never in this unit, and never in a plaintext file it reads.
 # Proposed delivery (not yet implemented; see docs/operations/supervisor.md):

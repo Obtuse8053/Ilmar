@@ -146,6 +146,7 @@ class Supervisor:
 SUPERVISOR_MODES: tuple[str, ...] = ()
 """Operating modes in which ``[supervisor] enabled = true`` is allowed: none
 until a Mode 2 mode and its gate exist (ADR-0043 §3)."""
+
 MODES = ("manual", "supervised")
 LATER_MODES = ("autonomous", "self-hosting")
 ILMAR_REPOSITORY = "obtuse8053/ilmar"
