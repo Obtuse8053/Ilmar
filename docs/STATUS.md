@@ -9,9 +9,10 @@ GitHub is right; fix this file in your next PR. See `docs/workflow.md`,
 
 ## Current milestone
 
-**M3 Reliability**
-([milestone](https://github.com/Obtuse8053/Ilmar/milestone/3)). M2 ended on
-2026-11-08, when the live end-to-end tests passed (ADR-0023, accepted).
+**M4: Gate 2, unattended operation** (`autonomy-roadmap.md`,
+`gate2-plan.md`). Gate 1 was recorded on 2026-12-25 (#93), which ends M3's
+autonomy work. Some M3 issues are still open on GitHub, although their code is
+on `main`; closing them is the maintainer's decision.
 
 ## Live state (query, don't copy)
 
@@ -22,67 +23,46 @@ GitHub is right; fix this file in your next PR. See `docs/workflow.md`,
   [`needs:maintainer` issues](https://github.com/Obtuse8053/Ilmar/issues?q=is%3Aopen+label%3Aneeds%3Amaintainer)
 - Milestone progress: the milestone page linked above
 
-## Planned order (M3)
+## Planned order (M4)
 
-M3 now ends at Gate 1 of the autonomy roadmap (`autonomy-roadmap.md`,
-approved 2026-11-10): Ilmar running continuously under supervision, within
-MANIFEST §10's M3 scope (restart recovery, retries, cancellation, logs and
-execution limits). This plan is owned here; issues do not repeat it. Skip any
-step whose issue GitHub shows as finished.
+`gate2-plan.md` owns the order and says what each step needs. In short:
 
-| Step | Issue | Depends on |
-| --- | --- | --- |
-| 1 | #87 Stray claim label sweep (ADR-0027) | — |
-| 2 | #89 ADRs 0028 to 0031: time-bounded scheduling, Mode 1 limits and budget, operating modes, protected safety controls | — |
-| 3 | #13 Retry backoff, stall and wall-clock kill | #89 |
-| 4 | #90 Execution limits and the single model-credential path | #89 |
-| 5 | #18 Reservation ledger, suspension and kill switch | #13, #90 |
-| 6 | #91 Loop mode with explicit opt-in and gate records | #18 |
-| 7 | #92 Protected safety controls | #89 |
-| 8 | #59 Human-controlled resolution of quarantined resources | — |
-| 9 | #93 Gate 1: supervised live run | all of the above |
+1. Without credentials: gateway hardening (#111), provider outages (#193).
+2. The maintainer's decision on the Gate 2 rehearsal (ADR-0046, Proposed),
+   then building it.
+3. With credentials: the gateway against the real API, then the unattended
+   soak run on the disposable repository.
+4. The Mode 2 ADR and its gate record (#96).
 
-Critical path: #89, #13, #18, #91. Steps 1, 4, 7 and 8 run alongside it.
-
-Why this order:
-- The ADRs come first, because the time rule (ADR-0028) is needed by
-  backoff and by budget days, and every later step implements one of the
-  four ADRs.
-- The ledger comes after backoff and limits, because it charges each
-  attempt that those steps create and bound.
-- Loop mode comes last, because it is the first caller that runs long
-  enough to need all of them.
-- Gate 1 runs on a dedicated test repository.
-
-Unattended operation stays disabled until Gate 1 passes and the
-maintainer records it. M4 order (Modes 2 and 3) is in
-`autonomy-roadmap.md`.
+Then the path to self-improvement (`self-improvement-design.md`): the
+safety-kernel ADR, releases (#97), repository protection (#28) and self-hosting
+on a disposable copy of Ilmar (#19, Gate 3 #98).
 
 ## Recommended next task
 
-Gate 1 (#93). The code side is in place once #132 (the Gate 1 trial
-authorization, ADR-0041) is merged: loop mode (#91), gate records (ADR-0040),
-spend settlement (ADR-0039), the secret scan (#110) and the runtime limits
-(#90, awaiting its acceptance audit). What remains is evidence the maintainer
-collects (see #93).
+The maintainer's decisions: ADR-0046, and the handling of provider outages
+(#193). Everything in step 2 and after waits on the first.
 
-Done so far: the cap-enforcement test passed on 2026-11-28 (change log).
-Its billing is settled by a free read after 2026-11-29 21:26 UTC. Next: the
-supervised trial run (`ilmar run --loop --trial`, ADR-0041), once #132 is
-merged and the remaining hard gates below are met.
-
-Hard gates that stay in force:
-- the real-Podman coordinator-SIGKILL test in #90, which Gate 1 also needs;
-- a passed pinned-version live test and a reviewed, recorded stream fixture
-  before Mode 1 (the synthetic fixture never counts);
-- #91 enforces the version and gate requirements before it allows loop mode.
-- #110 (candidate secret scan, merged) stays in force for Gate 1;
-- `tests/integration/test_claude_code_pinned.py` passes on the pinned image;
-- #111 (credential-injecting proxy) lands before Mode 2, untrusted
-  repositories or self-hosting.
+What stays in force:
+- Ilmar runs supervised only. Unattended operation, `[supervisor] enabled` and
+  the gateway outside manual mode are refused until Gate 2 is recorded.
+- #111 (the model gateway) comes before Mode 2, untrusted repositories or
+  self-hosting.
+- `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
+- The candidate secret scan (#110) stays on.
 
 ## Change log
 
+- 2026-12-25: **Gate 1 recorded** (#93, closed): supervised mode, gate record
+  #1, with the evidence and its deviations in the sign-off on #93.
+  - Merged for Gate 2: the gateway configuration (#146, ADR-0044; manual mode
+    only), restart backoff (#141, ADR-0043), credentials from systemd (#142)
+    and the Gate 2 plan and self-improvement design (#143). ADR-0043 and
+    ADR-0044 stay Proposed until the maintainer accepts them.
+  - #142 is tested with files that stand in for systemd's credentials, not yet
+    with a real systemd.
+  - Found: a provider outage fails a task for good (#193).
+  - The Podman tests run in parallel (#191).
 - 2026-11-28: **Gate 1 cap-enforcement test passed** (#93, run 46191429190,
   `refusal-handled-by-ilmar`; record on #93, comment 7246026821).
   - The capped `ilmar-cap-test` workspace was past its USD 1.00 limit, and
