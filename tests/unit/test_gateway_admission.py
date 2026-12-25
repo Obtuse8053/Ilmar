@@ -265,6 +265,35 @@ def test_a_complete_stream_is_charged_its_reported_usage() -> None:
     assert settled == Settled(expected, 10 * DOLLAR, "reported")
 
 
+@pytest.mark.parametrize("geo", ["global", None])
+@pytest.mark.parametrize("streamed", [True, False])
+def test_real_usage_fields_do_not_change_the_charge(geo: str | None, streamed: bool) -> None:
+    """What the real API adds (#198): where it ran, and how much was thinking.
+    Thinking is already in ``output_tokens``, so it is never charged again."""
+    details = {"thinking_tokens": 700}  # all of the output
+
+    def report(**extra: Any) -> bytes:
+        if streamed:
+            geo_only = {k: v for k, v in extra.items() if k == "inference_geo"}
+            return sse(start(**geo_only), delta(**extra), STOP)
+        usage = start(**extra)["message"]["usage"] | {"output_tokens": 700}
+        return json.dumps({"type": "message", "stop_reason": "end_turn", "usage": usage,
+                           "content": [{"type": "text", "text": "ok"}]}).encode()  # fmt: skip
+
+    plain = ga.charge(metered(report(), streamed=streamed), PRICE, 10 * DOLLAR)
+    real = ga.charge(
+        metered(report(inference_geo=geo, output_tokens_details=details), streamed=streamed),
+        PRICE, 10 * DOLLAR,
+    )  # fmt: skip
+    assert real == plain
+    assert real.reason == "reported"
+
+
+def test_every_unknown_usage_field_is_named() -> None:
+    settled = ga.charge(metered(sse(start(zeta=1, alpha=1), delta(), STOP)), PRICE, 123)
+    assert settled == Settled(123, 123, "usage field not understood: alpha, zeta")
+
+
 def strip(event: dict[str, Any], key: str) -> dict[str, Any]:
     copy: dict[str, Any] = json.loads(json.dumps(event))
     copy["message"]["usage"].pop(key)
@@ -289,6 +318,15 @@ UNTRUSTED = [
         sse(start(web_fetch_requests=1), delta(), STOP),  # a usage key not understood
         sse(start(server_tool_use={"web_search_requests": 1}), delta(), STOP),
         sse(start(service_tier="priority"), delta(), STOP),
+        sse(start(inference_geo="us"), delta(), STOP),  # costs more than the attested price
+        sse(start(), delta(inference_geo="us"), STOP),
+        sse(start(inference_geo="elsewhere"), delta(), STOP),
+        sse(start(inference_geo=["global"]), delta(), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": 701}), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": -1}), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": "1"}), STOP),
+        sse(start(), delta(output_tokens_details={"other_tokens": 1}), STOP),
+        sse(start(), delta(output_tokens_details=5), STOP),
         sse(start(cache_creation_input_tokens=999), delta(), STOP),  # does not add up
         sse(start(cache_creation={"ephemeral_5m_input_tokens": 300, "other": 1}), delta(),
             STOP),

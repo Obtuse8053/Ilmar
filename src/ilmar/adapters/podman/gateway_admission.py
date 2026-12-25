@@ -150,9 +150,13 @@ USAGE_KEYS = frozenset(
     {
         "input_tokens", "output_tokens", "cache_creation_input_tokens",
         "cache_read_input_tokens", "cache_creation", "server_tool_use", "service_tier",
+        "inference_geo", "output_tokens_details",
     }
 )  # fmt: skip
 """A usage report with any other key is not understood and keeps the reservation."""
+STANDARD_GEO = "global"
+"""Where a request ran at the standard price. ``us`` costs 1.1 times every rate,
+which the attested prices do not include."""
 CACHE_CREATION_KEYS = frozenset({"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"})
 
 
@@ -794,9 +798,10 @@ class UsageMeter:
     content outside ``RESPONSE_BLOCKS``, a stream event outside
     ``STREAM_EVENTS`` or a delta outside ``DELTA_TYPES``, an event after
     ``message_stop``, a stream that does not end on an event boundary
-    (truncated or malformed trailing data), a tier other than ``standard``, cache
-    writes that do not add up, an ``error`` event, an unreadable event or body,
-    or a reason from outside the body (``reject``: a non-200 status).
+    (truncated or malformed trailing data), a tier other than ``standard``, an
+    ``inference_geo`` other than ``global``, ``output_tokens_details`` that are not a
+    part of ``output_tokens``, cache writes that do not add up, an ``error`` event,
+    an unreadable event or body, or a reason from outside the body (``reject``: a non-200 status).
 
     It never holds more than ``max_bytes`` of a response. A plain body or a
     stream event larger than that is not read any further, and the report is
@@ -964,7 +969,7 @@ class UsageMeter:
             return
         unknown = sorted(set(usage) - USAGE_KEYS)
         if unknown:
-            self._bad(f"usage field not understood: {unknown[0]}")
+            self._bad(f"usage field not understood: {', '.join(unknown)}")
             return
         required = ("input_tokens", "output_tokens") if start else ("output_tokens",)
         if not all(_count(usage.get(key)) for key in required):
@@ -977,6 +982,15 @@ class UsageMeter:
             return
         if usage.get("service_tier") not in (None, "standard"):
             self._bad("service tier not standard")
+        if usage.get("inference_geo") not in (None, STANDARD_GEO):
+            self._bad("inference geo not at the standard price")
+        details = usage.get("output_tokens_details")
+        if details is not None and not (
+            isinstance(details, dict)
+            and set(details) <= {"thinking_tokens"}
+            and all(_count(v) and v <= usage["output_tokens"] for v in details.values())
+        ):
+            self._bad("output_tokens_details invalid")  # a part of output_tokens: never added
         tools = usage.get("server_tool_use")
         if tools is not None and (
             not isinstance(tools, dict) or any(v != 0 for v in tools.values())
