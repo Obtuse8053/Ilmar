@@ -150,13 +150,17 @@ USAGE_KEYS = frozenset(
     {
         "input_tokens", "output_tokens", "cache_creation_input_tokens",
         "cache_read_input_tokens", "cache_creation", "server_tool_use", "service_tier",
-        "inference_geo", "output_tokens_details",
+        "inference_geo", "output_tokens_details", "speed", "iterations", "fallback_credit",
     }
 )  # fmt: skip
 """A usage report with any other key is not understood and keeps the reservation."""
-STANDARD_GEO = "global"
-"""Where a request ran at the standard price. ``us`` costs 1.1 times every rate,
-which the attested prices do not include."""
+STANDARD_PRICED = {
+    "service_tier": "standard",
+    "inference_geo": "global",  # ``us`` costs 1.1 times every rate
+    "speed": "standard",  # ``fast`` has prices of its own
+    "fallback_credit": None,
+}
+"""The only value, besides null, at which the attested prices hold."""
 CACHE_CREATION_KEYS = frozenset({"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"})
 
 
@@ -798,10 +802,11 @@ class UsageMeter:
     content outside ``RESPONSE_BLOCKS``, a stream event outside
     ``STREAM_EVENTS`` or a delta outside ``DELTA_TYPES``, an event after
     ``message_stop``, a stream that does not end on an event boundary
-    (truncated or malformed trailing data), a tier other than ``standard``, an
-    ``inference_geo`` other than ``global``, ``output_tokens_details`` that are not a
-    part of ``output_tokens``, cache writes that do not add up, an ``error`` event,
-    an unreadable event or body, or a reason from outside the body (``reject``: a non-200 status).
+    (truncated or malformed trailing data), a value that ``STANDARD_PRICED`` does
+    not name, ``iterations`` other than one message with the same totals,
+    ``output_tokens_details`` that are not a part of ``output_tokens``, cache writes
+    that do not add up, an ``error`` event, an unreadable event or body, or a reason
+    from outside the body (``reject``: a non-200 status).
 
     It never holds more than ``max_bytes`` of a response. A plain body or a
     stream event larger than that is not read any further, and the report is
@@ -980,10 +985,20 @@ class UsageMeter:
         if not all(usage.get(k) is None or _count(usage.get(k)) for k in counts):
             self._bad("usage counts invalid")
             return
-        if usage.get("service_tier") not in (None, "standard"):
-            self._bad("service tier not standard")
-        if usage.get("inference_geo") not in (None, STANDARD_GEO):
-            self._bad("inference geo not at the standard price")
+        for key, standard in STANDARD_PRICED.items():
+            if usage.get(key) not in (None, standard):
+                self._bad(f"{key} not at the standard price")
+        # One ``message`` entry repeats the totals. More entries, or another type
+        # (a compaction, a fallback model), are model calls the totals leave out.
+        iterations = usage.get("iterations")
+        if iterations is not None and not (
+            isinstance(iterations, list)
+            and len(iterations) == 1
+            and isinstance(iterations[0], dict)
+            and iterations[0].get("type") == "message"
+            and all(iterations[0].get(k) in (None, usage.get(k)) for k in counts if k in usage)
+        ):
+            self._bad("iterations are not one message with the reported totals")
         details = usage.get("output_tokens_details")
         if details is not None and not (
             isinstance(details, dict)

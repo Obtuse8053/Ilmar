@@ -122,10 +122,11 @@ Mode 2 runs unattended. It needs two things the earlier design does not give:
 ### 3. Settlement and halts
 
 - **A complete, valid usage report** is charged at the attested prices, in
-  full. `inference_geo` must be `global` or absent: `us` costs 1.1 times every
-  rate, which the attested prices do not include, so it counts as
-  unrecognised. `output_tokens_details` is a part of `output_tokens` and is
-  never added.
+  full. What those prices do not cover counts as unrecognised:
+  `inference_geo` other than `global`, `speed` or `service_tier` other than
+  `standard`, any `fallback_credit`, and `iterations` other than one message
+  with the same totals. `output_tokens_details` is a part of `output_tokens`
+  and is never added.
 - **A report above the reservation** is charged in full and recorded as an
   overrun, and the attempt **halts**.
 - **A missing, partial, malformed or unrecognised report**, a stream cut off

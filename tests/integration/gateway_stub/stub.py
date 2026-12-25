@@ -91,8 +91,12 @@ def _shape(path: str, headers: Any, body: bytes) -> dict[str, Any]:
     }
 
 
+REAL_USAGE = {"service_tier": "standard", "inference_geo": "global", "speed": "standard"}
+"""What the real API reports besides the counts (#198)."""
+
+
 def _sse(model: str) -> bytes:
-    usage = {"input_tokens": 10, "output_tokens": 1, "inference_geo": "global"}
+    usage = {**REAL_USAGE, "input_tokens": 10, "output_tokens": 1}
     events = [
         (
             "message_start",
@@ -132,7 +136,12 @@ def _sse(model: str) -> bytes:
             {
                 "type": "message_delta",
                 "delta": {"stop_reason": "end_turn", "stop_sequence": None},
-                "usage": {"output_tokens": 1, "output_tokens_details": {"thinking_tokens": 0}},
+                "usage": {
+                    "input_tokens": 10,
+                    "output_tokens": 1,
+                    "output_tokens_details": {"thinking_tokens": 0},
+                    "iterations": [{"type": "message", "input_tokens": 10, "output_tokens": 1}],
+                },
             },
         ),
         ("message_stop", {"type": "message_stop"}),
@@ -153,9 +162,9 @@ def _message(model: str) -> bytes:
             "stop_reason": "end_turn",
             "stop_sequence": None,
             "usage": {
+                **REAL_USAGE,
                 "input_tokens": 10,
                 "output_tokens": 1,
-                "inference_geo": "global",
                 "output_tokens_details": {"thinking_tokens": 0},
             },
         }
