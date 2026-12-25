@@ -204,7 +204,7 @@ def parse_config(
             "autonomy",
             "secrets",
             "supervisor",
-        },  # fmt: skip
+        },
         "top level",
     )
 
