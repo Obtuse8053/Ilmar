@@ -140,10 +140,11 @@ def test_without_the_helper_the_unit_cannot_open_the_session(units: Units) -> No
 
 def test_an_automatic_restart_opens_the_session_again(units: Units) -> None:
     """The first run loses the session and fails; systemd restarts the unit, which
-    must run the helper again."""
+    must run the helper again. The second run stays up: systemd forgets the
+    counter of a unit that has finished."""
     again = units.home / "second"
     units.install(units.probe(
-        f"[ -e {again} ] && exit 0\ntouch {again}\n"
+        f"[ -e {again} ] && exec sleep 60\ntouch {again}\n"
         f"kill $(cat {units.pause}); rm -f {units.pause}; exit 1"
     ))  # fmt: skip
     lines = units.start(runs=2)
