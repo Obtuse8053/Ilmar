@@ -52,6 +52,7 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0045](0045-narrow-event-reads.md) | Narrow event reads, filtered before decoding | Proposed |
 | [0046](0046-gate2-rehearsal-authorization.md) | A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts | Proposed |
 | [0047](0047-operator-requests-to-a-running-loop.md) | Revoking a trial or suspending while a loop runs, through a request the owner applies | Accepted |
+| [0048](0048-correction-attempts.md) | Correction attempts: let the agent fix a change whose checks failed | Proposed |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR
 is Proposed while its PR is open. It becomes Accepted when the maintainer
