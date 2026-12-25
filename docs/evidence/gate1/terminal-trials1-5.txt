@@ -1,0 +1,145 @@
+# Terminal output of trials #1-#5 (2026-11-29, all times UTC), on Ilmar bc96260.
+#
+# Captured during the run from the operator's tmux session "gate1" with
+# `tmux capture-pane`, by the assistant driving the commands. Each block is
+# verbatim, except where a note in [brackets] says what was left out. The
+# "==== ... ====" lines are markers echoed before each command. Lines starting
+# with "$ " name the command whose output follows; they were added here for
+# readability where the capture did not echo the command.
+#
+# Gap: the first gate1 shell exited after 08:30:54 (cause not recorded). The
+# rest of trial #1's loop output (PR #22, the budget-daily stop and its exit
+# code) was lost with it; that part is in events.txt (events 68-121) only.
+
+## Trial #1: the GitHub token could not see the repository (operator-side; nothing claimed)
+
+==== STEP6 LOOP ====
+2026-11-29T08:20:26Z
+loop stopped: the target's repository identity cannot be read: GitHub GET /repos/Obtuse8053/ilmar-disposable: not found
+exit 3
+
+==== STEP6 SUSPEND ====
+suspended: no new work starts until 'ilmar resume'
+exit 0
+==== STEP6 BUDGET ====
+today (UTC): 0 of 5 USD reserved
+this month: 0 of 10 USD reserved
+reservation per attempt: 2 USD
+suspended: operator-suspended since 2026-11-29T08:21:21.243951+00:00 (loop exit 3: ILMAR_GATE1_GITHUB_TOKEN gets not found on GET /repos/Obtuse8053/ilmar-disposable)
+exit 78
+
+==== STEP6 LOOP 2 ====
+2026-11-29T08:24:00Z
+loop stopped: the target's repository identity cannot be read: GitHub GET /repos/Obtuse8053/ilmar-disposable: not found
+exit 3
+
+==== STEP6 SUSPEND 2 ====
+suspended: no new work starts until 'ilmar resume'
+exit 0
+
+## Trial #1: after the token's repository access was fixed
+
+==== STEP6 RESUME 2 ====
+resumed: the operator-suspended suspension is lifted
+exit 0
+today (UTC): 0 of 5 USD reserved
+this month: 0 of 10 USD reserved
+reservation per attempt: 2 USD
+not suspended
+exit 0
+
+==== STEP6 LOOP 3 ====
+2026-11-29T08:30:54Z
+[arrow-key escape sequences typed into the pane by the attached operator left out]
+x2cf8c92b01e4: published https://github.com/Obtuse8053/ilmar-disposable/pull/21
+[the shell exited later; see the gap note above]
+
+# From a separate shell, after the loop had stopped:
+$ ilmar budget --config ~/.config/ilmar/ilmar.gate1.toml
+today (UTC): 4 of 5 USD reserved
+this month: 4 of 10 USD reserved
+reservation per attempt: 2 USD
+suspended: budget-daily since 2026-11-29T08:34:13.061984+00:00 (the next reservation would exceed the daily allowance)
+exit 78
+
+## Trial #2: one execution, then the trial's own end
+
+==== LOOP 4 ====
+2026-11-29T08:48:47Z
+x542a345c5c33: published https://github.com/Obtuse8053/ilmar-disposable/pull/23
+loop stopped: the trial's 1 execution(s) are used up
+exit 3
+
+## Trial #3: kill-switch drill (runbook 8.1)
+
+==== DRILL 7a LOOP ====
+2026-11-29T08:57:43Z
+xb56928059581: waiting retry not before 2026-11-29T09:00:05.077574+00:00; admission: suspended [kill-switch] new work is suspended (kill-switch)
+loop stopped: a pass exited 78
+exit 78
+2026-11-29T08:58:05Z
+
+# From a separate shell (the watcher that touched the kill switch):
+agent container up: ilmar-gate1-xb56928059581-1-egress at 08:57:58
+KILL touched at 08:58:01
+$ ilmar budget --config ~/.config/ilmar/ilmar.gate1.toml
+today (UTC): 8 of 10 USD reserved
+this month: 8 of 10 USD reserved
+reservation per attempt: 2 USD
+suspended: kill-switch since 2026-11-29T08:58:04.407308+00:00 (the kill-switch file exists)
+exit 78
+
+==== DRILL 7a RESTART ====
+rm exit 0
+resumed: the kill-switch suspension is lifted
+exit 0
+2026-11-29T08:58:53Z
+loop stopped: the trial's 1 execution(s) are used up
+exit 3
+2026-11-29T08:58:53Z
+
+## Trial #4: the killed execution's retry
+
+==== TRIAL 4 LOOP ====
+resumed: the operator-suspended suspension is lifted
+exit 0
+2026-11-29T09:01:19Z
+suspended: restart loop (7 starts in the last hour (at most 6))
+exit 78
+2026-11-29T09:01:19Z
+
+==== TRIAL 4 LOOP 2 ====
+2026-11-29T09:24:21Z
+xb56928059581: published https://github.com/Obtuse8053/ilmar-disposable/pull/25; admission: suspended [budget-daily] new work is suspended (budget-daily)
+loop stopped: a pass exited 78
+exit 78
+2026-11-29T09:24:57Z
+
+## Trial #5: configuration change (runbook 8.3) and the first revocation attempt (runbook 8.2)
+
+==== DRILL 7b LOOP ====
+2026-11-29T09:32:56Z
+no eligible task
+loop stopped: the configuration changed, vanished or cannot be read since the loop started (sha256:d4f7725a81a839a317df8071b6b5f3520f2632e0a45f84c4f9a29fc48c5793e5); restart the loop to apply a change
+exit 3
+2026-11-29T09:35:05Z
+
+# From a separate shell: the comment line was appended at 09:33:16 and removed after the exit.
+
+==== DRILL 7c LOOP ====
+2026-11-29T09:48:57Z
+no eligible task
+no eligible task
+loop stopped: the kill switch is engaged or cannot be checked
+exit 78
+2026-11-29T09:53:14Z
+
+# From a separate shell, while that loop ran:
+--- end-trial at 09:49:17:
+error: cannot own this instance (is a coordinator running?): another coordinator holds this state directory's instance lock
+end-trial exit 3
+$ ilmar suspend --config ~/.config/ilmar/ilmar.gate1.toml --as obtuse8053 --note "drill 7c: gate end-trial refused while the loop runs (instance lock held); runbook 8.2 expects revocation of a running loop"
+error: cannot own this instance (is a coordinator running?): another coordinator holds this state directory's instance lock
+suspend exit 3
+KILL touched at 09:52:49
+# (#168; fixed by #171 and #172, then repeated on bbe5b1d: terminal-trial6.txt)

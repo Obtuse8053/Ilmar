@@ -10,6 +10,7 @@ remove a container, and operations act on the immutable id.
 from __future__ import annotations
 
 import dataclasses
+import os
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -38,7 +39,8 @@ OTHER_ATTEMPT = ResourceOwner(instance_id="inst-a", execution_id="exec-1", attem
 OTHER_INSTANCE = ResourceOwner(
     instance_id="inst-b", execution_id="exec-1", attempt=1, token="tok-1"
 )
-NAME = "ilmar-inst-a-exec-1-1"
+# A pytest-xdist worker's own: on real Podman, container names are shared by the host.
+NAME = "-".join(filter(None, ("ilmar-inst-a-exec-1-1", os.environ.get("PYTEST_XDIST_WORKER"))))
 
 
 def identity_of(path: Path) -> DirectoryIdentity:

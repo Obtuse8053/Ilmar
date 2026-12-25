@@ -18,8 +18,7 @@ from ilmar.ports.execution_store import ExecutionStore
 def resolved_keys(store: ExecutionStore, execution_id: str) -> frozenset[str]:
     return frozenset(
         str(e.data.get("resource"))
-        for e in store.events(execution_id=execution_id)
-        if e.type is EventType.RESOURCE_RESOLVED
+        for e in store.events(execution_id=execution_id, types=(EventType.RESOURCE_RESOLVED,))
     )
 
 

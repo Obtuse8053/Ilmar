@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import os
 import pickle
-import selectors
 import signal
 import subprocess
 import sys
@@ -47,6 +46,7 @@ from integration.podman_support import (
     podman,
     remove_everything,
     require,
+    wait_for_line,
 )
 from integration.sigkill_child import BACKOFF, INSTANCE, MARKER, components, utc_now, world_path
 
@@ -81,29 +81,16 @@ def state(name: str) -> tuple[bool, int, int] | None:
     return running == "true", int(started), int(finished)
 
 
-def start_coordinator(tmp: Path) -> tuple[subprocess.Popen[str], str]:
+def start_coordinator(tmp: Path) -> tuple[subprocess.Popen[bytes], str]:
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(str(ROOT / p) for p in ("src", "tests", "scripts"))
     child = subprocess.Popen(  # noqa: S603 - fixed argv: this interpreter and a test file
         [sys.executable, str(CHILD), str(tmp), str(WALL)],
-        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0,
     )  # fmt: skip
-    assert child.stdout is not None
-    selector = selectors.DefaultSelector()
-    selector.register(child.stdout, selectors.EVENT_READ)
-    deadline = time.monotonic() + 240
-    seen: list[str] = []
-    while time.monotonic() < deadline:
-        if not selector.select(timeout=1.0):
-            if child.poll() is not None:
-                break
-            continue
-        line = child.stdout.readline()
-        if not line:
-            break
-        seen.append(line.rstrip())
-        if line.startswith(MARKER):
-            return child, line.split()[1]
+    line, seen = wait_for_line(child, MARKER, timeout=240)
+    if line is not None:
+        return child, line.split()[1]
     child.kill()
     child.wait()
     pytest.fail("the coordinator never reached the agent run:\n" + "\n".join(seen[-40:]))

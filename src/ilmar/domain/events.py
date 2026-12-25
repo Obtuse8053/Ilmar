@@ -176,6 +176,13 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "trial-revoked": "A person revoked a trial authorization; the trial loop stops at "
         "the next check (ADR-0041).",
         "restart-loop": "Loop mode started more often than its start limits allow (ADR-0033).",
+        # Operator requests to a running loop (ADR-0047).
+        "stale": "A person's request to a running loop names a trial that is no longer the "
+        "one in force; it was not applied (ADR-0047).",
+        "already-suspended": "A person's request to suspend a running loop found new work "
+        "already suspended; it was not applied (ADR-0047).",
+        "duplicate": "A person's request to a running loop was already recorded; it was not "
+        "applied again (ADR-0047).",
         "unclassified": "No code was given. Never expected: tests assert it never occurs.",
     }
 )
@@ -308,6 +315,9 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 _PASS = re.compile(r"^p-[0-9a-f]{6,32}$")
 _REQUEST_ID = re.compile(r"^q-[0-9a-f]{32}$")  # a cancellation request (ADR-0025)
 CANCEL_DECISIONS = frozenset({"accepted", "too-late", "already-terminal", "duplicate"})
+OPERATOR_REQUEST_KINDS = ("end-trial", "suspend")
+"""Requests a person may leave for a running loop (ADR-0047)."""
+DECLINED_REQUEST_CODES = frozenset({"stale", "already-suspended", "duplicate"})
 CLAIM_LOST_STATES = frozenset({"observed", "cleared"})  # ADR-0026 §3a
 _RESOURCE_KEY = re.compile(
     r"^[a-z][a-z-]{0,40}:[A-Za-z0-9][A-Za-z0-9_.-]{0,127}:\d{1,6}:[^\x00-\x1f\x7f]{1,512}$"
@@ -460,6 +470,7 @@ class EventType(enum.Enum):
     EXECUTION_BLOCK_RESOLVED = "execution.block_resolved"
     EXECUTION_MODEL_SPEND = "execution.model_spend"
     EXECUTION_SPEND_REVIEWED = "execution.spend_reviewed"
+    INSTANCE_REQUEST_DECLINED = "instance.request_declined"
 
 
 RESERVED_TYPES: Mapping[str, int] = MappingProxyType(
@@ -562,7 +573,9 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "day": (_pattern(_DAY), True),
             "month": (_pattern(_MONTH), True),
         },
-        EventType.INSTANCE_SUSPENDED: {},  # ADR-0029 §3: the reason code is the cause
+        EventType.INSTANCE_SUSPENDED: {  # ADR-0029 §3: the reason code is the cause
+            "request": (_pattern(_REQUEST_ID), False),  # ADR-0047: a person's request
+        },
         EventType.RESOURCE_RESOLVED: {  # ADR-0042: a person's verified resolution
             "resource": (_pattern(_RESOURCE_KEY), True),
             "observed": (_one_of(RESOLUTION_OBSERVATIONS), True),
@@ -609,6 +622,11 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
         },
         EventType.INSTANCE_TRIAL_REVOKED: {  # ADR-0041: which trial
             "record_seq": (_integer(1), True),
+            "request": (_pattern(_REQUEST_ID), False),  # ADR-0047: a person's request
+        },
+        EventType.INSTANCE_REQUEST_DECLINED: {  # ADR-0047: a request that no longer applied
+            "request": (_pattern(_REQUEST_ID), True),
+            "kind": (_one_of(OPERATOR_REQUEST_KINDS), True),
         },
         EventType.EXECUTION_BLOCK_RESOLVED: {  # ADR-0031 §3: a maintainer's decision
             "decision": (_one_of(BLOCK_DECISIONS), True),
@@ -635,6 +653,14 @@ EXTRA_TYPES = frozenset(
         EventType.RESOURCE_RESOLVED,
     }
 )
+# Instance-level events no row derives (ADR-0047): a person's request the loop
+# declined. They name no execution; their reason is the decision.
+INSTANCE_EXTRA_TYPES = frozenset({EventType.INSTANCE_REQUEST_DECLINED})
+# Events that may carry a person's operator request id (ADR-0047).
+_REQUESTED_TYPES = frozenset(
+    {EventType.INSTANCE_SUSPENDED, EventType.INSTANCE_TRIAL_REVOKED,
+     EventType.INSTANCE_REQUEST_DECLINED}
+)  # fmt: skip
 
 
 # -- credential shapes (ADR-0024 §7, layer 3) ------------------------------------------
@@ -741,6 +767,8 @@ class Event:
             raise EventEnvelopeError(f"{kind.value} needs {missing}")
         if kind is EventType.EXECUTION_CANCEL_REQUESTED:
             _check_cancel_source(actor, kept)
+        if kind in _REQUESTED_TYPES and "request" in kept and actor.kind is not ActorKind.HUMAN:
+            raise EventEnvelopeError(f"{kind.value} with a request comes from a person")
         if len(json.dumps(kept, sort_keys=True, separators=(",", ":"))) > MAX_DATA_BYTES:
             kept, flags = {}, flags | {"truncated"}
         rendered = message.render() if message is not None else None
@@ -991,6 +1019,10 @@ def _check_envelope(
         raise error(f"unknown reason code {reason!r}")
     if kind in EXTRA_TYPES and (execution is None or reason is None):
         raise error(f"{kind.value} names its execution and its reason")
+    if kind in INSTANCE_EXTRA_TYPES and (execution is not None or reason is None):
+        raise error(f"{kind.value} names no execution, and its reason")
+    if kind is EventType.INSTANCE_REQUEST_DECLINED and reason not in DECLINED_REQUEST_CODES:
+        raise error(f"{kind.value} gives why the request was declined")
 
 
 def _check_cancel_source(actor: Actor, data: Mapping[str, Any]) -> None:
@@ -1046,6 +1078,9 @@ class EventContext:
     """Execution id -> ``provider:key``, when the caller knows it."""
     observations: Mapping[str, str] = field(default_factory=dict)
     """Operation key -> what reconciliation observed (:data:`OBSERVATIONS`)."""
+    request: str | None = None
+    """A person's operator request this commit applies (ADR-0047): recorded as
+    ``data.request`` on the suspension or trial revocation it makes."""
 
 
 # Transitions into these states record why.
@@ -1143,7 +1178,9 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
                   "month": charge.month},
         ))  # fmt: skip
     if commit.suspend is not None:
-        events.append(new(EventType.INSTANCE_SUSPENDED, reason=commit.suspend.reason.value))
+        requested = {"request": context.request} if context.request is not None else {}
+        events.append(new(EventType.INSTANCE_SUSPENDED, reason=commit.suspend.reason.value,
+                          data=requested))  # fmt: skip
     return tuple(events)
 
 
@@ -1170,7 +1207,9 @@ def gate_events(
     if revoked_seq is None:
         raise EventEnvelopeError("a revocation names the record it revokes")
     if isinstance(gate, TrialRevoked):
-        trial = {"record_seq": revoked_seq}
+        trial: dict[str, Any] = {"record_seq": revoked_seq}
+        if context.request is not None:  # ADR-0047: applied from a person's request
+            trial["request"] = context.request
         return (new(EventType.INSTANCE_TRIAL_REVOKED, "trial-revoked", trial),)
     data = {"mode": gate.mode, "record_seq": revoked_seq}
     return (new(EventType.INSTANCE_GATE_REVOKED, "gate-revoked", data),)
