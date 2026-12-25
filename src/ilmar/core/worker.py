@@ -40,7 +40,7 @@ from typing import NoReturn
 from ilmar.core import blocked, tracker
 from ilmar.core.cancel_inbox import CancelRequest
 from ilmar.core.cancel_watcher import SUSPENSION_CHECK_FAILED, WATCH_INTERVAL_SECONDS, Watcher
-from ilmar.core.cancellation import Cancellations, cancellation_accepted
+from ilmar.core.cancellation import Cancellations, cancel_requests, cancellation_accepted
 from ilmar.core.clock import not_before
 from ilmar.core.components import Components
 from ilmar.core.effects import (
@@ -249,6 +249,11 @@ class ExecutionWorker:
             return applied.reports
 
 
+def failed_release(store: ExecutionStore, execution: Execution) -> Operation | None:
+    """The claim release of an ordinary failure, once it was begun."""
+    return store.operation(operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed"))
+
+
 def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
     """Whether a terminal execution still has work: unsettled operations or live sandboxes."""
     if any(o.status in _UNFINISHED for o in store.operations(execution.id)):
@@ -260,6 +265,10 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
         return any(
             r.attempt == execution.attempt and r.kind is ResourceKind.WORKSPACE for r in rows
         )
+    if execution.state is S.FAILED and failed_release(store, execution) is not None:
+        # Only an ordinary failure takes this release, never a blocked one (``finish``),
+        # so its history is not read again on every later pass (#147).
+        return False
     if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
         # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
         return not blocked.release_settled(store, execution)
@@ -268,12 +277,7 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
         return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
                                              BLOCKED_STEP)) is None  # fmt: skip
     if execution.state is S.FAILED:  # its claim must be released
-        return (
-            store.operation(
-                operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed")
-            )
-            is None
-        )
+        return True
     if execution.state is S.CANCELLED and cancellation_accepted(store, execution.id):
         # Cancelled on request: a claim it held must be released (ADR-0025 §5).
         return (
@@ -465,8 +469,10 @@ class _Run:
 
     def spend_settled(self, attempt: int) -> bool:
         return any(
-            e.type is EventType.EXECUTION_MODEL_SPEND and e.attempt == attempt
-            for e in self.store.events(execution_id=self.id)
+            e.attempt == attempt
+            for e in self.store.events(
+                execution_id=self.id, types=(EventType.EXECUTION_MODEL_SPEND,)
+            )
         )
 
     def agent_ran(self, attempt: int) -> bool:
@@ -1198,11 +1204,8 @@ class _Run:
         """Record the tracker's cancellation decision, with any clearing, in one commit."""
         current = self.w.effects.events.pass_id
         if any(
-            e.type is EventType.EXECUTION_CANCEL_REQUESTED
-            and e.actor.kind is tracker.COORDINATOR.kind
-            and e.reason == reason
-            and e.pass_id == current
-            for e in self.store.events(execution_id=self.id)
+            e.actor.kind is tracker.COORDINATOR.kind and e.reason == reason and e.pass_id == current
+            for e in cancel_requests(self.store, self.id)
         ):
             return  # one recording per pass and decision
         decided = self.w.cancellations.decide(self.current())
@@ -1211,7 +1214,9 @@ class _Run:
 
     def clearing(self, *, observed: str | None) -> tuple[Event, ...]:
         """The ``cleared`` event that closes the open observation, if there is one."""
-        observation = tracker.open_observation(self.store.events(execution_id=self.id))
+        observation = tracker.open_observation(
+            self.store.events(execution_id=self.id, types=(EventType.EXECUTION_CLAIM_LOST,))
+        )
         if observation is None:
             return ()
         claim = str(observation.data.get("claim"))
@@ -1311,9 +1316,7 @@ class _Run:
             self.move(S.CANCELLED, reason, code=code)
 
     def cancel_reason(self) -> str:
-        return tracker.accepted_reason(self.store.events(execution_id=self.id)) or (
-            "cancel-requested"
-        )
+        return tracker.accepted_reason(cancel_requests(self.store, self.id)) or "cancel-requested"
 
     def finish(self, execution: Execution) -> WorkerResult:
         effects = self.w.effects
@@ -1380,8 +1383,8 @@ class _Run:
         """The reason code of this execution's latest ``kind`` event (into ``state``):
         read from the durable events, so a later pass reports the code of a failure
         recorded before a crash."""
-        for event in reversed(self.store.events(execution_id=self.id)):
-            if event.type is kind and (state is None or event.data.get("to") == state.value):
+        for event in reversed(self.store.events(execution_id=self.id, types=(kind,))):
+            if state is None or event.data.get("to") == state.value:
                 return event.reason
         return None
 

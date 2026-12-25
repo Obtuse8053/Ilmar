@@ -49,6 +49,7 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0042](0042-quarantine-resolution.md) | A person resolves a quarantined resource, and the row stays quarantined | Proposed |
 | [0044](0044-gateway-configuration.md) | Configuring the model gateway: opt-in, manual mode only, key outside the sandbox | Proposed |
 | [0045](0045-narrow-event-reads.md) | Narrow event reads, filtered before decoding | Proposed |
+| [0047](0047-operator-requests-to-a-running-loop.md) | Revoking a trial or suspending while a loop runs, through a request the owner applies | Accepted |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR
 is Proposed while its PR is open. It becomes Accepted when the maintainer

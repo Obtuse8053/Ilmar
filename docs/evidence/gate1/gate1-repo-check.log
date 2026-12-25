@@ -1,0 +1,4 @@
+$ rm -rf /tmp/d.git && git clone --mirror https://github.com/Obtuse8053/ilmar-disposable.git /tmp/d.git   # 2026-11-29T14:15:19Z
+exit 0
+$ python3 scripts/gate1_repo_check.py --mirror /tmp/d.git --repository Obtuse8053/ilmar-disposable --report gate1-repo-check.json   # 2026-11-29T14:15:20Z, Ilmar bbe5b1d
+exit 0

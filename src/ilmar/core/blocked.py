@@ -57,21 +57,20 @@ def failed_for_protected_path(store: ExecutionStore, execution: Execution) -> bo
     """A FAILED execution whose candidate touched a safety control."""
     if execution.state is not ExecutionState.FAILED:
         return False
-    for event in reversed(store.events(execution_id=execution.id)):
-        if (
-            event.type is EventType.EXECUTION_TRANSITIONED
-            and event.data.get("to") == ExecutionState.FAILED.value
-        ):
+    moves = store.events(execution_id=execution.id, types=(EventType.EXECUTION_TRANSITIONED,))
+    for event in reversed(moves):
+        if event.data.get("to") == ExecutionState.FAILED.value:
             return event.reason == PROTECTED_PATH
     return False
 
 
 def resolution(store: ExecutionStore, execution: Execution) -> str | None:
     """The maintainer's decision on this blocked execution, if any."""
-    for event in store.events(execution_id=execution.id):
-        if event.type is EventType.EXECUTION_BLOCK_RESOLVED:
-            decision = event.data.get("decision")
-            return decision if isinstance(decision, str) else None
+    for event in store.events(
+        execution_id=execution.id, types=(EventType.EXECUTION_BLOCK_RESOLVED,)
+    ):
+        decision = event.data.get("decision")
+        return decision if isinstance(decision, str) else None
     return None
 
 

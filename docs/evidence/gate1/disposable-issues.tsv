@@ -1,0 +1,14 @@
+#24	OPEN	ilmar:claimed,ilmar:ready	Add multiply(a, b) to calc.py
+#20	OPEN	ilmar:claimed,ilmar:ready	Document calc.py in the README
+#19	OPEN	ilmar:claimed,ilmar:ready	divide should refuse a zero divisor
+#18	OPEN	ilmar:claimed,ilmar:ready	Add subtract(a, b) to calc.py
+#17	CLOSED		Cap drill test 2: add a line to README
+#16	CLOSED		Cap drill test: add a line to README
+#14	CLOSED	ilmar:claimed	add() subtracts instead of adding (11080908-c95b18)
+#12	CLOSED		add() subtracts instead of adding (11080907-f6429f)
+#11	CLOSED		ilmar permission probe (closed at once)
+#8	CLOSED	ilmar:claimed	add() subtracts instead of adding (11080810-c71148)
+#6	CLOSED	ilmar:claimed	add() subtracts instead of adding (11080810-186805)
+#5	CLOSED		ilmar permission probe (closed at once)
+#3	CLOSED		add() subtracts instead of adding (11072125-4229d0)
+#2	CLOSED		add() subtracts instead of adding (11072125-a79004)

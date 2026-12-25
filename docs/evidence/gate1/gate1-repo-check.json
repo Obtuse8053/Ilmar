@@ -1,0 +1,19 @@
+{
+  "branches": {
+    "refs/heads/ilmar/Obtuse8053_ilmar-disposable_18-8b038323e904": "0f9000799eb36b1deedc0694cd990dad785e61a6",
+    "refs/heads/ilmar/Obtuse8053_ilmar-disposable_19-b2be56385510": "5ed42f20d461087fe9f45aa3535a4e4da67382c3",
+    "refs/heads/ilmar/Obtuse8053_ilmar-disposable_20-8f1487683fcc": "2010a4e9cce470684eade7c086e0d71b61360de8",
+    "refs/heads/ilmar/Obtuse8053_ilmar-disposable_24-d99e851c9f3b": "a63b37d343b85150092b6541a86f9485ae5303e9",
+    "refs/heads/main": "cd6a72110a31a3b492eef15ed83b21d24ce897bf"
+  },
+  "check": "gate1-disposable-repository",
+  "default_branch": "main",
+  "failures": [],
+  "fork": false,
+  "history_findings": [],
+  "limitations": "Credential-pattern scanning cannot prove the absence of arbitrary secrets (unknown formats, split, re-encoded or compressed values), and issue and pull-request comments are not read. The operator's own review is still required.",
+  "passed": true,
+  "private": true,
+  "repository": "Obtuse8053/ilmar-disposable",
+  "repository_id": 1449724127
+}

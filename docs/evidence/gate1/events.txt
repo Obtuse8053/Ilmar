@@ -1,0 +1,301 @@
+      1  2026-11-29T08:17:37.493743Z  events.coverage_started    -
+      2  2026-11-29T08:17:37.493743Z  ownership.acquired         -
+      3  2026-11-29T08:17:37.493743Z  instance.trial_authorized  -  reason=trial-authorized
+      4  2026-11-29T08:20:26.437506Z  ownership.acquired         -
+      5  2026-11-29T08:21:21.242050Z  ownership.acquired         -
+      6  2026-11-29T08:21:21.243951Z  instance.suspended         -  reason=operator-suspended
+      7  2026-11-29T08:23:47.527800Z  ownership.acquired         -
+      8  2026-11-29T08:23:47.530173Z  instance.resumed           -  reason=operator-resumed
+      9  2026-11-29T08:24:01.076468Z  ownership.acquired         -
+     10  2026-11-29T08:25:14.371641Z  ownership.acquired         -
+     11  2026-11-29T08:25:14.376399Z  instance.suspended         -  reason=operator-suspended
+     12  2026-11-29T08:30:39.330537Z  ownership.acquired         -
+     13  2026-11-29T08:30:39.332737Z  instance.resumed           -  reason=operator-resumed
+     14  2026-11-29T08:30:54.416371Z  ownership.acquired         -
+     15  2026-11-29T08:30:58.035926Z  execution.created          x2cf8c92b01e4  state=queued
+     16  2026-11-29T08:30:58.823763Z  operation.intended         x2cf8c92b01e4  operation=claim-task:x2cf8c92b01e4:1 kind=claim-task status=intended
+     17  2026-11-29T08:31:01.686404Z  execution.transitioned     x2cf8c92b01e4  from=queued to=claimed
+     18  2026-11-29T08:31:01.686404Z  operation.succeeded        x2cf8c92b01e4  operation=claim-task:x2cf8c92b01e4:1 kind=claim-task from=intended status=succeeded duration_ms=2860
+     19  2026-11-29T08:31:02.223086Z  execution.transitioned     x2cf8c92b01e4  from=claimed to=provisioning
+     20  2026-11-29T08:31:02.223086Z  budget.reserved            x2cf8c92b01e4  reason=budget-reserved
+     21  2026-11-29T08:31:02.225851Z  operation.intended         x2cf8c92b01e4  operation=create-workspace:x2cf8c92b01e4:1 kind=create-workspace status=intended
+     22  2026-11-29T08:31:02.225851Z  resource.recorded          x2cf8c92b01e4  resource=r-62cfac0647d8e99c24e6c974 kind=workspace status=intended
+     23  2026-11-29T08:31:02.227748Z  operation.succeeded        x2cf8c92b01e4  operation=create-workspace:x2cf8c92b01e4:1 kind=create-workspace from=intended status=succeeded duration_ms=0
+     24  2026-11-29T08:31:02.227748Z  resource.changed           x2cf8c92b01e4  resource=r-62cfac0647d8e99c24e6c974 kind=workspace from=intended status=active
+     25  2026-11-29T08:31:02.230534Z  operation.intended         x2cf8c92b01e4  operation=checkout-base:x2cf8c92b01e4:1 kind=checkout-base status=intended
+     26  2026-11-29T08:31:02.230534Z  resource.recorded          x2cf8c92b01e4  resource=r-bed530daac6383210a77dd8b kind=workspace status=intended
+     27  2026-11-29T08:31:03.655537Z  execution.transitioned     x2cf8c92b01e4  from=provisioning to=running_agent
+     28  2026-11-29T08:31:03.655537Z  operation.succeeded        x2cf8c92b01e4  operation=checkout-base:x2cf8c92b01e4:1 kind=checkout-base from=intended status=succeeded duration_ms=1423
+     29  2026-11-29T08:31:03.655537Z  resource.changed           x2cf8c92b01e4  resource=r-bed530daac6383210a77dd8b kind=workspace from=intended status=active
+     30  2026-11-29T08:31:04.200723Z  operation.intended         x2cf8c92b01e4  operation=start-container:x2cf8c92b01e4:1:ilmar-gate1-x2cf8c92b01e4-1 kind=start-container status=intended
+     31  2026-11-29T08:31:04.200723Z  resource.recorded          x2cf8c92b01e4  resource=r-1f6cd447a89e8a7c0bab9731 kind=container status=intended
+     32  2026-11-29T08:31:12.789949Z  operation.succeeded        x2cf8c92b01e4  operation=start-container:x2cf8c92b01e4:1:ilmar-gate1-x2cf8c92b01e4-1 kind=start-container from=intended status=succeeded duration_ms=8587
+     33  2026-11-29T08:31:12.789949Z  resource.changed           x2cf8c92b01e4  resource=r-1f6cd447a89e8a7c0bab9731 kind=container from=intended status=active
+     34  2026-11-29T08:31:12.793682Z  operation.intended         x2cf8c92b01e4  operation=run-agent:x2cf8c92b01e4:1 kind=run-agent status=intended
+     35  2026-11-29T08:31:22.143452Z  operation.succeeded        x2cf8c92b01e4  operation=run-agent:x2cf8c92b01e4:1 kind=run-agent from=intended status=succeeded duration_ms=9349
+     36  2026-11-29T08:31:22.145473Z  operation.intended         x2cf8c92b01e4  operation=stop-container:x2cf8c92b01e4:1:ilmar-gate1-x2cf8c92b01e4-1 kind=stop-container status=intended
+     37  2026-11-29T08:31:22.145473Z  resource.changed           x2cf8c92b01e4  resource=r-1f6cd447a89e8a7c0bab9731 kind=container from=active status=releasing
+     38  2026-11-29T08:31:22.984411Z  operation.succeeded        x2cf8c92b01e4  operation=stop-container:x2cf8c92b01e4:1:ilmar-gate1-x2cf8c92b01e4-1 kind=stop-container from=intended status=succeeded duration_ms=837
+     39  2026-11-29T08:31:22.984411Z  resource.changed           x2cf8c92b01e4  resource=r-1f6cd447a89e8a7c0bab9731 kind=container from=releasing status=released
+     40  2026-11-29T08:31:23.602578Z  operation.intended         x2cf8c92b01e4  operation=freeze-candidate:x2cf8c92b01e4:1 kind=freeze-candidate status=intended
+     41  2026-11-29T08:31:23.624856Z  execution.transitioned     x2cf8c92b01e4  from=running_agent to=verifying
+     42  2026-11-29T08:31:23.624856Z  operation.succeeded        x2cf8c92b01e4  operation=freeze-candidate:x2cf8c92b01e4:1 kind=freeze-candidate from=intended status=succeeded duration_ms=21
+     43  2026-11-29T08:31:24.289770Z  operation.intended         x2cf8c92b01e4  operation=verify:x2cf8c92b01e4:1:run-1 kind=verify status=intended
+     44  2026-11-29T08:31:24.289770Z  resource.recorded          x2cf8c92b01e4  resource=r-e9fbe41e4cba27cb5545c2a4 kind=container status=intended
+     45  2026-11-29T08:31:24.289770Z  resource.recorded          x2cf8c92b01e4  resource=r-6c93564a7dee6869165dd953 kind=verification-checkout status=intended
+     46  2026-11-29T08:31:27.114865Z  evidence.recorded          x2cf8c92b01e4
+     47  2026-11-29T08:31:27.117444Z  execution.transitioned     x2cf8c92b01e4  from=verifying to=publishing
+     48  2026-11-29T08:31:27.117444Z  operation.succeeded        x2cf8c92b01e4  operation=verify:x2cf8c92b01e4:1:run-1 kind=verify from=intended status=succeeded duration_ms=2825
+     49  2026-11-29T08:31:27.117444Z  resource.changed           x2cf8c92b01e4  resource=r-e9fbe41e4cba27cb5545c2a4 kind=container from=intended status=released
+     50  2026-11-29T08:31:27.117444Z  resource.changed           x2cf8c92b01e4  resource=r-6c93564a7dee6869165dd953 kind=verification-checkout from=intended status=active
+     51  2026-11-29T08:31:27.766765Z  operation.intended         x2cf8c92b01e4  operation=publish-revision:x2cf8c92b01e4:1 kind=publish-revision status=intended
+     52  2026-11-29T08:31:31.358987Z  operation.succeeded        x2cf8c92b01e4  operation=publish-revision:x2cf8c92b01e4:1 kind=publish-revision from=intended status=succeeded duration_ms=3591
+     53  2026-11-29T08:31:31.753521Z  operation.intended         x2cf8c92b01e4  operation=upsert-change-request:x2cf8c92b01e4:1 kind=upsert-change-request status=intended
+     54  2026-11-29T08:31:31.753521Z  resource.recorded          x2cf8c92b01e4  resource=r-becf225ce73a9ba0ca8fdfa3 kind=change-request status=intended
+     55  2026-11-29T08:31:35.437606Z  execution.transitioned     x2cf8c92b01e4  from=publishing to=succeeded
+     56  2026-11-29T08:31:35.437606Z  operation.succeeded        x2cf8c92b01e4  operation=upsert-change-request:x2cf8c92b01e4:1 kind=upsert-change-request from=intended status=succeeded duration_ms=3679
+     57  2026-11-29T08:31:35.437606Z  resource.changed           x2cf8c92b01e4  resource=r-becf225ce73a9ba0ca8fdfa3 kind=change-request from=intended status=active
+     58  2026-11-29T08:31:35.443907Z  operation.intended         x2cf8c92b01e4  operation=post-update:x2cf8c92b01e4:1:published kind=post-update status=intended
+     59  2026-11-29T08:31:36.629678Z  operation.succeeded        x2cf8c92b01e4  operation=post-update:x2cf8c92b01e4:1:published kind=post-update from=intended status=succeeded duration_ms=1184
+     60  2026-11-29T08:31:36.632681Z  operation.intended         x2cf8c92b01e4  operation=delete-workspace:x2cf8c92b01e4:1 kind=delete-workspace status=intended
+     61  2026-11-29T08:31:36.632681Z  resource.changed           x2cf8c92b01e4  resource=r-62cfac0647d8e99c24e6c974 kind=workspace from=active status=releasing
+     62  2026-11-29T08:31:36.632681Z  resource.changed           x2cf8c92b01e4  resource=r-bed530daac6383210a77dd8b kind=workspace from=active status=releasing
+     63  2026-11-29T08:31:36.632681Z  resource.changed           x2cf8c92b01e4  resource=r-6c93564a7dee6869165dd953 kind=verification-checkout from=active status=releasing
+     64  2026-11-29T08:31:36.636278Z  operation.succeeded        x2cf8c92b01e4  operation=delete-workspace:x2cf8c92b01e4:1 kind=delete-workspace from=intended status=succeeded duration_ms=2
+     65  2026-11-29T08:31:36.636278Z  resource.changed           x2cf8c92b01e4  resource=r-62cfac0647d8e99c24e6c974 kind=workspace from=releasing status=released
+     66  2026-11-29T08:31:36.636278Z  resource.changed           x2cf8c92b01e4  resource=r-bed530daac6383210a77dd8b kind=workspace from=releasing status=released
+     67  2026-11-29T08:31:36.636278Z  resource.changed           x2cf8c92b01e4  resource=r-6c93564a7dee6869165dd953 kind=verification-checkout from=releasing status=released
+     68  2026-11-29T08:33:41.255250Z  execution.created          x9b77d1969b59  state=queued
+     69  2026-11-29T08:33:41.873309Z  operation.intended         x9b77d1969b59  operation=claim-task:x9b77d1969b59:1 kind=claim-task status=intended
+     70  2026-11-29T08:33:44.726715Z  execution.transitioned     x9b77d1969b59  from=queued to=claimed
+     71  2026-11-29T08:33:44.726715Z  operation.succeeded        x9b77d1969b59  operation=claim-task:x9b77d1969b59:1 kind=claim-task from=intended status=succeeded duration_ms=2852
+     72  2026-11-29T08:33:45.317892Z  execution.transitioned     x9b77d1969b59  from=claimed to=provisioning
+     73  2026-11-29T08:33:45.317892Z  budget.reserved            x9b77d1969b59  reason=budget-reserved
+     74  2026-11-29T08:33:45.320522Z  operation.intended         x9b77d1969b59  operation=create-workspace:x9b77d1969b59:1 kind=create-workspace status=intended
+     75  2026-11-29T08:33:45.320522Z  resource.recorded          x9b77d1969b59  resource=r-ca4428203d6aa0156d49843e kind=workspace status=intended
+     76  2026-11-29T08:33:45.322237Z  operation.succeeded        x9b77d1969b59  operation=create-workspace:x9b77d1969b59:1 kind=create-workspace from=intended status=succeeded duration_ms=0
+     77  2026-11-29T08:33:45.322237Z  resource.changed           x9b77d1969b59  resource=r-ca4428203d6aa0156d49843e kind=workspace from=intended status=active
+     78  2026-11-29T08:33:45.325009Z  operation.intended         x9b77d1969b59  operation=checkout-base:x9b77d1969b59:1 kind=checkout-base status=intended
+     79  2026-11-29T08:33:45.325009Z  resource.recorded          x9b77d1969b59  resource=r-c50b10878e019223872f48d8 kind=workspace status=intended
+     80  2026-11-29T08:33:46.508010Z  execution.transitioned     x9b77d1969b59  from=provisioning to=running_agent
+     81  2026-11-29T08:33:46.508010Z  operation.succeeded        x9b77d1969b59  operation=checkout-base:x9b77d1969b59:1 kind=checkout-base from=intended status=succeeded duration_ms=1181
+     82  2026-11-29T08:33:46.508010Z  resource.changed           x9b77d1969b59  resource=r-c50b10878e019223872f48d8 kind=workspace from=intended status=active
+     83  2026-11-29T08:33:47.120084Z  operation.intended         x9b77d1969b59  operation=start-container:x9b77d1969b59:1:ilmar-gate1-x9b77d1969b59-1 kind=start-container status=intended
+     84  2026-11-29T08:33:47.120084Z  resource.recorded          x9b77d1969b59  resource=r-efc406c915626c98c51cad01 kind=container status=intended
+     85  2026-11-29T08:33:48.744484Z  operation.succeeded        x9b77d1969b59  operation=start-container:x9b77d1969b59:1:ilmar-gate1-x9b77d1969b59-1 kind=start-container from=intended status=succeeded duration_ms=1623
+     86  2026-11-29T08:33:48.744484Z  resource.changed           x9b77d1969b59  resource=r-efc406c915626c98c51cad01 kind=container from=intended status=active
+     87  2026-11-29T08:33:48.748306Z  operation.intended         x9b77d1969b59  operation=run-agent:x9b77d1969b59:1 kind=run-agent status=intended
+     88  2026-11-29T08:33:58.997405Z  operation.succeeded        x9b77d1969b59  operation=run-agent:x9b77d1969b59:1 kind=run-agent from=intended status=succeeded duration_ms=10248
+     89  2026-11-29T08:33:59.000072Z  operation.intended         x9b77d1969b59  operation=stop-container:x9b77d1969b59:1:ilmar-gate1-x9b77d1969b59-1 kind=stop-container status=intended
+     90  2026-11-29T08:33:59.000072Z  resource.changed           x9b77d1969b59  resource=r-efc406c915626c98c51cad01 kind=container from=active status=releasing
+     91  2026-11-29T08:34:00.069311Z  operation.succeeded        x9b77d1969b59  operation=stop-container:x9b77d1969b59:1:ilmar-gate1-x9b77d1969b59-1 kind=stop-container from=intended status=succeeded duration_ms=1067
+     92  2026-11-29T08:34:00.069311Z  resource.changed           x9b77d1969b59  resource=r-efc406c915626c98c51cad01 kind=container from=releasing status=released
+     93  2026-11-29T08:34:00.713700Z  operation.intended         x9b77d1969b59  operation=freeze-candidate:x9b77d1969b59:1 kind=freeze-candidate status=intended
+     94  2026-11-29T08:34:00.736209Z  execution.transitioned     x9b77d1969b59  from=running_agent to=verifying
+     95  2026-11-29T08:34:00.736209Z  operation.succeeded        x9b77d1969b59  operation=freeze-candidate:x9b77d1969b59:1 kind=freeze-candidate from=intended status=succeeded duration_ms=21
+     96  2026-11-29T08:34:01.409727Z  operation.intended         x9b77d1969b59  operation=verify:x9b77d1969b59:1:run-1 kind=verify status=intended
+     97  2026-11-29T08:34:01.409727Z  resource.recorded          x9b77d1969b59  resource=r-1486ff9c189793def77446aa kind=container status=intended
+     98  2026-11-29T08:34:01.409727Z  resource.recorded          x9b77d1969b59  resource=r-e7b1805423f46e0ab941d721 kind=verification-checkout status=intended
+     99  2026-11-29T08:34:02.979431Z  evidence.recorded          x9b77d1969b59
+    100  2026-11-29T08:34:02.981669Z  execution.transitioned     x9b77d1969b59  from=verifying to=publishing
+    101  2026-11-29T08:34:02.981669Z  operation.succeeded        x9b77d1969b59  operation=verify:x9b77d1969b59:1:run-1 kind=verify from=intended status=succeeded duration_ms=1570
+    102  2026-11-29T08:34:02.981669Z  resource.changed           x9b77d1969b59  resource=r-1486ff9c189793def77446aa kind=container from=intended status=released
+    103  2026-11-29T08:34:02.981669Z  resource.changed           x9b77d1969b59  resource=r-e7b1805423f46e0ab941d721 kind=verification-checkout from=intended status=active
+    104  2026-11-29T08:34:03.644874Z  operation.intended         x9b77d1969b59  operation=publish-revision:x9b77d1969b59:1 kind=publish-revision status=intended
+    105  2026-11-29T08:34:07.318221Z  operation.succeeded        x9b77d1969b59  operation=publish-revision:x9b77d1969b59:1 kind=publish-revision from=intended status=succeeded duration_ms=3671
+    106  2026-11-29T08:34:07.689129Z  operation.intended         x9b77d1969b59  operation=upsert-change-request:x9b77d1969b59:1 kind=upsert-change-request status=intended
+    107  2026-11-29T08:34:07.689129Z  resource.recorded          x9b77d1969b59  resource=r-6ef46c32a5053c7aecbdbfc3 kind=change-request status=intended
+    108  2026-11-29T08:34:12.046872Z  execution.transitioned     x9b77d1969b59  from=publishing to=succeeded
+    109  2026-11-29T08:34:12.046872Z  operation.succeeded        x9b77d1969b59  operation=upsert-change-request:x9b77d1969b59:1 kind=upsert-change-request from=intended status=succeeded duration_ms=4353
+    110  2026-11-29T08:34:12.046872Z  resource.changed           x9b77d1969b59  resource=r-6ef46c32a5053c7aecbdbfc3 kind=change-request from=intended status=active
+    111  2026-11-29T08:34:12.052907Z  operation.intended         x9b77d1969b59  operation=post-update:x9b77d1969b59:1:published kind=post-update status=intended
+    112  2026-11-29T08:34:13.054181Z  operation.succeeded        x9b77d1969b59  operation=post-update:x9b77d1969b59:1:published kind=post-update from=intended status=succeeded duration_ms=1000
+    113  2026-11-29T08:34:13.056832Z  operation.intended         x9b77d1969b59  operation=delete-workspace:x9b77d1969b59:1 kind=delete-workspace status=intended
+    114  2026-11-29T08:34:13.056832Z  resource.changed           x9b77d1969b59  resource=r-ca4428203d6aa0156d49843e kind=workspace from=active status=releasing
+    115  2026-11-29T08:34:13.056832Z  resource.changed           x9b77d1969b59  resource=r-c50b10878e019223872f48d8 kind=workspace from=active status=releasing
+    116  2026-11-29T08:34:13.056832Z  resource.changed           x9b77d1969b59  resource=r-e7b1805423f46e0ab941d721 kind=verification-checkout from=active status=releasing
+    117  2026-11-29T08:34:13.060153Z  operation.succeeded        x9b77d1969b59  operation=delete-workspace:x9b77d1969b59:1 kind=delete-workspace from=intended status=succeeded duration_ms=2
+    118  2026-11-29T08:34:13.060153Z  resource.changed           x9b77d1969b59  resource=r-ca4428203d6aa0156d49843e kind=workspace from=releasing status=released
+    119  2026-11-29T08:34:13.060153Z  resource.changed           x9b77d1969b59  resource=r-c50b10878e019223872f48d8 kind=workspace from=releasing status=released
+    120  2026-11-29T08:34:13.060153Z  resource.changed           x9b77d1969b59  resource=r-e7b1805423f46e0ab941d721 kind=verification-checkout from=releasing status=released
+    121  2026-11-29T08:34:13.062112Z  instance.suspended         -  reason=budget-daily
+    122  2026-11-29T08:35:43.497845Z  ownership.acquired         -
+    123  2026-11-29T08:41:09.339857Z  ownership.acquired         -
+    124  2026-11-29T08:41:09.339857Z  instance.trial_revoked     -  reason=trial-revoked
+    125  2026-11-29T08:48:17.246679Z  ownership.acquired         -
+    126  2026-11-29T08:48:17.246679Z  instance.trial_authorized  -  reason=trial-authorized
+    127  2026-11-29T08:48:30.780009Z  ownership.acquired         -
+    128  2026-11-29T08:48:30.782277Z  instance.resumed           -  reason=operator-resumed
+    129  2026-11-29T08:48:47.242019Z  ownership.acquired         -
+    130  2026-11-29T08:48:52.921060Z  execution.created          x542a345c5c33  state=queued
+    131  2026-11-29T08:48:53.545810Z  operation.intended         x542a345c5c33  operation=claim-task:x542a345c5c33:1 kind=claim-task status=intended
+    132  2026-11-29T08:48:56.206715Z  execution.transitioned     x542a345c5c33  from=queued to=claimed
+    133  2026-11-29T08:48:56.206715Z  operation.succeeded        x542a345c5c33  operation=claim-task:x542a345c5c33:1 kind=claim-task from=intended status=succeeded duration_ms=2659
+    134  2026-11-29T08:48:56.859578Z  execution.transitioned     x542a345c5c33  from=claimed to=provisioning
+    135  2026-11-29T08:48:56.859578Z  budget.reserved            x542a345c5c33  reason=budget-reserved
+    136  2026-11-29T08:48:56.862368Z  operation.intended         x542a345c5c33  operation=create-workspace:x542a345c5c33:1 kind=create-workspace status=intended
+    137  2026-11-29T08:48:56.862368Z  resource.recorded          x542a345c5c33  resource=r-234234b53a74acd27d65cc78 kind=workspace status=intended
+    138  2026-11-29T08:48:56.864157Z  operation.succeeded        x542a345c5c33  operation=create-workspace:x542a345c5c33:1 kind=create-workspace from=intended status=succeeded duration_ms=0
+    139  2026-11-29T08:48:56.864157Z  resource.changed           x542a345c5c33  resource=r-234234b53a74acd27d65cc78 kind=workspace from=intended status=active
+    140  2026-11-29T08:48:56.866952Z  operation.intended         x542a345c5c33  operation=checkout-base:x542a345c5c33:1 kind=checkout-base status=intended
+    141  2026-11-29T08:48:56.866952Z  resource.recorded          x542a345c5c33  resource=r-8c851f89a7679f521b7050e1 kind=workspace status=intended
+    142  2026-11-29T08:48:58.059570Z  execution.transitioned     x542a345c5c33  from=provisioning to=running_agent
+    143  2026-11-29T08:48:58.059570Z  operation.succeeded        x542a345c5c33  operation=checkout-base:x542a345c5c33:1 kind=checkout-base from=intended status=succeeded duration_ms=1191
+    144  2026-11-29T08:48:58.059570Z  resource.changed           x542a345c5c33  resource=r-8c851f89a7679f521b7050e1 kind=workspace from=intended status=active
+    145  2026-11-29T08:48:58.678186Z  operation.intended         x542a345c5c33  operation=start-container:x542a345c5c33:1:ilmar-gate1-x542a345c5c33-1 kind=start-container status=intended
+    146  2026-11-29T08:48:58.678186Z  resource.recorded          x542a345c5c33  resource=r-a02ceb86ae47afeaa5b73df4 kind=container status=intended
+    147  2026-11-29T08:49:00.828604Z  operation.succeeded        x542a345c5c33  operation=start-container:x542a345c5c33:1:ilmar-gate1-x542a345c5c33-1 kind=start-container from=intended status=succeeded duration_ms=2149
+    148  2026-11-29T08:49:00.828604Z  resource.changed           x542a345c5c33  resource=r-a02ceb86ae47afeaa5b73df4 kind=container from=intended status=active
+    149  2026-11-29T08:49:00.832393Z  operation.intended         x542a345c5c33  operation=run-agent:x542a345c5c33:1 kind=run-agent status=intended
+    150  2026-11-29T08:49:09.334012Z  operation.succeeded        x542a345c5c33  operation=run-agent:x542a345c5c33:1 kind=run-agent from=intended status=succeeded duration_ms=8501
+    151  2026-11-29T08:49:09.335974Z  operation.intended         x542a345c5c33  operation=stop-container:x542a345c5c33:1:ilmar-gate1-x542a345c5c33-1 kind=stop-container status=intended
+    152  2026-11-29T08:49:09.335974Z  resource.changed           x542a345c5c33  resource=r-a02ceb86ae47afeaa5b73df4 kind=container from=active status=releasing
+    153  2026-11-29T08:49:10.241437Z  operation.succeeded        x542a345c5c33  operation=stop-container:x542a345c5c33:1:ilmar-gate1-x542a345c5c33-1 kind=stop-container from=intended status=succeeded duration_ms=904
+    154  2026-11-29T08:49:10.241437Z  resource.changed           x542a345c5c33  resource=r-a02ceb86ae47afeaa5b73df4 kind=container from=releasing status=released
+    155  2026-11-29T08:49:10.931231Z  operation.intended         x542a345c5c33  operation=freeze-candidate:x542a345c5c33:1 kind=freeze-candidate status=intended
+    156  2026-11-29T08:49:10.957282Z  execution.transitioned     x542a345c5c33  from=running_agent to=verifying
+    157  2026-11-29T08:49:10.957282Z  operation.succeeded        x542a345c5c33  operation=freeze-candidate:x542a345c5c33:1 kind=freeze-candidate from=intended status=succeeded duration_ms=24
+    158  2026-11-29T08:49:11.591064Z  operation.intended         x542a345c5c33  operation=verify:x542a345c5c33:1:run-1 kind=verify status=intended
+    159  2026-11-29T08:49:11.591064Z  resource.recorded          x542a345c5c33  resource=r-f4ad7781796f7c507c6bf41c kind=container status=intended
+    160  2026-11-29T08:49:11.591064Z  resource.recorded          x542a345c5c33  resource=r-b4f2c86729c770594e74f0bc kind=verification-checkout status=intended
+    161  2026-11-29T08:49:13.028700Z  evidence.recorded          x542a345c5c33
+    162  2026-11-29T08:49:13.030850Z  execution.transitioned     x542a345c5c33  from=verifying to=publishing
+    163  2026-11-29T08:49:13.030850Z  operation.succeeded        x542a345c5c33  operation=verify:x542a345c5c33:1:run-1 kind=verify from=intended status=succeeded duration_ms=1438
+    164  2026-11-29T08:49:13.030850Z  resource.changed           x542a345c5c33  resource=r-f4ad7781796f7c507c6bf41c kind=container from=intended status=released
+    165  2026-11-29T08:49:13.030850Z  resource.changed           x542a345c5c33  resource=r-b4f2c86729c770594e74f0bc kind=verification-checkout from=intended status=active
+    166  2026-11-29T08:49:13.751862Z  operation.intended         x542a345c5c33  operation=publish-revision:x542a345c5c33:1 kind=publish-revision status=intended
+    167  2026-11-29T08:49:17.253511Z  operation.succeeded        x542a345c5c33  operation=publish-revision:x542a345c5c33:1 kind=publish-revision from=intended status=succeeded duration_ms=3500
+    168  2026-11-29T08:49:17.656857Z  operation.intended         x542a345c5c33  operation=upsert-change-request:x542a345c5c33:1 kind=upsert-change-request status=intended
+    169  2026-11-29T08:49:17.656857Z  resource.recorded          x542a345c5c33  resource=r-87cb3230a32ce6bd6e1edca4 kind=change-request status=intended
+    170  2026-11-29T08:49:21.241728Z  execution.transitioned     x542a345c5c33  from=publishing to=succeeded
+    171  2026-11-29T08:49:21.241728Z  operation.succeeded        x542a345c5c33  operation=upsert-change-request:x542a345c5c33:1 kind=upsert-change-request from=intended status=succeeded duration_ms=3580
+    172  2026-11-29T08:49:21.241728Z  resource.changed           x542a345c5c33  resource=r-87cb3230a32ce6bd6e1edca4 kind=change-request from=intended status=active
+    173  2026-11-29T08:49:21.248517Z  operation.intended         x542a345c5c33  operation=post-update:x542a345c5c33:1:published kind=post-update status=intended
+    174  2026-11-29T08:49:22.256707Z  operation.succeeded        x542a345c5c33  operation=post-update:x542a345c5c33:1:published kind=post-update from=intended status=succeeded duration_ms=1007
+    175  2026-11-29T08:49:22.259664Z  operation.intended         x542a345c5c33  operation=delete-workspace:x542a345c5c33:1 kind=delete-workspace status=intended
+    176  2026-11-29T08:49:22.259664Z  resource.changed           x542a345c5c33  resource=r-234234b53a74acd27d65cc78 kind=workspace from=active status=releasing
+    177  2026-11-29T08:49:22.259664Z  resource.changed           x542a345c5c33  resource=r-8c851f89a7679f521b7050e1 kind=workspace from=active status=releasing
+    178  2026-11-29T08:49:22.259664Z  resource.changed           x542a345c5c33  resource=r-b4f2c86729c770594e74f0bc kind=verification-checkout from=active status=releasing
+    179  2026-11-29T08:49:22.262952Z  operation.succeeded        x542a345c5c33  operation=delete-workspace:x542a345c5c33:1 kind=delete-workspace from=intended status=succeeded duration_ms=2
+    180  2026-11-29T08:49:22.262952Z  resource.changed           x542a345c5c33  resource=r-234234b53a74acd27d65cc78 kind=workspace from=releasing status=released
+    181  2026-11-29T08:49:22.262952Z  resource.changed           x542a345c5c33  resource=r-8c851f89a7679f521b7050e1 kind=workspace from=releasing status=released
+    182  2026-11-29T08:49:22.262952Z  resource.changed           x542a345c5c33  resource=r-b4f2c86729c770594e74f0bc kind=verification-checkout from=releasing status=released
+    183  2026-11-29T08:57:09.484708Z  ownership.acquired         -
+    184  2026-11-29T08:57:24.470806Z  ownership.acquired         -
+    185  2026-11-29T08:57:24.470806Z  instance.trial_revoked     -  reason=trial-revoked
+    186  2026-11-29T08:57:24.654998Z  ownership.acquired         -
+    187  2026-11-29T08:57:24.654998Z  instance.trial_authorized  -  reason=trial-authorized
+    188  2026-11-29T08:57:43.610856Z  ownership.acquired         -
+    189  2026-11-29T08:57:51.005572Z  execution.created          xb56928059581  state=queued
+    190  2026-11-29T08:57:51.689034Z  operation.intended         xb56928059581  operation=claim-task:xb56928059581:1 kind=claim-task status=intended
+    191  2026-11-29T08:57:54.543641Z  execution.transitioned     xb56928059581  from=queued to=claimed
+    192  2026-11-29T08:57:54.543641Z  operation.succeeded        xb56928059581  operation=claim-task:xb56928059581:1 kind=claim-task from=intended status=succeeded duration_ms=2853
+    193  2026-11-29T08:57:55.213262Z  execution.transitioned     xb56928059581  from=claimed to=provisioning
+    194  2026-11-29T08:57:55.213262Z  budget.reserved            xb56928059581  reason=budget-reserved
+    195  2026-11-29T08:57:55.216301Z  operation.intended         xb56928059581  operation=create-workspace:xb56928059581:1 kind=create-workspace status=intended
+    196  2026-11-29T08:57:55.216301Z  resource.recorded          xb56928059581  resource=r-52ecd34b24bdccdccaf86523 kind=workspace status=intended
+    197  2026-11-29T08:57:55.218584Z  operation.succeeded        xb56928059581  operation=create-workspace:xb56928059581:1 kind=create-workspace from=intended status=succeeded duration_ms=0
+    198  2026-11-29T08:57:55.218584Z  resource.changed           xb56928059581  resource=r-52ecd34b24bdccdccaf86523 kind=workspace from=intended status=active
+    199  2026-11-29T08:57:55.221119Z  operation.intended         xb56928059581  operation=checkout-base:xb56928059581:1 kind=checkout-base status=intended
+    200  2026-11-29T08:57:55.221119Z  resource.recorded          xb56928059581  resource=r-10d1bde8d7a428fc39590688 kind=workspace status=intended
+    201  2026-11-29T08:57:56.405082Z  execution.transitioned     xb56928059581  from=provisioning to=running_agent
+    202  2026-11-29T08:57:56.405082Z  operation.succeeded        xb56928059581  operation=checkout-base:xb56928059581:1 kind=checkout-base from=intended status=succeeded duration_ms=1183
+    203  2026-11-29T08:57:56.405082Z  resource.changed           xb56928059581  resource=r-10d1bde8d7a428fc39590688 kind=workspace from=intended status=active
+    204  2026-11-29T08:57:57.077376Z  operation.intended         xb56928059581  operation=start-container:xb56928059581:1:ilmar-gate1-xb56928059581-1 kind=start-container status=intended
+    205  2026-11-29T08:57:57.077376Z  resource.recorded          xb56928059581  resource=r-879a87ea561c9035760dd0fb kind=container status=intended
+    206  2026-11-29T08:57:59.174289Z  operation.succeeded        xb56928059581  operation=start-container:xb56928059581:1:ilmar-gate1-xb56928059581-1 kind=start-container from=intended status=succeeded duration_ms=2095
+    207  2026-11-29T08:57:59.174289Z  resource.changed           xb56928059581  resource=r-879a87ea561c9035760dd0fb kind=container from=intended status=active
+    208  2026-11-29T08:57:59.178319Z  operation.intended         xb56928059581  operation=run-agent:xb56928059581:1 kind=run-agent status=intended
+    209  2026-11-29T08:58:04.304642Z  operation.succeeded        xb56928059581  operation=run-agent:xb56928059581:1 kind=run-agent from=intended status=succeeded duration_ms=5125
+    210  2026-11-29T08:58:04.306654Z  operation.intended         xb56928059581  operation=stop-container:xb56928059581:1:ilmar-gate1-xb56928059581-1 kind=stop-container status=intended
+    211  2026-11-29T08:58:04.306654Z  resource.changed           xb56928059581  resource=r-879a87ea561c9035760dd0fb kind=container from=active status=releasing
+    212  2026-11-29T08:58:04.405422Z  operation.succeeded        xb56928059581  operation=stop-container:xb56928059581:1:ilmar-gate1-xb56928059581-1 kind=stop-container from=intended status=succeeded duration_ms=97
+    213  2026-11-29T08:58:04.405422Z  resource.changed           xb56928059581  resource=r-879a87ea561c9035760dd0fb kind=container from=releasing status=released
+    214  2026-11-29T08:58:04.407371Z  instance.suspended         -  reason=kill-switch
+    215  2026-11-29T08:58:05.077663Z  execution.transitioned     xb56928059581  from=running_agent to=retry_wait reason=suspension-interrupted
+    216  2026-11-29T08:58:53.176032Z  ownership.acquired         -
+    217  2026-11-29T08:58:53.178616Z  instance.resumed           -  reason=operator-resumed
+    218  2026-11-29T08:58:53.412835Z  ownership.acquired         -
+    219  2026-11-29T08:59:19.092109Z  ownership.acquired         -
+    220  2026-11-29T08:59:19.094285Z  instance.suspended         -  reason=operator-suspended
+    221  2026-11-29T09:01:02.159947Z  ownership.acquired         -
+    222  2026-11-29T09:01:02.159947Z  instance.trial_revoked     -  reason=trial-revoked
+    223  2026-11-29T09:01:02.348761Z  ownership.acquired         -
+    224  2026-11-29T09:01:02.348761Z  instance.trial_authorized  -  reason=trial-authorized
+    225  2026-11-29T09:01:19.409072Z  ownership.acquired         -
+    226  2026-11-29T09:01:19.411036Z  instance.resumed           -  reason=operator-resumed
+    227  2026-11-29T09:01:19.645372Z  ownership.acquired         -
+    228  2026-11-29T09:01:19.647559Z  instance.suspended         -  reason=restart-loop
+    229  2026-11-29T09:22:45.955680Z  ownership.acquired         -
+    230  2026-11-29T09:24:05.801086Z  ownership.acquired         -
+    231  2026-11-29T09:24:05.803184Z  instance.resumed           -  reason=operator-resumed
+    232  2026-11-29T09:24:21.511224Z  ownership.acquired         -
+    233  2026-11-29T09:24:23.753432Z  execution.transitioned     xb56928059581  from=retry_wait to=provisioning
+    234  2026-11-29T09:24:23.753432Z  budget.reserved            xb56928059581  reason=budget-reserved
+    235  2026-11-29T09:24:23.759568Z  operation.intended         xb56928059581  operation=create-workspace:xb56928059581:2 kind=create-workspace status=intended
+    236  2026-11-29T09:24:23.759568Z  resource.recorded          xb56928059581  resource=r-cfe9d66c210dd0257984c871 kind=workspace status=intended
+    237  2026-11-29T09:24:23.762105Z  operation.succeeded        xb56928059581  operation=create-workspace:xb56928059581:2 kind=create-workspace from=intended status=succeeded duration_ms=0
+    238  2026-11-29T09:24:23.762105Z  resource.changed           xb56928059581  resource=r-cfe9d66c210dd0257984c871 kind=workspace from=intended status=active
+    239  2026-11-29T09:24:23.766666Z  operation.intended         xb56928059581  operation=checkout-base:xb56928059581:2 kind=checkout-base status=intended
+    240  2026-11-29T09:24:23.766666Z  resource.recorded          xb56928059581  resource=r-99addab055d449d6d4765512 kind=workspace status=intended
+    241  2026-11-29T09:24:25.054007Z  execution.transitioned     xb56928059581  from=provisioning to=running_agent
+    242  2026-11-29T09:24:25.054007Z  operation.succeeded        xb56928059581  operation=checkout-base:xb56928059581:2 kind=checkout-base from=intended status=succeeded duration_ms=1286
+    243  2026-11-29T09:24:25.054007Z  resource.changed           xb56928059581  resource=r-99addab055d449d6d4765512 kind=workspace from=intended status=active
+    244  2026-11-29T09:24:25.707153Z  operation.intended         xb56928059581  operation=start-container:xb56928059581:2:ilmar-gate1-xb56928059581-2 kind=start-container status=intended
+    245  2026-11-29T09:24:25.707153Z  resource.recorded          xb56928059581  resource=r-98eca258ee57aa646131b4ee kind=container status=intended
+    246  2026-11-29T09:24:28.081253Z  operation.succeeded        xb56928059581  operation=start-container:xb56928059581:2:ilmar-gate1-xb56928059581-2 kind=start-container from=intended status=succeeded duration_ms=2372
+    247  2026-11-29T09:24:28.081253Z  resource.changed           xb56928059581  resource=r-98eca258ee57aa646131b4ee kind=container from=intended status=active
+    248  2026-11-29T09:24:28.086487Z  operation.intended         xb56928059581  operation=run-agent:xb56928059581:2 kind=run-agent status=intended
+    249  2026-11-29T09:24:36.886031Z  operation.succeeded        xb56928059581  operation=run-agent:xb56928059581:2 kind=run-agent from=intended status=succeeded duration_ms=8798
+    250  2026-11-29T09:24:36.888505Z  operation.intended         xb56928059581  operation=stop-container:xb56928059581:2:ilmar-gate1-xb56928059581-2 kind=stop-container status=intended
+    251  2026-11-29T09:24:36.888505Z  resource.changed           xb56928059581  resource=r-98eca258ee57aa646131b4ee kind=container from=active status=releasing
+    252  2026-11-29T09:24:37.828799Z  operation.succeeded        xb56928059581  operation=stop-container:xb56928059581:2:ilmar-gate1-xb56928059581-2 kind=stop-container from=intended status=succeeded duration_ms=938
+    253  2026-11-29T09:24:37.828799Z  resource.changed           xb56928059581  resource=r-98eca258ee57aa646131b4ee kind=container from=releasing status=released
+    254  2026-11-29T09:24:38.512237Z  operation.intended         xb56928059581  operation=freeze-candidate:xb56928059581:2 kind=freeze-candidate status=intended
+    255  2026-11-29T09:24:38.534699Z  execution.transitioned     xb56928059581  from=running_agent to=verifying
+    256  2026-11-29T09:24:38.534699Z  operation.succeeded        xb56928059581  operation=freeze-candidate:xb56928059581:2 kind=freeze-candidate from=intended status=succeeded duration_ms=21
+    257  2026-11-29T09:24:39.222040Z  operation.intended         xb56928059581  operation=verify:xb56928059581:2:run-1 kind=verify status=intended
+    258  2026-11-29T09:24:39.222040Z  resource.recorded          xb56928059581  resource=r-59f22200fe033759448b1316 kind=container status=intended
+    259  2026-11-29T09:24:39.222040Z  resource.recorded          xb56928059581  resource=r-af6a0a2d14800d7de05fb291 kind=verification-checkout status=intended
+    260  2026-11-29T09:24:40.691313Z  evidence.recorded          xb56928059581
+    261  2026-11-29T09:24:40.693679Z  execution.transitioned     xb56928059581  from=verifying to=publishing
+    262  2026-11-29T09:24:40.693679Z  operation.succeeded        xb56928059581  operation=verify:xb56928059581:2:run-1 kind=verify from=intended status=succeeded duration_ms=1470
+    263  2026-11-29T09:24:40.693679Z  resource.changed           xb56928059581  resource=r-59f22200fe033759448b1316 kind=container from=intended status=released
+    264  2026-11-29T09:24:40.693679Z  resource.changed           xb56928059581  resource=r-af6a0a2d14800d7de05fb291 kind=verification-checkout from=intended status=active
+    265  2026-11-29T09:24:41.382182Z  operation.intended         xb56928059581  operation=publish-revision:xb56928059581:2 kind=publish-revision status=intended
+    266  2026-11-29T09:24:44.901376Z  operation.succeeded        xb56928059581  operation=publish-revision:xb56928059581:2 kind=publish-revision from=intended status=succeeded duration_ms=3518
+    267  2026-11-29T09:24:45.290264Z  operation.intended         xb56928059581  operation=upsert-change-request:xb56928059581:2 kind=upsert-change-request status=intended
+    268  2026-11-29T09:24:45.290264Z  resource.recorded          xb56928059581  resource=r-2b1cc13487cb366b1ca5e554 kind=change-request status=intended
+    269  2026-11-29T09:24:49.204904Z  execution.transitioned     xb56928059581  from=publishing to=succeeded
+    270  2026-11-29T09:24:49.204904Z  operation.succeeded        xb56928059581  operation=upsert-change-request:xb56928059581:2 kind=upsert-change-request from=intended status=succeeded duration_ms=3908
+    271  2026-11-29T09:24:49.204904Z  resource.changed           xb56928059581  resource=r-2b1cc13487cb366b1ca5e554 kind=change-request from=intended status=active
+    272  2026-11-29T09:24:49.212950Z  operation.intended         xb56928059581  operation=post-update:xb56928059581:2:published kind=post-update status=intended
+    273  2026-11-29T09:24:50.292320Z  operation.succeeded        xb56928059581  operation=post-update:xb56928059581:2:published kind=post-update from=intended status=succeeded duration_ms=1078
+    274  2026-11-29T09:24:50.295693Z  operation.intended         xb56928059581  operation=delete-workspace:xb56928059581:2 kind=delete-workspace status=intended
+    275  2026-11-29T09:24:50.295693Z  resource.changed           xb56928059581  resource=r-cfe9d66c210dd0257984c871 kind=workspace from=active status=releasing
+    276  2026-11-29T09:24:50.295693Z  resource.changed           xb56928059581  resource=r-99addab055d449d6d4765512 kind=workspace from=active status=releasing
+    277  2026-11-29T09:24:50.295693Z  resource.changed           xb56928059581  resource=r-af6a0a2d14800d7de05fb291 kind=verification-checkout from=active status=releasing
+    278  2026-11-29T09:24:50.299272Z  operation.succeeded        xb56928059581  operation=delete-workspace:xb56928059581:2 kind=delete-workspace from=intended status=succeeded duration_ms=2
+    279  2026-11-29T09:24:50.299272Z  resource.changed           xb56928059581  resource=r-cfe9d66c210dd0257984c871 kind=workspace from=releasing status=released
+    280  2026-11-29T09:24:50.299272Z  resource.changed           xb56928059581  resource=r-99addab055d449d6d4765512 kind=workspace from=releasing status=released
+    281  2026-11-29T09:24:50.299272Z  resource.changed           xb56928059581  resource=r-af6a0a2d14800d7de05fb291 kind=verification-checkout from=releasing status=released
+    282  2026-11-29T09:24:57.182026Z  instance.suspended         -  reason=budget-daily
+    283  2026-11-29T09:28:09.877903Z  ownership.acquired         -
+    284  2026-11-29T09:28:09.877903Z  instance.trial_revoked     -  reason=trial-revoked
+    285  2026-11-29T09:32:37.413996Z  ownership.acquired         -
+    286  2026-11-29T09:32:37.413996Z  instance.trial_authorized  -  reason=trial-authorized
+    287  2026-11-29T09:32:37.597568Z  ownership.acquired         -
+    288  2026-11-29T09:32:37.599394Z  instance.resumed           -  reason=operator-resumed
+    289  2026-11-29T09:32:57.007230Z  ownership.acquired         -
+    290  2026-11-29T09:48:57.565369Z  ownership.acquired         -
+    291  2026-11-29T09:56:00.946960Z  ownership.acquired         -
+    292  2026-11-29T09:56:00.949007Z  instance.suspended         -  reason=operator-suspended
+    293  2026-11-29T09:56:01.134095Z  ownership.acquired         -
+    294  2026-11-29T09:56:01.134095Z  instance.trial_revoked     -  reason=trial-revoked
+    295  2026-11-29T13:06:20.107904Z  ownership.acquired         -
+    296  2026-11-29T13:06:20.111143Z  instance.resumed           -  reason=operator-resumed
+    297  2026-11-29T13:06:20.295960Z  ownership.acquired         -
+    298  2026-11-29T13:06:20.295960Z  instance.trial_authorized  -  reason=trial-authorized
+    299  2026-11-29T13:06:40.678882Z  ownership.acquired         -
+    300  2026-11-29T13:09:03.548601Z  ownership.acquired         -
+    301  2026-11-29T13:09:26.964875Z  instance.trial_revoked     -  reason=trial-revoked
