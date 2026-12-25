@@ -22,7 +22,6 @@ published metadata at the time of adding them:
 | --- | --- | --- |
 | pytest | Test runner | MIT |
 | pytest-xdist | Runs the tests in parallel in CI | MIT |
-| execnet | Dependency of pytest-xdist | MIT |
 | ruff | Linter and formatter | MIT |
 | mypy | Static type checker | MIT |
 | setuptools | Build backend | MIT |
