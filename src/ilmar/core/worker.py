@@ -40,7 +40,7 @@ from typing import NoReturn
 from ilmar.core import blocked, tracker
 from ilmar.core.cancel_inbox import CancelRequest
 from ilmar.core.cancel_watcher import SUSPENSION_CHECK_FAILED, WATCH_INTERVAL_SECONDS, Watcher
-from ilmar.core.cancellation import Cancellations, cancellation_accepted
+from ilmar.core.cancellation import Cancellations, cancel_requests, cancellation_accepted
 from ilmar.core.clock import not_before
 from ilmar.core.components import Components
 from ilmar.core.effects import (
@@ -465,8 +465,10 @@ class _Run:
 
     def spend_settled(self, attempt: int) -> bool:
         return any(
-            e.type is EventType.EXECUTION_MODEL_SPEND and e.attempt == attempt
-            for e in self.store.events(execution_id=self.id)
+            e.attempt == attempt
+            for e in self.store.events(
+                execution_id=self.id, types=(EventType.EXECUTION_MODEL_SPEND,)
+            )
         )
 
     def agent_ran(self, attempt: int) -> bool:
@@ -1198,11 +1200,8 @@ class _Run:
         """Record the tracker's cancellation decision, with any clearing, in one commit."""
         current = self.w.effects.events.pass_id
         if any(
-            e.type is EventType.EXECUTION_CANCEL_REQUESTED
-            and e.actor.kind is tracker.COORDINATOR.kind
-            and e.reason == reason
-            and e.pass_id == current
-            for e in self.store.events(execution_id=self.id)
+            e.actor.kind is tracker.COORDINATOR.kind and e.reason == reason and e.pass_id == current
+            for e in cancel_requests(self.store, self.id)
         ):
             return  # one recording per pass and decision
         decided = self.w.cancellations.decide(self.current())
@@ -1211,7 +1210,9 @@ class _Run:
 
     def clearing(self, *, observed: str | None) -> tuple[Event, ...]:
         """The ``cleared`` event that closes the open observation, if there is one."""
-        observation = tracker.open_observation(self.store.events(execution_id=self.id))
+        observation = tracker.open_observation(
+            self.store.events(execution_id=self.id, types=(EventType.EXECUTION_CLAIM_LOST,))
+        )
         if observation is None:
             return ()
         claim = str(observation.data.get("claim"))
@@ -1311,9 +1312,7 @@ class _Run:
             self.move(S.CANCELLED, reason, code=code)
 
     def cancel_reason(self) -> str:
-        return tracker.accepted_reason(self.store.events(execution_id=self.id)) or (
-            "cancel-requested"
-        )
+        return tracker.accepted_reason(cancel_requests(self.store, self.id)) or "cancel-requested"
 
     def finish(self, execution: Execution) -> WorkerResult:
         effects = self.w.effects
@@ -1380,8 +1379,8 @@ class _Run:
         """The reason code of this execution's latest ``kind`` event (into ``state``):
         read from the durable events, so a later pass reports the code of a failure
         recorded before a crash."""
-        for event in reversed(self.store.events(execution_id=self.id)):
-            if event.type is kind and (state is None or event.data.get("to") == state.value):
+        for event in reversed(self.store.events(execution_id=self.id, types=(kind,))):
+            if state is None or event.data.get("to") == state.value:
                 return event.reason
         return None
 

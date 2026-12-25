@@ -43,7 +43,11 @@ then 273 s, as the history grew.
 - **The callers read narrowly:**
   - trial usage: the counted types, after the trial's own record;
   - an intent: the operation's own execution, or the instance-scoped events;
-  - unreviewed spend: its two types.
+  - unreviewed spend: its two types;
+  - one execution's cancellation decisions, resolutions, spend and reason
+    codes: only those types. `Worker.lost_claim` alone reads the execution's
+    whole history, because it compares an observation with every event of its
+    pass.
 - **Unchanged:**
   - the hash chain is verified over the whole log (`ilmar events verify`,
     recovery), never through a filter;
@@ -54,6 +58,10 @@ then 273 s, as the history grew.
 - Good: per-pass reads cost the same whatever the history's length. A test
   shows it on both stores, with ten times the history.
 - Good: no migration, and old databases work unchanged.
+- Bad: a per-execution read no longer notices a damaged event of a type it did
+  not ask for, and a damaged `type` column hides its event from such a read.
+  The append-only triggers guard both. `ilmar events verify` finds a damaged
+  line, but does not compare the `type` column with it.
 - Bad: SQLite's type filter has no index, so it scans rows without decoding
   them. If that ever shows in a profile, an index on `(type, seq)` is a small,
   separate migration.
@@ -64,7 +72,9 @@ then 273 s, as the history grew.
   filtered, on every store.
 - **Cost:** decodes for each narrow read stay flat while the history grows
   tenfold; a full read still decodes everything.
-- **Callers:** trial usage asks only for its own types after its record.
+- **Callers:** trial usage asks only for its own types after its record. In
+  every recovery scenario, only `lost_claim` reads an execution's events
+  without naming types.
 
 ## Revisit when
 
