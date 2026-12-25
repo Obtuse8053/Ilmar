@@ -91,8 +91,9 @@ workspace cap stays the independent hard backstop**, in every mode, and the
 Gate 1 cap drill tests it.
 
 **Status:** built and tested (compatibility with the pinned Claude Code
-through the real sidecar; unit and real-Podman tests). It is **not reachable
-from any configuration** until its acceptance gates pass (#111, Gate 2).
+through the real sidecar; unit and real-Podman tests). Configuration can
+choose it **in manual mode only**, and it is off by default (ADR-0044). The
+loop cannot use it until Mode 2's own decision and its gate (#111, #96).
 
 **Revisit** (ADR-0037): more than one concurrent execution or repository, or
 a provable input bound from the provider.
