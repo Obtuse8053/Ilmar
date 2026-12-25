@@ -3,14 +3,17 @@
 
 ``suspend`` and ``resume`` take the instance lock and write the durable
 suspension record with its event, in one fenced commit. They open only the
-execution store: no tracker, forge, container runtime or secret. While a
-coordinator runs, the lock is held and they report that. ``budget`` only reads.
+execution store: no tracker, forge, container runtime or secret. While a loop
+runs, the lock is held: ``suspend`` then leaves a request the loop applies at
+its next check (ADR-0047), and ``resume`` reports that the instance is in use
+(a suspended loop has already stopped). ``budget`` only reads.
 
 Exit codes:
 
 ======  =============================================================
-0       done (or, for ``budget``, nothing suspended)
-3       configuration problem, or the instance is in use
+0       done, or requested from the running loop (or, for ``budget``,
+        nothing suspended)
+3       configuration problem, or (``resume``) the instance is in use
 78      ``resume`` refused: the cause is not gone; ``budget``: suspended
 ======  =============================================================
 """
@@ -18,6 +21,7 @@ Exit codes:
 from __future__ import annotations
 
 import argparse
+import os
 import sqlite3
 import sys
 from collections.abc import Callable
@@ -27,12 +31,19 @@ from typing import TextIO, cast
 
 from ilmar.adapters.registry import event_reader, store_writer
 from ilmar.config import IlmarConfig, load_config
-from ilmar.core import kill_switch
+from ilmar.core import kill_switch, operator_requests
+from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
 from ilmar.core.starts import StartLimits, breach_if_started, read_starts, start_log_path
 from ilmar.core.suspension import SPEND_EVENTS, resume_blocker, spend_reviews, unreviewed_spend
 from ilmar.domain.budget import Suspension, SuspensionReason, micros_to_usd
-from ilmar.domain.errors import ConfigError, FencingError, LedgerIntegrityError, StartLogError
+from ilmar.domain.errors import (
+    ConfigError,
+    FencingError,
+    InstanceLockedError,
+    LedgerIntegrityError,
+    StartLogError,
+)
 from ilmar.domain.events import Actor, ActorKind, EventContext
 from ilmar.domain.ledger import Commit
 from ilmar.ports.execution_store import ExecutionStore
@@ -113,6 +124,12 @@ def run(
             ownership = Ownership.take(
                 layout=layout, store=store, instance_id=config.instance_id, now=now()
             )
+        except InstanceLockedError as exc:
+            if args.command == "suspend":  # ADR-0047: ask the running loop instead
+                return _request_suspend(config, layout, args, now(), out=out, err=err)
+            print(f"error: cannot own this instance (is a coordinator running?): {exc}; a "
+                  "suspended loop has stopped, so resume once it has", file=err)  # fmt: skip
+            return CONFIGURATION
         except (FencingError, OSError) as exc:
             print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
             return CONFIGURATION
@@ -187,6 +204,57 @@ def run(
         close = getattr(store, "close", None)
         if callable(close):
             close()
+
+
+def _request_suspend(
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    args: argparse.Namespace,
+    at: datetime,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    """A loop holds the instance lock: leave a request it applies at its next check
+    (ADR-0047 §1). The store is only read here."""
+    note = args.note[:_DETAIL_LIMIT]
+    if not note.isprintable():
+        print("error: --note must be printable text", file=err)
+        return CONFIGURATION
+    try:
+        reader = event_reader(config)()
+    except (ConfigError, OSError, sqlite3.Error) as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        current = reader.suspension()  # type: ignore[attr-defined]
+    finally:
+        reader.close()  # type: ignore[attr-defined]
+    if current is not None:
+        print(f"already suspended: {current.reason.value} since {current.since}", file=out)
+        return OK
+    try:
+        inbox = operator_requests.open_operator_inbox(layout, create=True)
+        try:
+            submitted = operator_requests.submit(
+                inbox, operator_requests.SUSPEND, args.actor, now=at, note=note
+            )
+        finally:
+            os.close(inbox)
+    except (operator_requests.UnsafeInboxError, operator_requests.InvalidEntryError,
+            ValueError, OSError) as exc:  # fmt: skip
+        print(f"error: the request could not be left for the running loop: {exc}", file=err)
+        return CONFIGURATION
+    request = submitted.request
+    if submitted.created:
+        print(f"requested ({request.request_id}): suspend. A loop is running; it applies the "
+              "request at its next check (after the current pass, or within seconds while it "
+              "waits) and then stops with exit 78. To stop a running agent at once, use the "
+              "kill switch", file=out)  # fmt: skip
+    else:
+        print(f"already requested ({request.request_id}, by {request.actor}): suspend; the "
+              "running loop applies it at its next check", file=out)  # fmt: skip
+    return OK
 
 
 def _status(config: IlmarConfig, *, out: TextIO, err: TextIO, now: datetime) -> int:

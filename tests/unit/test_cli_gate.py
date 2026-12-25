@@ -7,16 +7,21 @@ import argparse
 import hashlib
 import io
 import json
+import os
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from ilmar import cli_gate
 from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.cli import _build_parser
+from ilmar.core import operator_requests
+from ilmar.core.layout import WorkspaceLayout
+from ilmar.core.ownership import InstanceLock
 from ilmar.domain.events import ActorKind, EventType
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -58,6 +63,35 @@ def ilmar(*argv: str, checkout: Path, now: datetime = NOW) -> tuple[int, str, st
     out, err = io.StringIO(), io.StringIO()
     code = cli_gate.run(args, out=out, err=err, now=lambda: now, checkout=checkout)
     return code, out.getvalue(), err.getvalue()
+
+
+def test_show_before_the_store_exists_says_so(config: Path, checkout: Path) -> None:
+    """#170: a read-only open of a missing store raised sqlite3.OperationalError,
+    which the OSError handler did not catch, so `gate show` printed a traceback."""
+    assert not (state(config) / "executions.sqlite3").exists()
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out.strip(), err) == (0, "no execution store yet: no gate records", "")
+    assert not (state(config) / "executions.sqlite3").exists()  # showing created nothing
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: p.write_bytes(b"not a database, " * 64),  # a file SQLite rejects
+        lambda p: p.mkdir(),  # a directory where the store should be
+    ],
+    ids=["not-a-database", "a-directory"],
+)
+def test_show_reports_a_store_that_exists_but_cannot_be_read(
+    config: Path, checkout: Path, make: Any
+) -> None:
+    """#180 review: anything at the store's path that is not a readable store is an
+    error (exit 3), never "no store yet"."""
+    state(config).mkdir()
+    make(state(config) / "executions.sqlite3")
+    code, out, err = ilmar("gate", "show", "--config", str(config), checkout=checkout)
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read")
 
 
 def test_a_person_records_shows_and_revokes_a_gate(config: Path, checkout: Path) -> None:
@@ -209,6 +243,58 @@ def test_a_trial_is_authorized_shown_and_ended(supervised: Path, checkout: Path)
     assert code == 0
     code, out, _ = ilmar("gate", "show", "--config", str(supervised), checkout=checkout)
     assert "trial #1 revoked" in out
+
+
+def test_end_trial_leaves_a_request_while_a_loop_holds_the_instance(
+    supervised: Path, checkout: Path
+) -> None:
+    """ADR-0047 §1: the store is not written; the running loop gets one request
+    that names the unrevoked trial, and a second submitter sees the first."""
+    ilmar("gate", "trial", "--config", str(supervised), "--as", "alice", *TRIAL,
+          checkout=checkout)  # fmt: skip
+    lock = InstanceLock.acquire(WorkspaceLayout.under(state(supervised)))
+    try:
+        code, out, err = ilmar("gate", "end-trial", "--config", str(supervised), "--as", "bob",
+                               checkout=checkout)  # fmt: skip
+        again, out_again, _ = ilmar("gate", "end-trial", "--config", str(supervised),
+                                    "--as", "carol", checkout=checkout)  # fmt: skip
+        record, _, record_err = ilmar("gate", "record", "--config", str(supervised),
+                                      "--as", "alice", *RECORD, checkout=checkout)  # fmt: skip
+    finally:
+        lock.release()
+    assert (code, err) == (0, ""), err
+    assert out.startswith("requested (q-")
+    assert "revoke trial #1" in out
+    assert "exit 3" in out
+    assert (again, "by bob" in out_again) == (0, True)
+    assert (record, "cannot own this instance" in record_err) == (3, True)  # lock-only
+    _, shown, _ = ilmar("gate", "show", "--config", str(supervised), checkout=checkout)
+    assert "trial #1 unrevoked" in shown  # the command wrote nothing
+    layout = WorkspaceLayout.under(state(supervised))
+    inbox = operator_requests.open_operator_inbox(layout, create=False)
+    try:
+        request = operator_requests.read_request(inbox, "end-trial").request
+    finally:
+        os.close(inbox)
+    assert request is not None
+    assert (request.actor, request.trial) == ("bob", 1)
+
+
+def test_end_trial_without_an_unrevoked_trial_leaves_no_request(
+    supervised: Path, checkout: Path
+) -> None:
+    state(supervised).mkdir(exist_ok=True)
+    with closing(SQLiteExecutionStore(state(supervised) / "executions.sqlite3")):
+        pass
+    lock = InstanceLock.acquire(WorkspaceLayout.under(state(supervised)))
+    try:
+        code, _, err = ilmar("gate", "end-trial", "--config", str(supervised), "--as", "bob",
+                             checkout=checkout)  # fmt: skip
+    finally:
+        lock.release()
+    assert (code, "no unrevoked trial" in err) == (3, True)
+    assert not (state(supervised) / "coordinator" / "requests" / "operator"
+                / "end-trial.json").exists()  # fmt: skip
 
 
 @pytest.mark.parametrize(
