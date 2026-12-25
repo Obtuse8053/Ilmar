@@ -237,7 +237,8 @@ def authorization() -> dict[str, Any]:
 
 
 def anthropic(model: Model, **change: Any) -> Any:
-    admin_api = FakeAnthropic(**({"spent": "101", "other_spent": "32"} | change))
+    kwargs: dict[str, Any] = {"spent": "101", "other_spent": "32"} | change
+    admin_api = FakeAnthropic(**kwargs)
 
     def http(method: str, url: str, headers: Mapping[str, str], body: bytes | None,
              timeout: float) -> cap_drill.Response:  # fmt: skip

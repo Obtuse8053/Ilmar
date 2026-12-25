@@ -1120,8 +1120,9 @@ def attestation(line: str = ATTEST_LINE, written: datetime = NOW - timedelta(min
 
 def unsupported(**change: Any) -> FakeAnthropic:
     """The organization as it is: Spend Limits not served; USD 0.33 spent elsewhere."""
-    return FakeAnthropic(**({"refused": {cap_drill.SPEND_LIMITS: ORG_TYPE_400},
-                             "other_spent": "33"} | change))  # fmt: skip
+    kwargs: dict[str, Any] = {"refused": {cap_drill.SPEND_LIMITS: ORG_TYPE_400},
+                              "other_spent": "33"} | change  # fmt: skip
+    return FakeAnthropic(**kwargs)
 
 
 def test_the_attestation_is_parsed_into_cents_and_utc() -> None:
