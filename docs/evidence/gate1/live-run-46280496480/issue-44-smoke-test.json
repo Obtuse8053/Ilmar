@@ -1,0 +1,10 @@
+{
+  "at": "2026-11-29T15:52:34.912600+00:00",
+  "claude_code_version": "2.1.318",
+  "denied": [],
+  "hosts_contacted": [
+    "api.anthropic.com"
+  ],
+  "image": "localhost/ilmar-claude-code:2.1.318",
+  "image_digest": "sha256:a95ec3d526b0a6ceea93f9c44ebf7060b9131afccb5927de86e399f255c8aa1a"
+}

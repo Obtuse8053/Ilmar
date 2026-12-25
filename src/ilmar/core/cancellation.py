@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from ilmar.core import cancel_inbox as inbox_fs
@@ -52,16 +52,18 @@ class Applied:
     reports: tuple[str, ...] = field(default_factory=tuple)
 
 
+def cancel_requests(store: ExecutionStore, execution_id: str) -> Sequence[Event]:
+    """The execution's recorded cancellation decisions, and nothing else (ADR-0045)."""
+    return store.events(execution_id=execution_id, types=(EventType.EXECUTION_CANCEL_REQUESTED,))
+
+
 def cancellation_accepted(store: ExecutionStore, execution_id: str) -> bool:
     """Whether an ``accepted`` ``execution.cancel_requested`` is recorded for it.
 
     On an execution that is not terminal yet, that is a pending cancellation:
     every decision point reads it from the store (ADR-0025 §1).
     """
-    return any(
-        e.type is EventType.EXECUTION_CANCEL_REQUESTED and e.data.get("decision") == "accepted"
-        for e in store.events(execution_id=execution_id)
-    )
+    return any(e.data.get("decision") == "accepted" for e in cancel_requests(store, execution_id))
 
 
 class Cancellations:
@@ -275,8 +277,4 @@ class Cancellations:
         return reports
 
     def _requests(self, execution_id: str) -> list[Event]:
-        return [
-            e
-            for e in self._store.events(execution_id=execution_id)
-            if e.type is EventType.EXECUTION_CANCEL_REQUESTED
-        ]
+        return list(cancel_requests(self._store, execution_id))

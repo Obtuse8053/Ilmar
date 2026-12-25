@@ -156,8 +156,13 @@ def _directory(root: Path) -> None:
 def _socket(root: Path) -> None:
     import socket
 
-    with socket.socket(socket.AF_UNIX) as server:
-        server.bind(str(box(root) / FINAL))
+    # Through a descriptor: a pytest-xdist worker's tmp_path is too long for AF_UNIX.
+    directory = os.open(box(root), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(f"/proc/self/fd/{directory}/{FINAL}")
+    finally:
+        os.close(directory)
 
 
 def _group_readable(root: Path) -> None:
@@ -411,6 +416,36 @@ def test_a_filesystem_without_hard_links_is_unsafe(
     with pytest.raises(UnsafeInboxError, match="hard links"):
         fs.submit(inbox, EXECUTION, "alice", now=at(0))
     assert os.listdir(box(root)) == []  # never a rename fallback, no temporary left
+
+
+@pytest.mark.parametrize("stays", [False, True])
+def test_the_coordinators_private_name_is_not_taken_for_a_foreign_link(
+    root: Path, inbox: int, stays: bool
+) -> None:
+    """#188: the coordinator renames a submitter's temporary name to a private one
+    and then unlinks it. In between, the standing request has a second link under a
+    name no submitter expects. Only a link that stays is refused."""
+    standing = place(root, fs.encode(fields()))
+    private = box(root) / fs.applying_name(EXECUTION, "f" * 32)
+    os.link(standing, private)
+    attempts: list[str] = []
+
+    def new_id() -> str:
+        if attempts and not stays:
+            private.unlink(missing_ok=True)  # the coordinator's next step
+        attempts.append(fs.new_request_id())
+        return attempts[-1]
+
+    if stays:
+        before = snapshot(root)
+        with pytest.raises(InvalidEntryError, match="a hard link to the request from elsewhere"):
+            fs.submit(inbox, EXECUTION, "bob", now=at(0), new_id=new_id)
+        assert snapshot(root) == before  # left untouched, no temporary file kept
+        assert len(attempts) == 3
+        return
+    submission = fs.submit(inbox, EXECUTION, "bob", now=at(0), new_id=new_id)
+    assert (submission.created, submission.request.request_id) == (False, REQUEST_ID)
+    assert len(attempts) == 2
 
 
 def test_a_request_taken_while_submitting_is_retried_not_misreported(

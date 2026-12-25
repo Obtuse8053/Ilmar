@@ -1,0 +1,19 @@
+{
+  "at": "2026-11-29T15:52:48.495688+00:00",
+  "checks": [
+    "repository: named, private, topic present",
+    "token: fine-grained, expires within 7 days",
+    "token: cannot see the outside repository",
+    "token: no Administration permission",
+    "token: no Actions permission",
+    "token: no Secrets permission",
+    "token: no Webhooks permission",
+    "token: has Issues permission",
+    "token: has Pull requests permission",
+    "token: can write contents and pull requests",
+    "token: cannot write workflows",
+    "token: can write issues, labels and comments"
+  ],
+  "repository": "Obtuse8053/ilmar-disposable",
+  "token_expires": "2026-12-06 14:59 UTC"
+}
