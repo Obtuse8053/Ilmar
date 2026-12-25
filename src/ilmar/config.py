@@ -165,6 +165,10 @@ class IlmarConfig:
     instance_id: str = DEFAULT_INSTANCE_ID
     autonomy: Autonomy = Autonomy()
     """Without ``[autonomy]``: manual operation."""
+    credentials_from: str = "environment"
+    """``[secrets] source``: where the secrets the adapters name are read from.
+    ``environment`` (the default) or ``systemd-credentials`` (the unit's
+    ``$CREDENTIALS_DIRECTORY``, by the same names; no fallback)."""
     supervisor: Supervisor = Supervisor()
     """Without ``[supervisor]``: no supervisor restarts (ADR-0043)."""
     base_dir: Path | None = None
@@ -191,7 +195,16 @@ def parse_config(
     """Validate already-parsed configuration data."""
     _reject_unknown(
         data,
-        {"ilmar", "limits", "adapters", "verification", "budget", "autonomy", "supervisor"},
+        {
+            "ilmar",
+            "limits",
+            "adapters",
+            "verification",
+            "budget",
+            "autonomy",
+            "secrets",
+            "supervisor",
+        },
         "top level",
     )
 
@@ -225,6 +238,7 @@ def parse_config(
         ),
         instance_id=instance_id,
         autonomy=_parse_autonomy(_table(data, "autonomy", "[autonomy]")),
+        credentials_from=_parse_secrets(_table(data, "secrets", "[secrets]")),
         supervisor=_parse_supervisor(_table(data, "supervisor", "[supervisor]")),
         base_dir=base_dir,
         source=source,
@@ -238,6 +252,17 @@ def parse_config(
             "supervisor restarts need Mode 2 and its gate (ADR-0043)"
         )
     return config
+
+
+SECRET_SOURCES = ("environment", "systemd-credentials")
+
+
+def _parse_secrets(raw: Mapping[str, Any]) -> str:
+    _reject_unknown(raw, {"source"}, "[secrets]")
+    source = raw.get("source", "environment")
+    if source not in SECRET_SOURCES:
+        raise ConfigError(f"[secrets] source must be one of {', '.join(SECRET_SOURCES)}")
+    return str(source)
 
 
 _SUPERVISOR_FLOORS: dict[str, tuple[float, float]] = {
