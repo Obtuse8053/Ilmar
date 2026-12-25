@@ -10,7 +10,8 @@ What it does, for each request from the sandbox:
 * serves only clients on the sandbox's private network;
 * accepts only ``POST /v1/messages`` and ``POST /v1/messages/count_tokens``
   (optionally ``?beta=true``), with a ``Content-Length`` of at most
-  ``--max-request-bytes`` and no other transfer encoding;
+  ``--max-request-bytes`` and no other transfer encoding, sent within
+  ``CLIENT_TIMEOUT`` seconds;
 * accepts only the per-attempt throwaway token (``x-api-key`` or
   ``Authorization: Bearer``), compared by SHA-256 digest in constant time. The
   gateway is given the digest, never the token;
@@ -179,9 +180,14 @@ def load_admission(path: str = ADMISSION_MODULE) -> ModuleType:
 RESPONSE_HEADERS = frozenset(
     {"content-type", "request-id", "retry-after", "x-should-retry", "cache-control"}
 )
-"""Returned as received, along with ``anthropic-*``. Nothing else."""
+"""Returned as received, along with ``anthropic-ratelimit-*``. Nothing else: other
+``anthropic-*`` headers name the operator's organization or are not known here."""
+RATE_LIMIT_HEADERS = "anthropic-ratelimit-"
 CREDENTIAL_HEADERS = ("x-api-key", "authorization")
 UPSTREAM_TIMEOUT = 600.0
+CLIENT_TIMEOUT = 60.0
+"""How long the sandbox may take to send a request: this long for each read of
+the request line and headers, and this long for the whole body."""
 CHUNK = 65536
 _TOKEN_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 _PRINTABLE = re.compile(r"[^\x21-\x7e]")
@@ -397,6 +403,7 @@ class _Handler(BaseHTTPRequestHandler):
     _charged_in_budget: bool = False
     """Whether the budget holds this request's charge, on record or not."""
     protocol_version = "HTTP/1.1"
+    timeout = CLIENT_TIMEOUT  # the socket's, from the first byte (socketserver)
     server_version = "ilmar-gateway"
     sys_version = ""
 
@@ -428,7 +435,10 @@ class _Handler(BaseHTTPRequestHandler):
             return self._refuse(400, "invalid_request_error", "bad content-length")
         if length > config.max_request_bytes:
             return self._refuse(413, "request_too_large", "request body too large")
-        body = self.rfile.read(length)
+        try:
+            body = self._body(length)
+        except TimeoutError:
+            return self._refuse(408, "timeout_error", "the request body took too long")
         if len(body) != length:
             return self._refuse(400, "invalid_request_error", "incomplete body")
         if gateway.closing:
@@ -488,6 +498,25 @@ class _Handler(BaseHTTPRequestHandler):
             if ticket is not None:
                 gateway.finished(ticket)
 
+    def _body(self, length: int) -> bytes:
+        """The request body, within ``CLIENT_TIMEOUT`` in all: a client that sends
+        a byte now and then is cut off too. ``TimeoutError`` when it is not all
+        there in time; short when the client hung up. The timeout is lifted
+        afterwards: how slowly a client reads its answer is not limited."""
+        deadline = time.monotonic() + self.timeout
+        body = bytearray()
+        while len(body) < length:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError
+            self.connection.settimeout(left)
+            chunk = self.rfile.read1(min(CHUNK, length - len(body)))
+            if not chunk:
+                break
+            body += chunk
+        self.connection.settimeout(None)
+        return bytes(body)
+
     # -- forwarding -------------------------------------------------------------------
 
     def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:
@@ -533,7 +562,7 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_response(response.status)
             for name, value in response.getheaders():
                 lower = name.lower()
-                if lower in RESPONSE_HEADERS or lower.startswith("anthropic-"):
+                if lower in RESPONSE_HEADERS or lower.startswith(RATE_LIMIT_HEADERS):
                     self.send_header(name, value)
             self.send_header("connection", "close")
             self.end_headers()

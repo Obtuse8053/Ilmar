@@ -773,6 +773,11 @@ def _blocks(blocks: list[Any], allowed: frozenset[str] = CONTENT_TYPES) -> int:
 # -- settling a response --------------------------------------------------------------
 
 
+MAX_REPORT_BYTES = 8 * 1024 * 1024
+"""The most of one response the meter holds at once: a whole plain body, or one
+event of a stream. Far above any real answer, far below the sidecar's memory."""
+
+
 @dataclass
 class UsageMeter:
     """Reads the usage a response reports, streamed or not.
@@ -793,6 +798,11 @@ class UsageMeter:
     writes that do not add up, an ``error`` event, an unreadable event or body,
     or a reason from outside the body (``reject``: a non-200 status).
 
+    It never holds more than ``max_bytes`` of a response. A plain body or a
+    stream event larger than that is not read any further, and the report is
+    untrusted: the attempt halts cleanly instead of the sidecar running out of
+    memory.
+
     Content deltas are never counted: the ``estimated_tokens`` that
     ``thinking-token-count`` adds to ``thinking_delta`` is not billable, and only
     ``usage.output_tokens`` is charged.
@@ -808,23 +818,41 @@ class UsageMeter:
     delta: bool = False
     stopped: bool = False
     invalid: str = ""
+    max_bytes: int = MAX_REPORT_BYTES
     _buffer: bytes = b""
     _plain: bytearray = field(default_factory=bytearray)
     _name: bytes | None = None
     _data: list[bytes] = field(default_factory=list)
+    _held: int = 0
+    """Bytes in ``_data``: the event read so far."""
+    _overflowed: bool = False
 
     @property
     def valid(self) -> bool:
         return not self.invalid and self.started and self.delta and self.stopped
 
     def feed(self, chunk: bytes) -> None:
+        if self._overflowed:
+            return  # already untrusted: the rest is passed on, never kept
         if not self.streamed:
             self._plain += chunk
+            if len(self._plain) > self.max_bytes:
+                self._overflow()
             return
         self._buffer += chunk
         while b"\n" in self._buffer:
             line, _, self._buffer = self._buffer.partition(b"\n")
             self._line(line.removesuffix(b"\r"))
+            if self._held > self.max_bytes:
+                break
+        if self._held + len(self._buffer) > self.max_bytes:
+            self._overflow()
+
+    def _overflow(self) -> None:
+        self._bad("response too large")
+        self._overflowed = True
+        self._buffer, self._plain = b"", bytearray()
+        self._name, self._data, self._held = None, [], 0
 
     def reject(self, why: str) -> None:
         """Mark the report untrusted for a reason outside the body (a non-200
@@ -847,6 +875,7 @@ class UsageMeter:
             self._name = value
         elif name == b"data":
             self._data.append(value)
+            self._held += len(value) + 1  # the newline that joins it: empty lines count too
         else:
             self._bad("stream field not understood")
 
@@ -854,13 +883,15 @@ class UsageMeter:
         if self._name is None and not self._data:
             return  # blank lines between events
         name, data = self._name, b"\n".join(self._data)
-        self._name, self._data = None, []
+        self._name, self._data, self._held = None, [], 0
         if not data:
             self._bad("event without data")
             return
         self._event(data, name)
 
     def finish(self) -> None:
+        if self._overflowed:
+            return
         if self.streamed:
             # A stream must end on an event boundary: anything left is truncated
             # or malformed, so nothing in it can be trusted.
