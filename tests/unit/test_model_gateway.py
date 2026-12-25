@@ -17,6 +17,7 @@ import ipaddress
 import json
 import os
 import re
+import socket
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -103,6 +104,7 @@ class Provider:
                 self.send_header("content-type", "text/event-stream")
                 self.send_header("request-id", "req_1")
                 self.send_header("anthropic-ratelimit-requests-remaining", "9")
+                self.send_header("anthropic-organization-id", "org-1")
                 self.send_header("set-cookie", "tracking=1")
                 self.send_header("content-length", str(len(payload)))
                 self.end_headers()
@@ -200,6 +202,73 @@ def test_a_request_is_forwarded_with_the_real_key_and_never_the_token(running: R
     assert headers["request-id"] == "req_1"
     assert headers["anthropic-ratelimit-requests-remaining"] == "9"
     assert "set-cookie" not in headers
+    assert "anthropic-organization-id" not in headers
+
+
+@pytest.mark.parametrize("trickle", [False, True], ids=["silent", "trickling"])
+def test_a_body_that_does_not_arrive_in_time_is_refused(
+    running: Running, monkeypatch: pytest.MonkeyPatch, trickle: bool
+) -> None:
+    """A client that stops sending, or sends a byte now and then, cannot hold a
+    handler: nothing is reserved, sent or halted, and the next request is served."""
+    monkeypatch.setattr(mg._Handler, "timeout", 0.5)
+    with socket.create_connection(running.gateway.address, timeout=10) as client:
+        client.sendall(
+            f"POST /v1/messages HTTP/1.1\r\nhost: g\r\nx-api-key: {TOKEN}\r\n"
+            f"content-length: {len(BODY)}\r\n\r\n".encode()
+        )
+        stop = threading.Event()
+
+        def send_slowly() -> None:
+            with contextlib.suppress(OSError):
+                while not stop.wait(0.1):
+                    client.sendall(b" ")
+
+        sender = threading.Thread(target=send_slowly, daemon=True)
+        if trickle:
+            sender.start()
+        started = time.monotonic()
+        answer = client.recv(65536)
+        waited = time.monotonic() - started
+        stop.set()
+        if trickle:
+            sender.join(5)
+    assert answer.startswith(b"HTTP/1.1 408 ")
+    assert waited < 5  # a trickled body would otherwise take len(BODY) * 0.1 s
+    assert running.provider.seen == []
+    assert not running.gateway.budget.halted
+    monkeypatch.undo()
+    assert running.post()[0] == 200
+
+
+def test_a_slow_answer_is_not_cut_off_by_the_client_timeout(
+    running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit is on sending the request, not on waiting for the model."""
+    monkeypatch.setattr(mg._Handler, "timeout", 0.3)
+    running.provider.hold = threading.Event()
+    threading.Timer(1.0, running.provider.hold.set).start()
+    status, _, data = running.post()
+    assert (status, data) == (200, GOOD)
+    assert not running.gateway.budget.halted
+
+
+def test_an_oversized_response_halts_cleanly_and_is_still_passed_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = b"data: " + b"x" * 200_000 + b"\n\n" + GOOD
+    provider = Provider(payload=payload)
+    for running in start(provider):
+        meter = running.gateway.admission.UsageMeter
+        monkeypatch.setattr(
+            running.gateway.admission, "UsageMeter", functools.partial(meter, max_bytes=100_000)
+        )
+        status, _, data = running.post()
+        assert (status, data) == (200, payload)
+        assert "reason=response_too_large" in running.log.getvalue()
+        assert running.gateway.budget.halted
+        assert running.post()[0] == 429
+        assert len(provider.seen) == 1
 
 
 def test_a_bearer_token_is_accepted_too(running: Running) -> None:

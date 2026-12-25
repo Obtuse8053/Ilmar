@@ -305,6 +305,36 @@ def test_a_missing_partial_or_invalid_report_keeps_the_whole_reservation(data: b
     assert settled.reason != "reported"
 
 
+@pytest.mark.parametrize(
+    ("streamed", "chunk"),
+    [
+        (False, b"x" * 1_000),  # a plain body that never ends
+        (True, b"x" * 1_000),  # one line that never ends
+        (True, b"data: " + b"x" * 994 + b"\n"),  # one event that never ends
+        (True, b"data:\n" * 200),  # the same, in empty lines
+    ],
+)
+def test_the_meter_never_holds_more_than_its_limit(streamed: bool, chunk: bytes) -> None:
+    meter = ga.UsageMeter(streamed=streamed, max_bytes=10_000)
+    for _ in range(100):
+        meter.feed(chunk)
+        assert len(meter._buffer) + len(meter._plain) + sum(map(len, meter._data)) <= 10_000
+        assert len(meter._data) <= 10_000
+    meter.feed(sse(start(), delta(), STOP))  # a good report afterwards changes nothing
+    meter.finish()
+    assert ga.charge(meter, PRICE, reservation=123) == Settled(123, 123, "response too large")
+
+
+def test_a_long_stream_of_ordinary_events_is_not_too_large() -> None:
+    """The limit is on one event, not on the whole stream."""
+    text = {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "x" * 100}}
+    meter = ga.UsageMeter(streamed=True, max_bytes=2_000)
+    for event in (start(), *[text] * 200, delta(), STOP):
+        meter.feed(sse(event))
+    meter.finish()
+    assert ga.charge(meter, PRICE, reservation=10 * DOLLAR).reason == "reported"
+
+
 def test_a_report_above_the_reservation_is_charged_in_full_and_halts_the_attempt() -> None:
     data = body(max_tokens=2_000)
     budget = Budget(limit=50 * DOLLAR, policy=POLICY)
