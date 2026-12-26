@@ -90,6 +90,13 @@ Then = Callable[[Mapping[str, str]], Commit]
 _SUMMARY_LIMIT = 2000
 
 
+def _shortened(summary: str) -> str:
+    """The agent's summary as recorded: one that had to be cut says so."""
+    if len(summary) <= _SUMMARY_LIMIT:
+        return summary
+    return summary[: _SUMMARY_LIMIT - 1] + "\u2026"
+
+
 class TransientError(CodedError):
     """The step failed for a reason a repetition may not meet (ADR-0021)."""
 
@@ -632,7 +639,7 @@ class Effects:
             return {
                 "outcome": outcome.outcome.value,
                 "exit_code": "" if outcome.exit_code is None else str(outcome.exit_code),
-                "summary": outcome.summary[:_SUMMARY_LIMIT],
+                "summary": _shortened(outcome.summary),
             }
 
         key = operation_key(K.RUN_AGENT, execution.id, execution.attempt)

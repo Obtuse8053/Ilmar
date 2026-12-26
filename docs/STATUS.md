@@ -53,6 +53,11 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **Clearer agent instructions (#221):** the agent is told that Ilmar
+  commits and opens the pull request, to keep the change small, to test what can
+  break, to claim only what it checked and to summarise briefly. The pull request
+  shows the whole recorded summary (2,000 characters; a cut one ends in an
+  ellipsis) instead of the first 1,000.
 - 2026-12-26: **The agent's effort level (#219):** `effort` in the agent runner's
   options is passed to Claude Code. Without it, a model newer than the pinned
   version silently got that version's fallback level.
