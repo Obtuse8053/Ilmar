@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -45,3 +46,17 @@ def test_core_has_no_runtime_dependencies() -> None:
         "Declare adapter dependencies as optional extras."
     )
     assert project["license"] == "Apache-2.0"
+
+
+def test_every_github_action_is_pinned_to_a_commit() -> None:
+    """A tag can be moved to other code; a full commit SHA cannot (#29)."""
+    workflows = REPO_ROOT / ".github" / "workflows"
+    uses = [
+        f"{path.name}: {line.strip()}"
+        for path in sorted((*workflows.glob("*.yml"), *workflows.glob("*.yaml")))
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if re.match(r"\s*(?:- )?uses:", line)
+    ]
+    assert uses
+    pinned = re.compile(r"uses: (?:\./\S+|[\w./-]+@[0-9a-f]{40} # v\d+\.\d+\.\d+)$")
+    assert [line for line in uses if not pinned.search(line)] == []
