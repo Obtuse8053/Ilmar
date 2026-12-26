@@ -103,6 +103,31 @@ development container run 255) cannot encrypt user-scoped credentials. On
 those hosts, keep `source = "environment"` and run Ilmar by hand, which is
 how Mode 1 runs anyway.
 
+## The gateway's own network
+
+By default the model gateway reaches the provider through Podman's default
+network, which other containers of the same user can share. Give it a network of
+its own, once:
+
+```sh
+podman network create --disable-dns --opt isolate=strict ilmar-egress
+```
+
+and name it in the configuration:
+
+```toml
+[adapters.container_runtime]
+options = { …, gateway_egress_network = "ilmar-egress" }
+```
+
+Containers on other networks then cannot connect to the gateway. `isolate=strict`
+is what does this: a separate network without it can still be reached. If the
+network is missing, the attempt fails; it never falls back to the default one.
+
+This does not limit where the gateway itself can connect: rootless Podman has no
+rule for that. The gateway's code connects only to the configured upstream, over
+TLS (ADR-0037).
+
 ## The Gate 2 rehearsal (ADR-0046)
 
 Gate 2 needs evidence of unattended running, which Ilmar otherwise refuses. A

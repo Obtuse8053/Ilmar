@@ -208,6 +208,57 @@ def test_closing_stops_the_agent_and_leaves_a_complete_record(
         remove_everything(name)
 
 
+def test_an_isolated_egress_network_shuts_out_other_containers(
+    world: tuple[Sandbox, Provider, str],
+) -> None:
+    """#111: on its own ``isolate=strict`` network the gateway still reaches the
+    provider, and a container on Podman's default network cannot connect to it."""
+    _, provider, host = world
+    name, network = f"{NAME}-isolated", f"{NAME}-egress-net"
+    owner = ResourceOwner("it", "gateway-isolated", 1, "tok-isolated")
+    workspace = make_workspace(LAYOUT[0], "gateway-isolated")
+    runtime = PodmanRuntime(
+        layout=LAYOUT[0],
+        gateway=GatewaySettings(
+            image=str(PROXY_IMAGE), key=REAL_KEY, policy=POLICY, egress_network=network,
+            upstream=f"http://{host}:{provider.port}", allow_plain_http_upstream=True,
+        ),
+    )  # fmt: skip
+    spec = ContainerSpec(
+        image=str(IMAGE), host_workspace=workspace, name=name, owner=owner,
+        workspace_identity=identity_of(workspace), network=NetworkPolicy.GATEWAY,
+        model_budget_micros=BUDGET, lifetime_seconds=900,
+    )  # fmt: skip
+    remove_everything(name)
+    podman("network", "rm", "--force", network, check=False)
+    with pytest.raises(ProviderError):  # a missing network is an error, never the default one
+        runtime.start(spec)
+    try:
+        podman("network", "create", "--disable-dns", "--opt", "isolate=strict", network)
+        handle = runtime.start(spec)
+        base, token = route((runtime, handle))
+        out = attempt((runtime, handle), [*ASK, token, f"{base}/v1/messages?beta=true"])
+        assert out.endswith("exit=0\n"), out
+        template = f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
+        address = podman("inspect", f"{name}-egress", "--format", template).stdout.strip()
+        port = base.rpartition(":")[2]
+        connect = (
+            "import socket, sys\n"
+            "try: socket.create_connection((sys.argv[1], int(sys.argv[2])), 4)\n"
+            "except OSError: print('shut out')\n"
+            "else: print('connected')\n"
+        )
+        seen = {
+            where: podman("run", "--rm", "--network", where, str(PROXY_IMAGE), "python3", "-c",
+                          connect, address, port).stdout.strip()
+            for where in (network, "podman")
+        }  # fmt: skip
+        assert seen == {network: "connected", "podman": "shut out"}  # the first is the control
+    finally:
+        remove_everything(name)
+        podman("network", "rm", "--force", network, check=False)
+
+
 def test_stopping_the_sandbox_removes_the_sidecar_and_the_network(
     world: tuple[Sandbox, Provider, str],
 ) -> None:

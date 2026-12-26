@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **The gateway's own network (#111, point 5):** documented and tested on
+  real Podman. With `gateway_egress_network` naming an `isolate=strict` network,
+  other containers cannot connect to the gateway. It stays opt-in.
 - 2026-12-26: **Preparing for a new repository (#211, ADR-0049, proposed):**
   `ilmar project prepare|show|approve|discard` builds and tries what a repository
   needs and asks a person for one approval of an exact proposal. Rust is the first
