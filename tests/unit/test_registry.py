@@ -825,6 +825,52 @@ def test_the_gateway_is_refused_outside_manual_mode(tmp_path: Path, tools: dict[
     plan(config(raw, tmp_path))
 
 
+def autonomous_data(tools: dict[str, str], tmp_path: Path, **runtime: Any) -> dict[str, Any]:
+    """Gate 1's own configuration, turned into what ADR-0050 §1 asks for."""
+    gate1 = Path(__file__).resolve().parents[2] / "deploy" / "gate1" / "ilmar.gate1.toml"
+    raw = tomllib.loads(gate1.read_text().replace("repository_id = 0", "repository_id = 7"))
+    raw["autonomy"]["mode"] = "autonomous"
+    raw["supervisor"] = {"enabled": True}
+    raw["secrets"] = {"source": "systemd-credentials"}
+    gateway = gateway_data(tools, tmp_path, **runtime)
+    options(raw, "container_runtime").update(
+        {k: v for k, v in options(gateway, "container_runtime").items() if k.startswith("gateway")}
+    )
+    runner = options(raw, "agent_runner")
+    del runner["api_key_env"]
+    runner["model_route"] = "gateway"
+    return raw
+
+
+def test_autonomous_mode_loads_with_a_network_of_the_gateways_own(
+    tmp_path: Path, tools: dict[str, str]
+) -> None:
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    assert plan(config(raw, tmp_path)).agent_sandbox.network is NetworkPolicy.GATEWAY
+
+
+@pytest.mark.parametrize("network", [None, "podman", "bridge", "host", "Podman"])
+def test_autonomous_mode_refuses_a_shared_network(
+    tmp_path: Path, tools: dict[str, str], network: str | None
+) -> None:
+    given = {} if network is None else {"gateway_egress_network": network}
+    raw = autonomous_data(tools, tmp_path, **given)
+    assert "network of the gateway's own" in plan_error(raw, tmp_path)
+
+
+def test_autonomous_mode_refuses_the_key_in_the_sandbox(
+    tmp_path: Path, tools: dict[str, str]
+) -> None:
+    raw = autonomous_data(tools, tmp_path)
+    runtime = options(raw, "container_runtime")
+    for key in [k for k in runtime if k.startswith("gateway")]:
+        del runtime[key]
+    runner = options(raw, "agent_runner")
+    del runner["model_route"]
+    runner["api_key_env"] = "ANTHROPIC_API_KEY"
+    assert "only through the gateway" in plan_error(raw, tmp_path)
+
+
 def test_the_gateway_needs_a_budget(tmp_path: Path, tools: dict[str, str]) -> None:
     raw = gateway_data(tools, tmp_path)
     del raw["budget"]

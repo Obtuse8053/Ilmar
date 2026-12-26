@@ -115,7 +115,8 @@ class Autonomy:
     ``manual`` (the default) is ``ilmar run --once`` only. ``supervised`` is
     Mode 1. Asking for it is one of three opt-ins: the loop (#91) also needs an
     unrevoked gate record and the fail-closed start checks, and stays disabled
-    until all hold. ``autonomous`` and ``self-hosting`` are refused here.
+    until all hold. ``autonomous`` is Mode 2 (ADR-0050): the same rules and more,
+    and a gate record of its own. ``self-hosting`` is refused here.
     """
 
     mode: str = "manual"
@@ -131,8 +132,8 @@ class Autonomy:
 class Supervisor:
     """``[supervisor]`` (ADR-0043): restarts by an outside supervisor (systemd).
 
-    Off by default, and it can be turned on only for a Gate 2 rehearsal: other
-    supervisor restarts belong to Mode 2, which needs its own gate (#96). The
+    Off by default. It can be turned on in ``autonomous`` mode, which requires it
+    and needs its own gate (ADR-0050), and for a Gate 2 rehearsal. The
     limits may only be made stricter than these defaults; loosening one needs a
     new ADR."""
 
@@ -148,12 +149,14 @@ class Supervisor:
     per_day: int = 20
 
 
-SUPERVISOR_MODES: tuple[str, ...] = ()
-"""Operating modes in which ``[supervisor] enabled = true`` is allowed: none
-until a Mode 2 mode and its gate exist (ADR-0043 §3)."""
+SUPERVISOR_MODES: tuple[str, ...] = ("autonomous",)
+"""Operating modes in which ``[supervisor] enabled = true`` is allowed (ADR-0043
+§3, ADR-0050 §1)."""
 
-MODES = ("manual", "supervised")
-LATER_MODES = ("autonomous", "self-hosting")
+MODES = ("manual", "supervised", "autonomous")
+LOOP_MODES = ("supervised", "autonomous")
+"""Modes in which ``ilmar run --loop`` may run, each with its gate record."""
+LATER_MODES = ("self-hosting",)
 ILMAR_REPOSITORY = "obtuse8053/ilmar"
 """Ilmar's own repository: never a Mode 1 target (ADR-0030 §5)."""
 
@@ -248,9 +251,11 @@ def parse_config(
         base_dir=base_dir,
         source=source,
     )
-    if config.autonomy.mode == "supervised":
+    if config.autonomy.mode in LOOP_MODES:
         self_target = _table(data, "verification", "[verification]").get("self_repository")
         _check_supervised(config, self_target=self_target is True)
+    if config.autonomy.mode == "autonomous":
+        _check_autonomous(config)
     if config.supervisor.rehearsal and config.autonomy.mode != "supervised":
         raise ConfigError(
             f"[supervisor] rehearsal = true is not available in mode {config.autonomy.mode!r}: "
@@ -355,8 +360,9 @@ def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:
 
 
 def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
-    """Mode 1's own rules, refused here so they never reach a running loop."""
-    where = '[autonomy] mode = "supervised"'
+    """Mode 1's own rules, which Mode 2 keeps, refused here so they never reach a
+    running loop."""
+    where = f'[autonomy] mode = "{config.autonomy.mode}"'
     if config.autonomy.repository_id == ILMAR_REPOSITORY_ID:
         raise ConfigError(f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5)")
     if config.autonomy.repository_id is None:
@@ -385,6 +391,21 @@ def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
             f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5): "
             "Mode 1 uses a dedicated test repository"
         )
+
+
+def _check_autonomous(config: IlmarConfig) -> None:
+    """ADR-0050 §1: what unattended operation needs on top of Mode 1's rules. The
+    gateway and its network are checked with the adapters (``registry``)."""
+    where = '[autonomy] mode = "autonomous"'
+    if not config.supervisor.enabled:
+        raise ConfigError(f"{where} needs [supervisor] enabled = true (ADR-0050)")
+    if config.credentials_from != "systemd-credentials":
+        raise ConfigError(
+            f'{where} needs [secrets] source = "systemd-credentials": nobody is there to '
+            "enter a key (ADR-0050)"
+        )
+    if config.verification is None or not any(c.required for c in config.verification.commands):
+        raise ConfigError(f"{where} needs at least one required [[verification.commands]] check")
 
 
 _BUDGET_KEYS = (

@@ -97,7 +97,7 @@ maintainer's decision.
 | Step | State |
 | --- | --- |
 | A3 gateway hardening (buffer cap, body timeout, header allow-list, egress network) | done (#111; the network is opt-in, `supervisor.md`) |
-| A4 the Mode 2 mode | to do; its evidence needs a rehearsal first (ADR-0046, built, not yet run) |
+| A4 the Mode 2 mode | done (ADR-0050); usable only with a Gate 2 record |
 | A6 provider-outage handling | done (#193); the soak covers outages, refusals and rate limits |
 | B9 the gateway against the real API | needs a paid run and the maintainer's key |
 | B10 the soak run | needs a person to authorize the rehearsal (ADR-0046, built) and install the supervisor |

@@ -7,11 +7,12 @@ the loop may run another pass. It answers ``None`` or ``(exit code, reason)``:
 
 * **3, not enabled:** the configuration file changed, vanished or cannot be
   read since the loop started (it is never reloaded: restart the loop to
-  apply a change); the mode is not ``supervised``; there is no active
-  ``supervised`` gate record; the record is for another repository or another
-  agent version than the configuration; the live repository's immutable ID is
-  not the approved one (a rename keeps it, a fork does not); the ID cannot be
-  read.
+  apply a change); the mode is not ``supervised`` or ``autonomous``;
+  there is no gate record in force for it (an ``autonomous`` one also needs
+  Gate 1's and lapses unless a person reviews it, ADR-0050); the record is for
+  another repository or another agent version than the configuration; the live
+  repository's immutable ID is not the approved one (a rename keeps it, a fork
+  does not); the ID cannot be read.
 * **78, suspended:** the kill switch is engaged or cannot be checked; a
   suspension is in force; the clock is behind the latest persisted time.
   Uncertain gateway spend (ADR-0039) always leaves a suspension in force
@@ -35,10 +36,12 @@ from datetime import datetime
 from ilmar.domain.budget import Suspension
 from ilmar.domain.changes import RepositoryIdentity
 from ilmar.domain.gates import (
+    AUTONOMOUS,
     ILMAR_REPOSITORY_ID,
     GateRecord,
     TrialRecord,
     active_gate,
+    autonomous_blocker,
     rehearsal_blocker,
 )
 
@@ -97,7 +100,11 @@ def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
     ``(code, reason, "")``."""
     use = facts.trial
     if use is None:
-        gate = active_gate(facts.gates, "supervised")
+        if facts.mode == AUTONOMOUS:
+            refused = autonomous_blocker(facts.gates, facts.now)
+            if refused is not None:
+                return NOT_ENABLED, refused, ""
+        gate = active_gate(facts.gates, facts.mode)
         if gate is None:
             return NOT_ENABLED, "no active supervised gate record (ilmar gate record)", ""
         return gate.evidence.repository_id, gate.evidence.agent_version
@@ -160,8 +167,12 @@ def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:
             "the configuration changed, vanished or cannot be read since the loop started "
             f"({facts.configuration[:120]}); restart the loop to apply a change"
         )
-    if facts.mode != "supervised":
-        return NOT_ENABLED, f'[autonomy] mode is "{facts.mode}": loop mode needs "supervised"'
+    if facts.mode not in ("supervised", AUTONOMOUS):
+        return NOT_ENABLED, (
+            f'[autonomy] mode is "{facts.mode}": loop mode needs "supervised" or "autonomous"'
+        )
+    if facts.mode == AUTONOMOUS and facts.trial is not None:
+        return NOT_ENABLED, 'a trial runs only with [autonomy] mode = "supervised" (ADR-0041)'
     found = _authorization(facts)
     if len(found) == 3:
         return found[0], str(found[1])

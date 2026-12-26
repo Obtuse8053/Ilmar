@@ -183,8 +183,8 @@ Restarts are bounded twice, and the two bounds are independent of each other.
 
 **Supervision is off by default** (ADR-0043 §3). Under systemd, `ilmar run
 --loop` exits 3 (never restarted) unless `[supervisor] enabled = true`. That
-setting is refused until a Mode 2 gate exists, except for a Gate 2 rehearsal
-(above), so do not enable the unit for anything else yet.
+setting loads only in `autonomous` mode (below), which needs its own gate record,
+or for a Gate 2 rehearsal (above).
 
 **1. systemd's own limits.** These are set in the unit:
 - `Restart=on-failure`, with a delay that grows from `RestartSec=2min` to
@@ -239,8 +239,8 @@ Resuming writes no start record. Fix the cause first: the service log
 
 ## The autonomous gate record (ADR-0050)
 
-The record is written, reviewed and revoked by a person. `autonomous` is not yet
-a mode the configuration accepts, so today a record switches nothing on.
+A person writes, reviews and revokes the record. Without it, `ilmar run --loop`
+in `autonomous` mode exits 3.
 
 - **Recording:** `ilmar gate record --mode autonomous`, with the same options as
   for Gate 1 and `--evidence` naming the merged Gate 2 evidence. It is refused
@@ -253,3 +253,35 @@ a mode the configuration accepts, so today a record switches nothing on.
 - **While a loop is running,** it holds the instance: stop the service first, then
   record, review or revoke, and start it again. To stop work at once, use
   `ilmar suspend` or the kill switch.
+
+## Autonomous mode (ADR-0050)
+
+What the configuration needs on top of everything `supervised` needs:
+
+```toml
+[autonomy]
+mode = "autonomous"
+
+[supervisor]
+enabled = true
+
+[secrets]
+source = "systemd-credentials"
+
+[adapters.agent_runner.options]
+model_route = "gateway"
+
+[adapters.container_runtime.options]
+gateway_egress_network = "ilmar-egress"   # a network only the gateway uses
+```
+
+The unit runs `ilmar run --loop`, without `--trial`.
+
+- **It stops with exit 3, and is not restarted,** when either gate record is
+  revoked, missing, for another repository or agent, when Gate 1 was recorded
+  again after Gate 2, or when the 90 days are over. From two weeks before the end
+  it writes one `notice:` line a day to the log.
+- **It waits, and is not suspended,** while three of its pull requests are open.
+  Merge or close one, and the next pass takes a new task.
+- **Every suspension stays until a person resumes it** with `ilmar resume`, also
+  after an outage has passed.

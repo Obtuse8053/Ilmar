@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``ilmar run --loop`` (#91; ADR-0030 §1, §3, ADR-0033, ADR-0040).
+"""``ilmar run --loop`` (#91; ADR-0030 §1, §3, ADR-0033, ADR-0040, ADR-0050).
 
 Order, each step fail closed:
 
-1. Read the configuration. Without ``[autonomy] mode = "supervised"``, exit 3
-   before anything is written.
+1. Read the configuration. Without ``[autonomy] mode`` ``supervised`` or
+   ``autonomous``, exit 3 before anything is written.
 2. **Record this start** in the durable start log, before the store is opened
    or anything is contacted (ADR-0033). An unusable log exits 78; a restart
    loop writes the ``restart-loop`` suspension (when the store opens) and
@@ -31,12 +31,12 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from ilmar.adapters.registry import build
-from ilmar.config import IlmarConfig, load_config
+from ilmar.config import LOOP_MODES, IlmarConfig, load_config
 from ilmar.core import kill_switch, operator_requests
 from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
@@ -66,7 +66,13 @@ from ilmar.domain.errors import (
     StartLogError,
 )
 from ilmar.domain.events import EventType
-from ilmar.domain.gates import TrialCap, trial_in_force
+from ilmar.domain.gates import (
+    AUTONOMOUS,
+    OPEN_CHANGE_REQUESTS,
+    TrialCap,
+    review_notice,
+    trial_in_force,
+)
 from ilmar.domain.ledger import Commit
 from ilmar.domain.workspace import NetworkPolicy
 
@@ -78,6 +84,8 @@ def make_coordinator(
     components: Components,
     ownership: Ownership,
     clock: Callable[[], datetime],
+    *,
+    max_open_change_requests: int | None = None,
 ) -> Coordinator:
     """The coordinator ``ilmar run`` drives, once or in a loop."""
     ensure_directory(
@@ -97,6 +105,7 @@ def make_coordinator(
         budget=config.budget.limits if config.budget else None,
         kill_switch=kill_switch.checker(config.budget.kill_switch_file if config.budget else None),
         clock=clock,
+        max_open_change_requests=max_open_change_requests,
     )
 
 
@@ -124,9 +133,13 @@ def run(
     if configuration_digest(path) != started_with:  # changed while it was read
         print("error: the configuration changed while it was read", file=err)
         return int(ExitCode.CONFIGURATION)
-    if config.autonomy.mode != "supervised":
-        print(f'error: loop mode needs [autonomy] mode = "supervised" (it is '
+    if config.autonomy.mode not in LOOP_MODES:
+        print('error: loop mode needs [autonomy] mode = "supervised" or "autonomous" (it is '
               f'"{config.autonomy.mode}"); `ilmar run --once` is unchanged', file=err)  # fmt: skip
+        return int(ExitCode.CONFIGURATION)
+    autonomous = config.autonomy.mode == AUTONOMOUS
+    if autonomous and trial:
+        print('error: --trial runs only with [autonomy] mode = "supervised" (ADR-0041)', file=err)
         return int(ExitCode.CONFIGURATION)
     layout = WorkspaceLayout.under(config.state_dir)
     try:
@@ -159,10 +172,13 @@ def run(
         return int(ExitCode.CONFIGURATION)
     stop = stop or _signal_stop()
     with components:
-        if (
-            config.supervisor.rehearsal
-            and components.agent_sandbox.network is not NetworkPolicy.GATEWAY
-        ):
+        gateway = components.agent_sandbox.network is NetworkPolicy.GATEWAY
+        if autonomous and not gateway:
+            print("error: autonomous mode needs the model gateway (model_route = "
+                  '"gateway"): the model key never enters the sandbox (ADR-0050)',
+                  file=err)  # fmt: skip
+            return int(ExitCode.CONFIGURATION)
+        if config.supervisor.rehearsal and not gateway:
             print("error: a Gate 2 rehearsal needs the model gateway (model_route = "
                   '"gateway"): it never runs with the model key inside the sandbox (ADR-0046)',
                   file=err)  # fmt: skip
@@ -187,7 +203,11 @@ def run(
                 cap = TrialCap.of(in_force) if in_force is not None else None
                 if cap is not None:
                     components.execution_store = TrialAdmissionStore(store, cap)
-            coordinator = make_coordinator(config, components, ownership, now)
+            coordinator = make_coordinator(
+                config, components, ownership, now,
+                max_open_change_requests=OPEN_CHANGE_REQUESTS if autonomous else None,
+            )  # fmt: skip
+            announced: list[date] = []
             engaged = kill_switch.checker(config.budget.kill_switch_file if config.budget else None)
             inbox = _operator_inbox(components.layout, err)
 
@@ -240,16 +260,23 @@ def run(
                         "a different trial is in force than the one this loop started "
                         "under; restart the loop",
                     )
-                return loop_blocker(LoopFacts(
+                gates, at = store.gate_records(), now()
+                refused = loop_blocker(LoopFacts(
                     configuration=configuration_digest(path), started_with=started_with,
                     mode=config.autonomy.mode,
                     expected_version=version if isinstance(version, str) else None,
                     repository_id=config.autonomy.repository_id, live_repository=live,
-                    gates=store.gate_records(), kill_switch_engaged=killed,
+                    gates=gates, kill_switch_engaged=killed,
                     suspension=store.suspension(),
-                    latest_update=store.latest_update(), now=now(),
+                    latest_update=store.latest_update(), now=at,
                     trial=use, rehearsal=config.supervisor.rehearsal,
                 ))  # fmt: skip
+                if refused is None and autonomous and at.date() not in announced[-1:]:
+                    notice = review_notice(gates, at)
+                    if notice is not None:  # once a day, from two weeks before
+                        announced.append(at.date())
+                        print(f"notice: {notice}", file=err)
+                return refused
 
             def run_pass() -> int:
                 try:
