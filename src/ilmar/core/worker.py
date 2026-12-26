@@ -1480,6 +1480,12 @@ def instructions(task: Task) -> str:
     return (
         "Make the change the following task asks for, in this repository. "
         "Do not change CI configuration. Your work will be verified independently.\n\n"
+        "- Do not commit, push or open a pull request: Ilmar does that with the files "
+        "you leave.\n"
+        "- Change only what the task needs.\n"
+        "- A test you add must fail if the behaviour it covers breaks.\n"
+        "- Claim only what you ran or checked, and say what you did not.\n"
+        "- End with a summary of the change, in at most 1,500 characters.\n\n"
         f"Task: {task.title}\n\n{task.description}"
     )
 
@@ -1515,7 +1521,7 @@ def describe(task: Task, evidence: EvidenceRecord) -> str:
     ]
     if evidence.requires_human_review:
         lines.append(f"- Needs human review: {'; '.join(evidence.review_reasons)}")
-    lines += ["", "Reported by the agent (not verified):", "", evidence.agent_report.summary[:1000]]
+    lines += ["", "Reported by the agent (not verified):", "", evidence.agent_report.summary]
     if task.url:
         lines += ["", f"Task: {task.url}"]
     return "\n".join(lines)
