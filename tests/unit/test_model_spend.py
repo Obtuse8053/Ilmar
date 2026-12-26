@@ -247,3 +247,32 @@ def test_an_outage_behind_the_gateway_keeps_the_spend_review_and_the_task(setup:
     execution = setup.store.get("e1")
     assert execution is not None
     assert (execution.state.value, execution.attempt) == ("retry_wait", 2), report
+
+
+def test_provider_errors_behind_the_gateway_are_retried_then_suspend_as_an_outage(
+    setup: Setup,
+) -> None:
+    """#205: their cost is known (the whole reservation, or nothing when no request
+    was sent), so the outage itself is what holds new work, with nothing to review."""
+    down: tuple[AgentOutcome, dict[str, str]] = (AgentOutcome.PROVIDER_UNAVAILABLE, {})
+    setup.agent.plan = [down, down]
+    setup.runtime.model_spends[name(setup)] = ModelSpend(requests=1, charged_micros=1_000_000)
+    setup.runtime.model_spends[name(setup, 2)] = ModelSpend(requests=1, charged_micros=0)
+    setup.coordinator(budget=LIMITS, retry_backoff=RetryBackoff(1.0, 1.0)).run_once()
+    held = setup.store.suspension()
+    assert held is not None
+    assert held.reason is SuspensionReason.PROVIDER_UNAVAILABLE
+    assert [spend["reason"] for spend in spends(setup)] == ["model-spend-settled"] * 2
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert (execution.state.value, execution.attempt) == ("retry_wait", 2)
+
+
+def test_a_provider_limit_behind_the_gateway_suspends_as_a_provider_cap(setup: Setup) -> None:
+    setup.agent.plan = [(AgentOutcome.PROVIDER_REFUSED, {})]
+    setup.runtime.model_spends[name(setup)] = ModelSpend(requests=1, charged_micros=1_000_000)
+    setup.coordinator(budget=LIMITS).run_once()
+    held = setup.store.suspension()
+    assert held is not None
+    assert held.reason is SuspensionReason.PROVIDER_CAP
+    assert [spend["reason"] for spend in spends(setup)] == ["model-spend-settled"]

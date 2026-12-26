@@ -12,6 +12,7 @@ Gate 1 drill (#93) must record it.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,10 @@ UNAVAILABLE = [
     "API Error: Request timed out.",
     "API Error: Request rejected (429) · this attempt is stopped: the provider's usage report "
     "was not trusted (provider status 503)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 529)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider not connected)",
 ]
 BUDGET = [
     "API Error: Request rejected (429) · this attempt's model budget cannot cover the request's "
@@ -112,9 +117,28 @@ def test_a_used_up_attempt_budget_is_not_an_outage(text: str) -> None:
     "API Error: 503 authentication_error",
     "API Error: Request rejected (429) · this attempt is stopped: the provider's usage report "
     "was not trusted (provider status 401)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 401)",
 ])  # fmt: skip
 def test_spend_and_authentication_errors_win_over_an_outage(text: str) -> None:
     assert classify(text) in (ProviderFailure.CAP, ProviderFailure.AUTH)
+
+
+@pytest.mark.parametrize("text", [
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 400 usage limit)",
+    "API Error: Request rejected (429) · this attempt is stopped: provider status 400 usage limit",
+])  # fmt: skip
+def test_a_limit_named_by_the_gateway_is_a_cap(text: str) -> None:
+    assert classify(text) is ProviderFailure.CAP
+
+
+def test_the_gateway_knows_a_limit_by_the_same_words() -> None:
+    from ilmar.adapters.claude_code import provider_errors
+    from ilmar.adapters.podman import model_gateway
+
+    assert model_gateway._LIMIT.pattern.decode() == provider_errors._CAP.pattern
+    assert model_gateway._LIMIT.flags & re.IGNORECASE
 
 
 def test_the_gateway_still_says_what_is_matched_here() -> None:
@@ -122,8 +146,11 @@ def test_the_gateway_still_says_what_is_matched_here() -> None:
     from ilmar.adapters.podman import gateway_admission, model_gateway
 
     source = "".join(Path(str(m.__file__)).read_text() for m in (gateway_admission, model_gateway))
-    for words in ("this attempt's model budget cannot cover", "this attempt is stopped: ",
-                  "a request cost more than its reservation", "the attempt is halted"):  # fmt: skip
+    for words in (
+        "this attempt's model budget cannot cover", "this attempt is stopped: ",
+        "a request cost more than its reservation", "the attempt is halted",
+        "the provider failed (", "provider error {", "usage limit", "provider not connected",
+    ):  # fmt: skip
         assert words in source
 
 

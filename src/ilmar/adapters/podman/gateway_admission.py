@@ -31,6 +31,9 @@ what the provider reported, in full, never capped at its reservation:
   before ``message_stop``, is charged its whole reservation, even when
   ``message_stop`` arrived, and **halts the attempt**: what the provider will
   bill for it is unknown, so the gateway forwards nothing more for it;
+* a complete error response is charged its whole reservation too, and a provider
+  that could not be connected to nothing (no request was sent); both **halt the
+  attempt**;
 * a report that costs more than the reservation (the estimate was wrong) is
   charged in full, recorded as an *overrun*, and also **halts the attempt**.
 
@@ -365,7 +368,9 @@ class Budget:
             if settled.overrun:
                 self.overruns += settled.overrun
             reason = None
-            if not settled.trusted:
+            if settled.reason.startswith(("provider error ", "provider not connected")):
+                reason = f"the provider failed ({settled.reason})"
+            elif not settled.trusted:
                 reason = f"the provider's usage report was not trusted ({settled.reason})"
             elif settled.overrun:
                 reason = "a request cost more than its reservation"
