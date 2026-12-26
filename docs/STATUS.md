@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **The gateway's own network (#111, point 5):** documented and tested on
+  real Podman. With `gateway_egress_network` naming an `isolate=strict` network,
+  other containers cannot connect to the gateway. It stays opt-in. CI's older
+  netavark does not know `strict`, so that test runs on the maintainer's host only.
 - 2026-12-26: **Outages read only recent history (#213):** the outage check from
   #193 read every stored state change, so an outage cost more the longer Ilmar had
   run. The soak now bounds every lifetime by a fixed number and has work until its
