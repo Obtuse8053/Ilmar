@@ -11,6 +11,9 @@
     ADR-0037's sidecar, which replaced the shared gateway; ADR-0032 stays reserved.
   - **ADR-0043 §3 and ADR-0044 §3:** what a rehearsal lifts for a limited time,
     this mode allows permanently, once its gate is recorded.
+  - **ADR-0040 §2, ADR-0029 §8 and ADR-0024 §4** (technical, added with the
+    code): schema 11 admits the mode in `gate_record` and adds `gate_review`;
+    the event `instance.gate_reviewed` with reason `gate-reviewed`.
 
 ## Context and problem
 

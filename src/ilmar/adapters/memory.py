@@ -29,6 +29,7 @@ from ilmar.domain.execution import Execution, ExecutionState, Transition
 from ilmar.domain.gates import (
     GateRecord,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -271,7 +272,9 @@ class InMemoryExecutionStore:
                                           context.actor.ref or ""))  # fmt: skip
             return
         held = active_gate(self._gates, gate.mode)
-        if held is not None:
+        if held is not None and isinstance(gate, GateReviewed):
+            self._gates[held.seq - 1] = replace(held, reviewed_at=gate.at, reviewed_by=who)
+        elif held is not None:
             self._gates[held.seq - 1] = replace(
                 held, revoked_at=gate.at, revoked_by=context.actor.ref or ""
             )

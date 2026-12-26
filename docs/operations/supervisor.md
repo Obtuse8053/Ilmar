@@ -236,3 +236,20 @@ now would not breach the limits, backoff included. If it would, wait for the
 window or the backoff to pass.
 Resuming writes no start record. Fix the cause first: the service log
 (`journalctl --user -u ilmar`) shows why each start failed.
+
+## The autonomous gate record (ADR-0050)
+
+The record is written, reviewed and revoked by a person. `autonomous` is not yet
+a mode the configuration accepts, so today a record switches nothing on.
+
+- **Recording:** `ilmar gate record --mode autonomous`, with the same options as
+  for Gate 1 and `--evidence` naming the merged Gate 2 evidence. It is refused
+  without an active Gate 1 record for the same repository ID and agent version,
+  and without either a Gate 2 rehearsal that ran in this repository or five
+  attended executions whose pull requests a person merged or closed.
+- **Reviewing:** `ilmar gate review --config FILE --as NAME` shows the work since
+  the last review and extends the record to 90 days from now. `ilmar gate show`
+  says until when it holds.
+- **While a loop is running,** it holds the instance: stop the service first, then
+  record, review or revoke, and start it again. To stop work at once, use
+  `ilmar suspend` or the kill switch.

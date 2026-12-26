@@ -19,7 +19,7 @@ import pytest
 from ilmar import cli_gate
 from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.cli import _build_parser
-from ilmar.core import operator_requests
+from ilmar.core import gate_review, operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import InstanceLock
 from ilmar.domain.events import ActorKind, EventType
@@ -436,3 +436,73 @@ def test_the_expiry_names_its_unit(gated: Path, checkout: Path, value: str) -> N
     argv[argv.index("--expires-in") + 1] = value
     with pytest.raises(SystemExit):
         rehearse(gated, checkout, argv)
+
+
+# -- the autonomous gate (ADR-0050) ----------------------------------------------------------
+
+AUTONOMOUS = ["--mode", "autonomous", *RECORD[2:]]
+
+
+def gate(config: Path, checkout: Path, command: str, *argv: str,
+         now: datetime = NOW) -> tuple[int, str, str]:  # fmt: skip
+    return ilmar("gate", command, "--config", str(config), *argv, checkout=checkout, now=now)
+
+
+@pytest.fixture
+def approved(config: Path, checkout: Path) -> Path:
+    """Gate 1 is on record and the target is configured."""
+    config.write_text(config.read_text() + "\n[autonomy]\nrepository_id = 987654321\n")
+    assert gate(config, checkout, "record", "--as", "alice", *RECORD)[0] == 0
+    return config
+
+
+def test_an_autonomous_record_needs_attended_work_or_a_rehearsal(
+    approved: Path, checkout: Path
+) -> None:
+    code, _, err = gate(approved, checkout, "record", "--as", "alice", *AUTONOMOUS)
+    assert (code, "0 of the 5 attended executions" in err) == (3, True)
+    assert "autonomous" not in gate(approved, checkout, "show")[1]
+
+
+def test_an_autonomous_record_needs_the_configured_repository(config: Path, checkout: Path) -> None:
+    code, _, err = gate(config, checkout, "record", "--as", "alice", *AUTONOMOUS)
+    assert (code, "needs [autonomy] repository_id" in err) == (3, True)
+
+
+def test_a_person_records_reviews_and_revokes_the_autonomous_gate(
+    approved: Path, checkout: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, _, err = gate(approved, checkout, "review", "--as", "alice")
+    assert (code, "no active autonomous gate record to review" in err) == (3, True)
+    monkeypatch.setattr(gate_review, "record_blocker", lambda *_: None)
+    code, out, err = gate(approved, checkout, "record", "--as", "alice", *AUTONOMOUS)
+    assert (code, err) == (0, "")
+    assert "holds until 2026-05-30 (UTC)" in out
+    later = NOW + timedelta(days=60)
+    code, out, err = gate(approved, checkout, "review", "--as", "bob", now=later)
+    assert (code, err) == (0, "")
+    assert "since 2026-03-01" in out
+    assert "suspensions     none" in out
+    assert "now holds until 2026-07-29 (UTC)" in out
+    shown = gate(approved, checkout, "show")[1]
+    assert "last reviewed 2026-04-30T12:00:00+00:00 by bob; holds until 2026-07-29" in shown
+    code, _, _ = gate(approved, checkout, "revoke", "--as", "bob", "--mode", "autonomous",
+                      now=later)  # fmt: skip
+    assert code == 0
+    shown = gate(approved, checkout, "show")[1]
+    assert "#1 supervised active" in shown  # Gate 1 stays
+    assert "#2 autonomous revoked" in shown
+
+
+def test_the_mode_itself_is_still_refused(approved: Path) -> None:
+    """A record alone switches nothing on: the configuration refuses the mode."""
+    from ilmar.config import load_config
+    from ilmar.domain.errors import ConfigError
+
+    approved.write_text(
+        approved.read_text().replace(
+            "\n[autonomy]\nrepository_id", '\n[autonomy]\nmode = "autonomous"\nrepository_id'
+        )
+    )
+    with pytest.raises(ConfigError, match="is not available"):
+        load_config(approved)

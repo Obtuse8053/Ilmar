@@ -59,6 +59,7 @@ from ilmar.domain.gates import (
     SHA256,
     TRIAL_MAX_EXECUTIONS,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRevoked,
 )
@@ -178,6 +179,8 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "(ADR-0040).",
         "gate-revoked": "A person revoked a mode's gate record; the mode is off at the "
         "next check (ADR-0040).",
+        "gate-reviewed": "A person reviewed an autonomous gate record, which holds for 90 "
+        "days from then (ADR-0050).",
         "trial-authorized": "A person authorized a bounded, expiring supervised-loop trial "
         "on one disposable repository, for the Gate 1 live run (ADR-0041).",
         "trial-revoked": "A person revoked a trial authorization; the trial loop stops at "
@@ -472,6 +475,7 @@ class EventType(enum.Enum):
     RESOURCE_RESOLVED = "resource.resolved"
     INSTANCE_GATE_RECORDED = "instance.gate_recorded"
     INSTANCE_GATE_REVOKED = "instance.gate_revoked"
+    INSTANCE_GATE_REVIEWED = "instance.gate_reviewed"
     INSTANCE_TRIAL_AUTHORIZED = "instance.trial_authorized"
     INSTANCE_TRIAL_REVOKED = "instance.trial_revoked"
     EXECUTION_BLOCK_RESOLVED = "execution.block_resolved"
@@ -614,6 +618,10 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "gate1": (_pattern(GATE1_URL), True),
         },
         EventType.INSTANCE_GATE_REVOKED: {  # ADR-0040: which record
+            "mode": (_one_of(GATED_MODES), True),
+            "record_seq": (_integer(1), True),
+        },
+        EventType.INSTANCE_GATE_REVIEWED: {  # ADR-0050 §3: which record
             "mode": (_one_of(GATED_MODES), True),
             "record_seq": (_integer(1), True),
         },
@@ -1199,8 +1207,9 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
 def gate_events(
     commit: Commit, context: EventContext, *, revoked_seq: int | None
 ) -> tuple[Event, ...]:
-    """The event of a gate record written or revoked (ADR-0040). ``revoked_seq``
-    is the stored record a revocation ends; the store supplies it."""
+    """The event of a gate record written, reviewed or revoked (ADR-0040, ADR-0050).
+    ``revoked_seq`` is the stored record a revocation ends, or a review is about;
+    the store supplies it."""
     gate = commit.gate
     if gate is None:
         return ()
@@ -1217,13 +1226,15 @@ def gate_events(
         terms = json.loads(gate.terms.to_json())
         return (new(EventType.INSTANCE_TRIAL_AUTHORIZED, "trial-authorized", terms),)
     if revoked_seq is None:
-        raise EventEnvelopeError("a revocation names the record it revokes")
+        raise EventEnvelopeError("a revocation or review names its record")
     if isinstance(gate, TrialRevoked):
         trial: dict[str, Any] = {"record_seq": revoked_seq}
         if context.request is not None:  # ADR-0047: applied from a person's request
             trial["request"] = context.request
         return (new(EventType.INSTANCE_TRIAL_REVOKED, "trial-revoked", trial),)
     data = {"mode": gate.mode, "record_seq": revoked_seq}
+    if isinstance(gate, GateReviewed):
+        return (new(EventType.INSTANCE_GATE_REVIEWED, "gate-reviewed", data),)
     return (new(EventType.INSTANCE_GATE_REVOKED, "gate-revoked", data),)
 
 

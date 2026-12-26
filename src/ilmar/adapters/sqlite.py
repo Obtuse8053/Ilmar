@@ -68,6 +68,7 @@ from ilmar.domain.gates import (
     GateEvidence,
     GateRecord,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -97,7 +98,7 @@ from ilmar.ports.execution_store import (
     check_trial,
 )
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 """The version this code writes. A database is at it once it has been claimed."""
 NEW_DATABASE_VERSION = 3
 """A brand-new database is created at this version: no events yet, since the
@@ -469,10 +470,62 @@ WHEN OLD.revoked_at IS NOT NULL
   OR NEW.revoked_at IS NULL
 BEGIN SELECT RAISE(ABORT, 'a trial authorization is only ever revoked, once'); END;
 """,
+    # ADR-0050: a gate for ``autonomous``, and the reviews that keep it valid. The
+    # record table is rebuilt with a wider check; its rows are unchanged, so no event.
+    10: """
+DROP TRIGGER gate_record_cannot_be_removed;
+DROP TRIGGER gate_record_only_revoked_once;
+DROP INDEX gate_record_one_active_per_mode;
+ALTER TABLE gate_record RENAME TO gate_record_before;
+
+CREATE TABLE gate_record (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode         TEXT NOT NULL CHECK (mode IN ('supervised', 'autonomous')),
+    evidence     TEXT NOT NULL,
+    recorded_at  TEXT NOT NULL,
+    recorded_by  TEXT NOT NULL,
+    revoked_at   TEXT,
+    revoked_by   TEXT,
+    CHECK ((revoked_at IS NULL) = (revoked_by IS NULL))
+) STRICT;
+
+INSERT INTO gate_record (seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by)
+    SELECT seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by
+    FROM gate_record_before ORDER BY seq;
+
+DROP TABLE gate_record_before;
+
+
+CREATE UNIQUE INDEX gate_record_one_active_per_mode
+    ON gate_record (mode) WHERE revoked_at IS NULL;
+
+CREATE TRIGGER gate_record_cannot_be_removed BEFORE DELETE ON gate_record
+BEGIN SELECT RAISE(ABORT, 'gate records cannot be removed'); END;
+CREATE TRIGGER gate_record_only_revoked_once BEFORE UPDATE ON gate_record
+WHEN OLD.revoked_at IS NOT NULL
+  OR NEW.seq IS NOT OLD.seq OR NEW.mode IS NOT OLD.mode
+  OR NEW.evidence IS NOT OLD.evidence OR NEW.recorded_at IS NOT OLD.recorded_at
+  OR NEW.recorded_by IS NOT OLD.recorded_by OR NEW.revoked_at IS NULL
+BEGIN SELECT RAISE(ABORT, 'a gate record is only ever revoked, once'); END;
+
+CREATE TABLE gate_review (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    gate_seq     INTEGER NOT NULL REFERENCES gate_record (seq),
+    reviewed_at  TEXT NOT NULL,
+    reviewed_by  TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER gate_review_cannot_be_removed BEFORE DELETE ON gate_review
+BEGIN SELECT RAISE(ABORT, 'gate reviews cannot be removed'); END;
+CREATE TRIGGER gate_review_cannot_change BEFORE UPDATE ON gate_review
+BEGIN SELECT RAISE(ABORT, 'gate reviews cannot change'); END;
+""",
 }
 
 GATE_SCHEMA_VERSION = 9
 """The first version with ``gate_record`` (#91, ADR-0040)."""
+REVIEW_SCHEMA_VERSION = 11
+"""The first version with ``gate_review`` (#96, ADR-0050)."""
 TRIAL_SCHEMA_VERSION = 10
 """The first version with ``trial_authorization`` (#93, ADR-0041)."""
 
@@ -1534,15 +1587,26 @@ def _gate_records(conn: sqlite3.Connection) -> tuple[GateRecord, ...]:
         "SELECT seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by "
         "FROM gate_record ORDER BY seq"
     ).fetchall()
+    reviews: dict[int, tuple[object, object]] = {}
+    if _version(conn) >= REVIEW_SCHEMA_VERSION:
+        reviews = {
+            _integer(gate): (at, by)
+            for gate, at, by in conn.execute(
+                "SELECT gate_seq, reviewed_at, reviewed_by FROM gate_review ORDER BY seq"
+            )
+        }  # the latest review of each record
     records = []
     for seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by in rows:
         stated = GateEvidence.from_json(_text(evidence))
         if stated.mode != _text(mode):
             raise LedgerIntegrityError(f"gate record {seq} was altered")
+        reviewed_at, reviewed_by = reviews.get(_integer(seq), (None, None))
         records.append(GateRecord(
             _integer(seq), stated, _decode_time(_text(recorded_at)), _text(recorded_by),
             None if revoked_at is None else _decode_time(_text(revoked_at)),
             None if revoked_by is None else _text(revoked_by),
+            None if reviewed_at is None else _decode_time(_text(reviewed_at)),
+            None if reviewed_by is None else _text(reviewed_by),
         ))  # fmt: skip
     return tuple(records)
 
@@ -1604,6 +1668,15 @@ def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext
             "INSERT INTO gate_record (mode, evidence, recorded_at, recorded_by) "
             "VALUES (?, ?, ?, ?)",
             (gate.evidence.mode, gate.evidence.to_json(), _encode_time(gate.at), who),
+        )
+        return
+    if isinstance(gate, GateReviewed):
+        if _version(conn) < REVIEW_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+            raise LedgerIntegrityError("this store cannot hold gate reviews yet")
+        conn.execute(
+            "INSERT INTO gate_review (gate_seq, reviewed_at, reviewed_by) "
+            "SELECT seq, ?, ? FROM gate_record WHERE mode = ? AND revoked_at IS NULL",
+            (_encode_time(gate.at), who, gate.mode),
         )
         return
     conn.execute(

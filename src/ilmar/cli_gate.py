@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``ilmar gate record|revoke|show`` (ADR-0030 §2, ADR-0040, #91).
+"""``ilmar gate record|review|revoke|show`` (ADR-0030 §2, ADR-0040, ADR-0050, #91).
 
 A gate record is a person's statement that a mode's gate passed, bound to its
 evidence. ``record`` and ``revoke`` take the instance lock and write one
@@ -18,6 +18,11 @@ runtime or secret. ``show`` only reads.
 It does **not** verify that the live run passed, that Gate 1 passed, or what
 the evidence PR and ``--evidence-commit`` contain. The person recording the
 gate verifies those by hand, before recording; the record names them.
+
+An ``autonomous`` record (ADR-0050) also needs an active ``supervised`` one for the
+same repository and agent, and either a Gate 2 rehearsal of that repository or
+five attended executions in it. It holds for 90 days; ``review`` shows what
+happened since and extends it by 90 days from that day.
 
 Exit codes: 0 done; 3 configuration problem, refused input or the instance in
 use.
@@ -40,7 +45,7 @@ from typing import TextIO, cast
 
 from ilmar.adapters.registry import event_reader, store_writer
 from ilmar.config import IlmarConfig, load_config
-from ilmar.core import operator_requests
+from ilmar.core import gate_review, operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
 from ilmar.domain.errors import (
@@ -51,6 +56,7 @@ from ilmar.domain.errors import (
 )
 from ilmar.domain.events import Actor, ActorKind, EventContext
 from ilmar.domain.gates import (
+    AUTONOMOUS,
     GATED_MODES,
     REHEARSAL_KIND,
     REHEARSAL_MAX_RESTARTS,
@@ -58,12 +64,15 @@ from ilmar.domain.gates import (
     TRIAL_MAX_DURATION,
     GateChange,
     GateEvidence,
+    GateRecord,
     GateRecorded,
+    GateReviewed,
     GateRevoked,
     RehearsalTerms,
     TrialAuthorized,
     TrialRevoked,
     TrialTerms,
+    active_gate,
     unrevoked_trial,
 )
 from ilmar.domain.ledger import Commit
@@ -78,6 +87,9 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     actions = gate.add_subparsers(dest="gate_command", required=True)
     record = actions.add_parser("record", help="record that a mode's gate passed")
     revoke = actions.add_parser("revoke", help="revoke a mode's gate record")
+    review = actions.add_parser(
+        "review", help="show what happened under the autonomous gate record and extend it by "
+        "90 days (ADR-0050)")  # fmt: skip
     show = actions.add_parser("show", help="list every gate record and trial authorization")
     trial = actions.add_parser(
         "trial", help="authorize a bounded, expiring loop trial for the Gate 1 run (ADR-0041)"
@@ -86,9 +98,9 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     rehearsal = actions.add_parser(
         "rehearsal", help="authorize a bounded, expiring Gate 2 rehearsal under a supervisor "
         "(ADR-0046); every limit must be given")  # fmt: skip
-    for parser in (record, revoke, show, trial, end, rehearsal):
+    for parser in (record, revoke, review, show, trial, end, rehearsal):
         parser.add_argument("--config", required=True, help="the configuration file")
-    for parser in (trial, end, rehearsal):
+    for parser in (review, trial, end, rehearsal):
         parser.add_argument(
             "--as",
             dest="actor",
@@ -213,7 +225,12 @@ def run(
             print(f"error: --repository-id {evidence.repository_id} is not the configured "
                   f"[autonomy] repository_id {expected}", file=err)  # fmt: skip
             return CONFIGURATION
+        if evidence.mode == AUTONOMOUS and expected is None:
+            print("error: an autonomous gate record needs [autonomy] repository_id", file=err)
+            return CONFIGURATION
         gate = GateRecorded(evidence, at)
+    elif args.gate_command == "review":
+        gate = GateReviewed(AUTONOMOUS, at)
     else:
         gate = GateRevoked(args.mode, at)
     try:
@@ -237,6 +254,18 @@ def run(
             print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
             return CONFIGURATION
         with ownership:
+            if isinstance(gate, GateRecorded):
+                blocker = gate_review.record_blocker(store, gate.evidence)
+                if blocker is not None:
+                    print(f"error: {blocker}", file=err)
+                    return CONFIGURATION
+            reviewed = (
+                active_gate(store.gate_records(), AUTONOMOUS)
+                if isinstance(gate, GateReviewed)
+                else None
+            )
+            if reviewed is not None:
+                _print_activity(gate_review.activity(store, reviewed), reviewed, out=out)
             context = EventContext(
                 at=at, instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
             )
@@ -265,10 +294,35 @@ def run(
               f"and agent {gate.evidence.agent_version}, by {args.actor}. Ilmar checked the "
               "form and the fixture only; the live run and Gate 1 are as you verified them.",
               file=out)  # fmt: skip
+        if gate.evidence.mode == AUTONOMOUS:
+            print(f"It holds until {_day(GateRecord(0, gate.evidence, at, args.actor))}, unless "
+                  "you review it before (ilmar gate review).", file=out)  # fmt: skip
+    elif isinstance(gate, GateReviewed):
+        extended = GateRecord(0, reviewed.evidence, at, args.actor) if reviewed else None
+        if extended is not None:
+            print(f"reviewed by {args.actor}: the autonomous gate record now holds until "
+                  f"{_day(extended)}", file=out)  # fmt: skip
     else:
         print(f"revoked: the {args.mode} gate record; the mode is off at the next check",
               file=out)  # fmt: skip
     return OK
+
+
+def _day(record: GateRecord) -> str:
+    until = record.valid_until
+    return "" if until is None else f"{until.date().isoformat()} (UTC)"
+
+
+def _print_activity(a: gate_review.Activity, record: GateRecord, *, out: TextIO) -> None:
+    """What the person reviewing should have seen, before the review is written."""
+    stops = ", ".join(f"{reason} {count}x" for reason, count in a.suspensions) or "none"
+    print(f"Repository {record.evidence.repository_id} ({record.evidence.repository}) since "
+          f"{a.since.date().isoformat()}:\n"
+          f"  executions      {a.executions}, of which failed {a.failed}\n"
+          f"  pull requests   {a.merged} merged, {a.rejected} closed without merging, "
+          f"{a.waiting} still open\n"
+          f"  spending        {a.charged_micros / 1_000_000:.2f} USD reserved or charged\n"
+          f"  suspensions     {stops}", file=out)  # fmt: skip
 
 
 def _request_end_trial(
@@ -439,6 +493,9 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
               f"agent {e.agent_version}, recorded {r.recorded_at.isoformat()} by "
               f"{r.recorded_by}; evidence {e.evidence} at {e.evidence_commit}; "
               f"live test {e.live_test}; "
-              f"fixture {e.fixture} sha256:{e.fixture_sha256}; gate 1 {e.gate1}",
+              f"fixture {e.fixture} sha256:{e.fixture_sha256}; gate 1 {e.gate1}"
+              + (f"; last reviewed {r.reviewed_at.isoformat()} by {r.reviewed_by}"
+                 if r.reviewed_at is not None else "")
+              + (f"; holds until {_day(r)}" if r.active and r.valid_until is not None else ""),
               file=out)  # fmt: skip
     return OK

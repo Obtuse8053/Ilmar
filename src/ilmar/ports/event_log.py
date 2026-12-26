@@ -47,6 +47,7 @@ from ilmar.domain.gates import (
     TRIAL_MODE,
     GateRecord,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -389,7 +390,8 @@ def check_gate_change(
 ) -> None:
     """ADR-0040 and ADR-0041, enforced by the store: only a person records or
     revokes a gate or a trial; a mode has at most one active record and at most
-    one trial is in force; only an active record or unrevoked trial is revoked."""
+    one trial is in force; only an active record or unrevoked trial is revoked. Only
+    an active record is reviewed, and never at a time before its last review (ADR-0050)."""
     gate = changes.gate
     if gate is None:
         return
@@ -408,8 +410,16 @@ def check_gate_change(
             raise LedgerIntegrityError(
                 f"a {gate.evidence.mode} gate record is already active; revoke it first"
             )
-    elif active is None:
-        raise LedgerIntegrityError(f"no active {gate.mode} gate record to revoke")
+        return
+    what = "review" if isinstance(gate, GateReviewed) else "revoke"
+    if active is None:
+        raise LedgerIntegrityError(f"no active {gate.mode} gate record to {what}")
+    if (
+        isinstance(gate, GateReviewed)
+        and isinstance(active, GateRecord)
+        and gate.at < (active.reviewed_at or active.recorded_at)
+    ):
+        raise LedgerIntegrityError("a review cannot be earlier than the record or its last review")
 
 
 def gate_mode(changes: Commit) -> str | None:

@@ -22,6 +22,7 @@ import sys
 import textwrap
 from collections.abc import Callable
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ from ilmar.domain.errors import FencingError, LedgerIntegrityError
 from ilmar.domain.event_history import FindingClass, Report, verify_lines
 from ilmar.domain.events import CorruptEventError, EventType
 from ilmar.domain.execution import ExecutionState
+from ilmar.domain.gates import GateRecorded, GateReviewed, GateRevoked
 from ilmar.domain.ledger import Commit, OperationStatus, ResourceStatus
 from ilmar.domain.tasks import TaskRef
 from ilmar.ports import event_log
@@ -44,9 +46,10 @@ from recovery_support import (
     to_schema_5,
     to_schema_6,
     to_schema_7,
+    to_schema_10,
 )
 
-from contracts.execution_store import evidence_record
+from contracts.execution_store import GATE_EVIDENCE, evidence_record, person
 from helpers import at
 
 S, ST, R = ExecutionState, OperationStatus, ResourceStatus
@@ -543,7 +546,7 @@ def test_a_covered_store_migrates_to_5_without_a_new_baseline(schema_4: Path) ->
         assert store.instance_operations() == ()  # readable before the migration
         fence = store.claim_instance("inst", now=at(10))
         added = store.events(after_seq=len(events))
-    assert version(schema_4) == SCHEMA_VERSION == 10
+    assert version(schema_4) == SCHEMA_VERSION == 11
     assert operation_rows(schema_4) == rows  # every row, byte for byte, in order
     assert event_rows(schema_4)[: len(events)] == events
     assert [e.type for e in added] == [EventType.OWNERSHIP_ACQUIRED]  # no baseline
@@ -643,7 +646,7 @@ def test_a_covered_store_migrates_to_6_without_a_new_baseline(tmp_path: Path, st
     with SQLiteExecutionStore(path) as store:
         store.claim_instance("inst", now=at(10))
         added = store.events(after_seq=len(events))
-    assert version(path) == SCHEMA_VERSION == 10
+    assert version(path) == SCHEMA_VERSION == 11
     assert operation_rows(path) == rows
     assert event_rows(path)[: len(events)] == events
     assert [e.type for e in added] == [EventType.OWNERSHIP_ACQUIRED]
@@ -732,7 +735,7 @@ def test_a_schema_6_store_migrates_to_7_keeping_every_row(tmp_path: Path) -> Non
     with SQLiteExecutionStore(path) as store:
         store.claim_instance("inst", now=at(10))
         waiting = store.list_in_states({S.RETRY_WAIT})
-    assert version(path) == SCHEMA_VERSION == 10
+    assert version(path) == SCHEMA_VERSION == 11
     # Every row keeps its values; the new column is empty: an old wait is due at once.
     assert [(*row, None) for row in before] == execution_rows(path)
     assert event_rows(path)[: len(events)] == events
@@ -770,7 +773,7 @@ def test_a_schema_7_store_migrates_to_8_keeping_every_row(tmp_path: Path) -> Non
         store.claim_instance("inst", now=at(10))
         assert store.suspension() is None
         assert store.budget_totals(at(10)) == BudgetTotals()
-    assert version(path) == SCHEMA_VERSION == 10
+    assert version(path) == SCHEMA_VERSION == 11
     assert before == execution_rows(path)
     assert event_rows(path)[: len(events)] == events
     with closing(sqlite3.connect(path)) as conn:
@@ -813,6 +816,88 @@ def test_charges_cannot_be_changed_or_removed_in_the_database(tmp_path: Path) ->
         for statement in (
             "DELETE FROM budget_ledger",
             "UPDATE budget_ledger SET amount_micros = 1",
+        ):
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(statement)
+
+
+# -- schema 11: the autonomous gate and its reviews (#96, ADR-0050) --------------------------
+
+
+def gate_rows(path: Path) -> list[tuple[object, ...]]:
+    with closing(sqlite3.connect(path)) as conn:
+        return conn.execute("SELECT * FROM gate_record ORDER BY seq").fetchall()
+
+
+def with_gate_1(path: Path) -> None:
+    """A schema 10 store as Gate 1 left it: one record revoked, one active."""
+    with SQLiteExecutionStore(path) as store:
+        populate(store)
+        fence = store.claim_instance("inst", now=at(5))
+        for second, change in (
+            (6, GateRecorded(GATE_EVIDENCE, at(6))),
+            (7, GateRevoked("supervised", at(7))),
+            (8, GateRecorded(GATE_EVIDENCE, at(8))),
+        ):
+            store.commit(fence, Commit(gate=change), context=person(fence, second))
+    to_schema_10(path)
+
+
+def test_a_schema_10_store_migrates_to_11_keeping_its_gate_records(tmp_path: Path) -> None:
+    path = tmp_path / "executions.sqlite3"
+    with_gate_1(path)
+    assert version(path) == 10
+    rows, events = gate_rows(path), event_rows(path)
+    assert len(rows) == 2
+    with SQLiteExecutionStore(path) as store:
+        assert [r.active for r in store.gate_records()] == [False, True]  # readable before
+        fence = store.claim_instance("inst", now=at(10))
+        evidence = replace(GATE_EVIDENCE, mode="autonomous")
+        store.commit(fence, Commit(gate=GateRecorded(evidence, at(11))),
+                     context=person(fence, 11))  # fmt: skip
+        assert [r.seq for r in store.gate_records()] == [1, 2, 3]  # no number is reused
+    assert version(path) == SCHEMA_VERSION == 11
+    assert gate_rows(path)[:2] == rows
+    assert event_rows(path)[: len(events)] == events
+    names = {name for _, name, _ in schema(path)}
+    assert "gate_record_before" not in names
+    assert {
+        "gate_record_one_active_per_mode",
+        "gate_record_cannot_be_removed",
+        "gate_record_only_revoked_once",
+        "gate_review_cannot_be_removed",
+        "gate_review_cannot_change",
+    } <= names
+    assert report(path).exit_code == 0
+
+
+def test_a_failed_migration_to_11_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "executions.sqlite3"
+    with_gate_1(path)
+    before = dump(path)
+    monkeypatch.setitem(MIGRATIONS, 10, MIGRATIONS[10] + "\nSELECT no_such_function();\n")
+    with SQLiteExecutionStore(path) as store, pytest.raises(sqlite3.OperationalError):
+        store.claim_instance("inst", now=at(10))
+    assert dump(path) == before
+    assert version(path) == 10
+
+
+def test_a_stored_review_cannot_be_removed_or_changed(tmp_path: Path) -> None:
+    path = tmp_path / "executions.sqlite3"
+    with_gate_1(path)
+    with SQLiteExecutionStore(path) as store:
+        fence = store.claim_instance("inst", now=at(10))
+        for change in (
+            GateRecorded(replace(GATE_EVIDENCE, mode="autonomous"), at(11)),
+            GateReviewed("autonomous", at(11)),
+        ):
+            store.commit(fence, Commit(gate=change), context=person(fence, 11))
+    with closing(sqlite3.connect(path)) as conn:
+        for statement in (
+            "DELETE FROM gate_review",
+            "UPDATE gate_review SET reviewed_at = '2099-01-01T00:00:00.000000Z'",
         ):
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(statement)

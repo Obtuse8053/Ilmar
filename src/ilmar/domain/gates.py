@@ -31,13 +31,19 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 
-GATED_MODES = ("supervised",)
+GATED_MODES = ("supervised", "autonomous")
+"""The modes a gate record may be written for. ``manual`` needs none."""
+AUTONOMOUS = "autonomous"
+GATE_VALID_FOR = timedelta(days=90)
+"""ADR-0050 §3: how long an ``autonomous`` record holds after it is recorded or
+last reviewed. A ``supervised`` one does not expire."""
+ATTENDED_EXECUTIONS = 5
+"""ADR-0050 §2: finished executions a repository other than the rehearsed one needs."""
 ILMAR_REPOSITORY_ID = 1441625109
 """Ilmar's own repository on GitHub (Obtuse8053/Ilmar), by its immutable ID.
 No gate record, trial or Mode 1 configuration may name it, and the loop refuses
 it, or any fork of it, as the live target (ADR-0030 §5, ADR-0041). Names and the
 ``self_repository`` flag remain as defence in depth."""
-"""The modes a gate record may be written for. ``manual`` needs none."""
 
 _VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -110,10 +116,20 @@ class GateRecord:
     recorded_by: str
     revoked_at: datetime | None = None
     revoked_by: str | None = None
+    reviewed_at: datetime | None = None
+    """When a person last reviewed it (ADR-0050 §3)."""
+    reviewed_by: str | None = None
 
     @property
     def active(self) -> bool:
         return self.revoked_at is None
+
+    @property
+    def valid_until(self) -> datetime | None:
+        """When it lapses unless a person reviews it; ``None`` if it does not."""
+        if self.evidence.mode != AUTONOMOUS:
+            return None
+        return (self.reviewed_at or self.recorded_at) + GATE_VALID_FOR
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +150,19 @@ class GateRevoked:
     def __post_init__(self) -> None:
         if self.mode not in GATED_MODES:
             raise ValueError(f"no gate is recorded for mode {self.mode!r}")
+
+
+@dataclass(frozen=True, slots=True)
+class GateReviewed:
+    """A commit's change: a person reviewed the active record of ``mode`` at ``at``,
+    which holds for :data:`GATE_VALID_FOR` from then (ADR-0050 §3)."""
+
+    mode: str
+    at: datetime
+
+    def __post_init__(self) -> None:
+        if self.mode != AUTONOMOUS:
+            raise ValueError(f"a {self.mode!r} gate record is not reviewed: it does not expire")
 
 
 def active_gate(records: Iterable[GateRecord], mode: str) -> GateRecord | None:
@@ -320,7 +349,24 @@ def rehearsal_blocker(terms: TrialTerms, gates: Iterable[GateRecord]) -> str | N
     return None
 
 
-GateChange = GateRecorded | GateRevoked | TrialAuthorized | TrialRevoked
+def gate1_blocker(evidence: GateEvidence, gates: Iterable[GateRecord]) -> str | None:
+    """Why an ``autonomous`` record cannot be written: it needs an active Gate 1 record
+    for the same repository ID and agent version (ADR-0050 §1). ``None`` for another mode."""
+    if evidence.mode != AUTONOMOUS:
+        return None
+    gate = active_gate(gates, "supervised")
+    if gate is None:
+        return "an autonomous gate record needs an active Gate 1 record (--mode supervised)"
+    if gate.evidence.repository_id != evidence.repository_id:
+        return (f"the Gate 1 record is for repository {gate.evidence.repository_id}, not "
+                f"{evidence.repository_id}")  # fmt: skip
+    if gate.evidence.agent_version != evidence.agent_version:
+        return (f"the Gate 1 record is for agent {gate.evidence.agent_version}, not "
+                f"{evidence.agent_version}")  # fmt: skip
+    return None
+
+
+GateChange = GateRecorded | GateRevoked | GateReviewed | TrialAuthorized | TrialRevoked
 
 
 @dataclass(frozen=True, slots=True)
