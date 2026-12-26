@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **Kill switch between passes (#209):** the loop now records the
+  `kill-switch` suspension there too, as ADR-0029 §4 requires. Before, an idle
+  loop stopped (exit 78) without it, so removing the file was enough to start
+  again. Found in the practice for the third Gate 2 rehearsal.
 - 2026-12-25: **Provider outages (#193, ADR-0029 amendment):** an outage is
   retried instead of failing the task, and two agent runs in a row that meet one
   suspend Ilmar. The texts were recorded from the pinned Claude Code against a
