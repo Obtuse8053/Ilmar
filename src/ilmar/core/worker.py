@@ -474,11 +474,7 @@ class _Run:
         more outage suspends again."""
         if not self.met_outage(self.id, current.attempt):
             return False
-        ended = [
-            (e.execution, e.attempt)
-            for e in self.store.events(types=(EventType.EXECUTION_TRANSITIONED,))
-            if e.data["from"] == S.RUNNING_AGENT.value
-        ][-(OUTAGE_LIMIT - 1) :]
+        ended = last_agent_runs(self.store, self.id, OUTAGE_LIMIT - 1)
         return len(ended) == OUTAGE_LIMIT - 1 and all(
             execution is not None and attempt is not None and self.met_outage(execution, attempt)
             for execution, attempt in ended
@@ -1523,3 +1519,25 @@ def describe(task: Task, evidence: EvidenceRecord) -> str:
     if task.url:
         lines += ["", f"Task: {task.url}"]
     return "\n".join(lines)
+
+
+def last_agent_runs(
+    store: ExecutionStore, execution_id: str, count: int, *, span: int = 256
+) -> list[tuple[str | None, int | None]]:
+    """``(execution, attempt)`` of the last ``count`` agent runs that ended, of any
+    task, oldest first. ``execution_id`` is a recent execution: its last transition
+    is where the search starts. It goes back in growing steps of ``span`` events, so
+    its cost does not grow with the history (ADR-0045)."""
+    moves = (EventType.EXECUTION_TRANSITIONED,)
+    own = store.events(execution_id=execution_id, types=moves)
+    newest = (own[-1].seq or 0) if own else 0
+    while True:
+        after = max(0, newest - span)
+        ended = [
+            (e.execution, e.attempt)
+            for e in store.events(after_seq=after, types=moves)
+            if e.data["from"] == S.RUNNING_AGENT.value
+        ]
+        if len(ended) >= count or after == 0:
+            return ended[-count:]
+        span *= 4
