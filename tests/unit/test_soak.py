@@ -348,16 +348,12 @@ def operate(w: World, rng: random.Random, number: int) -> None:
     if code != 78:
         return
     current = w.store.suspension()
-    if current is None:  # the kill switch stops the loop even before it is recorded
-        assert w.kill_file.exists(), "exit 78 with neither a suspension nor a kill switch"
-        reason = SuspensionReason.KILL_SWITCH
-    else:
-        reason = current.reason
+    assert current is not None, "exit 78 without a suspension on record"
+    reason = current.reason
     w.log.append(f"   suspended: {reason.value}")
     suspended_does_no_work(w)
     if reason is SuspensionReason.KILL_SWITCH:
-        if current is not None:
-            assert try_resume(w) is not None  # refused while the file is there
+        assert try_resume(w) is not None  # refused while the file is there
         w.kill_file.unlink()
     elif reason in (SuspensionReason.BUDGET_DAILY, SuspensionReason.BUDGET_MONTHLY):
         assert try_resume(w) is not None  # refused while the allowance is used up

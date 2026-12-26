@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from conftest import event_log_problems
 from coordinator_support import BASE_FILES, REPO, ScriptedAgent, WorkspaceRuntime, policy, task
 from ilmar import cli_loop
 from ilmar.adapters.memory import InMemoryExecutionStore
@@ -313,6 +314,7 @@ def test_the_kill_switch_between_passes_suspends(world: dict[str, Any]) -> None:
     assert held(world) is SuspensionReason.KILL_SWITCH
     recorded = [e for e in world["store"].events() if e.type.value == "instance.suspended"]
     assert [e.reason for e in recorded] == ["kill-switch"]  # once, with its event
+    assert event_log_problems(world["store"]) == []
     assert not worked(world)
 
 
@@ -389,6 +391,7 @@ def test_a_restart_loop_suspends_before_any_work(world: dict[str, Any]) -> None:
     held = world["store"].suspension()
     assert held is not None
     assert held.reason is SuspensionReason.RESTART_LOOP
+    assert event_log_problems(world["store"]) == []
 
 
 def test_two_loops_on_one_store_have_one_owner(world: dict[str, Any]) -> None:

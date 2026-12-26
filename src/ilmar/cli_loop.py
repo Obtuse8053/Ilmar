@@ -40,6 +40,7 @@ from ilmar.config import IlmarConfig, load_config
 from ilmar.core import kill_switch, operator_requests
 from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
+from ilmar.core.event_context import PassEvents
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
@@ -344,11 +345,16 @@ def _suspend_for_kill_switch(
 def _suspend(
     store: Any, ownership: Ownership, reason: SuspensionReason, detail: str, at: datetime
 ) -> None:
-    """Write a suspension unless one is already in force."""
+    """Write a suspension unless one is already in force. It is written outside every
+    coordinator pass, so its event gets a pass id of its own (ADR-0024)."""
     if store.suspension() is not None:
         return
     try:
-        store.commit(ownership.fence, Commit(suspend=Suspension(reason, at, detail=detail[:200])))
+        store.commit(
+            ownership.fence,
+            Commit(suspend=Suspension(reason, at, detail=detail[:200])),
+            context=PassEvents(clock=lambda: at).context(ownership.fence),
+        )
     except LedgerIntegrityError:
         if store.suspension() is None:
             raise
