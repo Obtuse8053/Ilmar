@@ -53,7 +53,7 @@ What stays in force:
 
 ## Change log
 
-- 2026-12-26: **Autonomous mode (#96, ADR-0050, proposed):** what a passed Gate 2
+- 2026-12-26: **Autonomous mode (#96, ADR-0050, accepted):** what a passed Gate 2
   would allow, for which repositories and for how long. Design only.
 - 2026-12-26: **The gateway's own network (#111, point 5):** documented and tested on
   real Podman. With `gateway_egress_network` naming an `isolate=strict` network,

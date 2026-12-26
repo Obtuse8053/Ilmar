@@ -1,6 +1,6 @@
 # ADR-0050: Autonomous mode: supervised restarts without a person present, behind Gate 2
 
-- Status: Proposed
+- Status: Accepted (2026-12-26, maintainer approval on PR #216)
 - Date: 2026-12-26
 - Sources: none external · Findings: none (a design decision, not a research finding)
 - Issues: #96 (Gate 2), #95 (restarts), #111 (gateway)
