@@ -147,6 +147,9 @@ used up, the loop exits 3, which the unit never restarts. To end it sooner, use
 `ilmar gate end-trial`; to stop at once, use the kill switch. Revoking the Gate 1
 record ends it too.
 
+The kill switch always leaves a `kill-switch` suspension. To go on afterwards,
+remove the file, run `ilmar resume`, and start the unit yourself.
+
 ## How restarts are bounded
 
 Restarts are bounded twice, and the two bounds are independent of each other.

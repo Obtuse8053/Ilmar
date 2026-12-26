@@ -16,7 +16,8 @@ Order, each step fail closed:
    reloaded), the active gate record, the live
    repository ID, the kill switch, the suspension and the clock
    (:func:`ilmar.core.loop.loop_blocker`). Any refusal ends the loop with its
-   code.
+   code. An engaged kill switch is first written down as the ``kill-switch``
+   suspension (ADR-0029 §4), so only ``ilmar resume`` starts work again.
 5. Run one coordinator pass, then wait ``poll_interval_seconds``. SIGTERM or
    SIGINT stop the loop at the next wait (exit 0). The loop never restarts
    itself.
@@ -39,6 +40,7 @@ from ilmar.config import IlmarConfig, load_config
 from ilmar.core import kill_switch, operator_requests
 from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
+from ilmar.core.event_context import PassEvents
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
@@ -174,7 +176,7 @@ def run(
         with ownership:
             store = components.execution_store
             if breach is not None:
-                _suspend_restart_loop(store, ownership, breach, now())
+                _suspend(store, ownership, SuspensionReason.RESTART_LOOP, breach, now())
                 print(f"suspended: restart loop ({breach})", file=err)
                 return int(ExitCode.SUSPENDED)
             cap: TrialCap | None = None
@@ -222,6 +224,9 @@ def run(
                     )
                 except ProviderError as exc:
                     live = str(exc)[:200]
+                killed = engaged()
+                if killed and (failed := _suspend_for_kill_switch(store, ownership, now())):
+                    return failed
                 runner = config.adapters.get("agent_runner")
                 version = runner.options.get("expected_version") if runner else None
                 use = trial_use(store, config, now(), starts=starts) if trial else None
@@ -240,7 +245,7 @@ def run(
                     mode=config.autonomy.mode,
                     expected_version=version if isinstance(version, str) else None,
                     repository_id=config.autonomy.repository_id, live_repository=live,
-                    gates=store.gate_records(), kill_switch_engaged=engaged(),
+                    gates=store.gate_records(), kill_switch_engaged=killed,
                     suspension=store.suspension(),
                     latest_update=store.latest_update(), now=now(),
                     trial=use, rehearsal=config.supervisor.rehearsal,
@@ -316,12 +321,40 @@ def configuration_digest(path: Path) -> str:
         return f"unreadable: {exc.strerror or type(exc).__name__}"
 
 
-def _suspend_restart_loop(store: Any, ownership: Ownership, breach: str, at: datetime) -> None:
+def _suspend_for_kill_switch(
+    store: Any, ownership: Ownership, at: datetime
+) -> tuple[int, str] | None:
+    """Record the ``kill-switch`` suspension (ADR-0029 §4). Whatever goes wrong, the
+    loop stops: the refusal to stop with, or ``None`` once a suspension is in force."""
+    try:
+        _suspend(store, ownership, SuspensionReason.KILL_SWITCH,
+                 "the kill switch is engaged or cannot be checked", at)  # fmt: skip
+    except (FencingError, OwnershipConflictError) as exc:
+        return int(ExitCode.CONFIGURATION), (
+            f"the kill switch is engaged, and its suspension could not be recorded: "
+            f"ownership lost: {exc}"
+        )
+    except Exception as exc:  # the switch must stop the loop even if the store fails
+        return int(ExitCode.SUSPENDED), (
+            "the kill switch is engaged, but its suspension could not be recorded "
+            f"({type(exc).__name__}): run `ilmar suspend` before you remove the file"
+        )
+    return None
+
+
+def _suspend(
+    store: Any, ownership: Ownership, reason: SuspensionReason, detail: str, at: datetime
+) -> None:
+    """Write a suspension unless one is already in force. It is written outside every
+    coordinator pass, so its event gets a pass id of its own (ADR-0024)."""
     if store.suspension() is not None:
         return
     try:
-        store.commit(ownership.fence, Commit(suspend=Suspension(
-            SuspensionReason.RESTART_LOOP, at, detail=breach[:200])))  # fmt: skip
+        store.commit(
+            ownership.fence,
+            Commit(suspend=Suspension(reason, at, detail=detail[:200])),
+            context=PassEvents(clock=lambda: at).context(ownership.fence),
+        )
     except LedgerIntegrityError:
         if store.suspension() is None:
             raise

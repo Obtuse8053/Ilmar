@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from conftest import event_log_problems
 from coordinator_support import BASE_FILES, REPO, ScriptedAgent, WorkspaceRuntime, policy, task
 from ilmar import cli_loop
 from ilmar.adapters.memory import InMemoryExecutionStore
@@ -36,6 +37,7 @@ from ilmar.core.ownership import Ownership
 from ilmar.core.starts import StartLimits, read_starts, start_log_path
 from ilmar.domain.budget import Suspension, SuspensionReason
 from ilmar.domain.changes import RepositoryIdentity
+from ilmar.domain.errors import FencingError
 from ilmar.domain.events import Actor, ActorKind, EventContext
 from ilmar.domain.gates import (
     ILMAR_REPOSITORY_ID,
@@ -309,6 +311,75 @@ def test_the_kill_switch_between_passes_suspends(world: dict[str, Any]) -> None:
     (world["tmp"] / "KILL").write_text("")
     code, err = loop(world)
     assert (code, "kill switch" in err) == (78, True)
+    assert held(world) is SuspensionReason.KILL_SWITCH
+    recorded = [e for e in world["store"].events() if e.type.value == "instance.suspended"]
+    assert [e.reason for e in recorded] == ["kill-switch"]  # once, with its event
+    assert event_log_problems(world["store"]) == []
+    assert not worked(world)
+
+
+def held(world: dict[str, Any]) -> SuspensionReason | None:
+    found = world["store"].suspension()
+    return None if found is None else found.reason
+
+
+def test_the_kill_switch_engaged_after_a_pass_is_recorded(world: dict[str, Any]) -> None:
+    """#209: an idle loop is nearly always between passes."""
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    kill = world["tmp"] / "KILL"
+    assert loop(world, passes=3, between=lambda _: kill.touch())[0] == 78
+    assert held(world) is SuspensionReason.KILL_SWITCH
+
+
+def test_after_the_kill_switch_only_a_resume_starts_the_loop_again(world: dict[str, Any]) -> None:
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    kill = world["tmp"] / "KILL"
+    kill.touch()
+    assert loop(world)[0] == 78
+    kill.unlink()
+    code, err = loop(world)
+    assert (code, "suspended (kill-switch)" in err) == (78, True)
+    assert not worked(world)
+
+
+def test_the_kill_switch_is_recorded_when_another_check_refuses_too(
+    world: dict[str, Any],
+) -> None:
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    world["scm"].repository_ids = {REPO.slug: 111}  # refused with 3, for another reason
+    (world["tmp"] / "KILL").touch()
+    assert loop(world)[0] == 3
+    assert held(world) is SuspensionReason.KILL_SWITCH
+
+
+def test_the_kill_switch_keeps_an_earlier_suspension(world: dict[str, Any]) -> None:
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    uncertain_spend(world, also=SuspensionReason.OPERATOR)
+    (world["tmp"] / "KILL").touch()
+    assert loop(world)[0] == 78
+    assert held(world) is SuspensionReason.OPERATOR
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"), [(RuntimeError("disk full"), 78), (FencingError("a newer owner"), 3)]
+)
+def test_the_kill_switch_stops_the_loop_even_if_it_cannot_be_recorded(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch, fault: Exception, code: int
+) -> None:
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    kill = world["tmp"] / "KILL"
+    real = world["store"].commit
+
+    def commit(fence: Any, changes: Commit, **more: Any) -> None:
+        if changes.suspend is not None:
+            raise fault
+        real(fence, changes, **more)
+
+    monkeypatch.setattr(world["store"], "commit", commit)
+    kill.touch()
+    stopped, err = loop(world)
+    assert (stopped, "could not be recorded" in err) == (code, True)
+    assert not worked(world)
 
 
 def test_a_restart_loop_suspends_before_any_work(world: dict[str, Any]) -> None:
@@ -320,6 +391,7 @@ def test_a_restart_loop_suspends_before_any_work(world: dict[str, Any]) -> None:
     held = world["store"].suspension()
     assert held is not None
     assert held.reason is SuspensionReason.RESTART_LOOP
+    assert event_log_problems(world["store"]) == []
 
 
 def test_two_loops_on_one_store_have_one_owner(world: dict[str, Any]) -> None:
@@ -560,11 +632,15 @@ def test_a_revoked_trial_stops_the_trial_loop(world: dict[str, Any]) -> None:
     assert (code, "revoked" in err) == (3, True)
 
 
-def test_suspension_and_kill_switch_stop_the_trial_loop(world: dict[str, Any]) -> None:
+def test_the_kill_switch_stops_the_trial_loop(world: dict[str, Any]) -> None:
     gate(world, TrialAuthorized(TERMS, NOW))
     (world["tmp"] / "KILL").write_text("")
     assert trial_loop(world)[0] == 78
-    (world["tmp"] / "KILL").unlink()
+    assert held(world) is SuspensionReason.KILL_SWITCH
+
+
+def test_a_suspension_stops_the_trial_loop(world: dict[str, Any]) -> None:
+    gate(world, TrialAuthorized(TERMS, NOW))
     uncertain_spend(world, also=SuspensionReason.OPERATOR)
     assert trial_loop(world)[0] == 78
 
