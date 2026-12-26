@@ -50,10 +50,11 @@ from ilmar.core.loop import run_loop
 from ilmar.core.ownership import Ownership
 from ilmar.core.starts import StartLimits, read_starts, start_log_path
 from ilmar.core.suspension import resume_blocker
+from ilmar.core.worker import last_agent_runs
 from ilmar.domain.agent import AgentOutcome
 from ilmar.domain.budget import BudgetLimits, Suspension, SuspensionReason
 from ilmar.domain.changes import ChangeRequestState
-from ilmar.domain.events import Actor, ActorKind, Event, EventContext
+from ilmar.domain.events import Actor, ActorKind, Event, EventContext, EventType
 from ilmar.domain.execution import ExecutionState
 from ilmar.domain.gates import (
     REHEARSAL_MAX_RESTARTS,
@@ -80,6 +81,8 @@ EVIDENCE = GateEvidence(
     fixture_sha256="a" * 64, gate1="https://github.com/Obtuse8053/Ilmar/issues/93",
 )  # fmt: skip
 DAILY_USD, MONTHLY_USD, RESERVE_USD = 6, 40, 1
+DECODED_PER_CHECK = 60
+"""Events decoded per loop check at most, whatever the history (ADR-0045)."""
 CONFIG = """
 [ilmar]
 state_dir = "{state}"
@@ -129,6 +132,8 @@ class World:
     rehearsal: bool = False
     """Run as a Gate 2 rehearsal (ADR-0046): ``--trial``, supervised, via the gateway."""
     decodes: list[int] = field(default_factory=lambda: [0])
+    worked: list[bool] = field(default_factory=list)
+    """Whether each lifetime took up a new execution."""
     per_check: list[float] = field(default_factory=list)
     """Events decoded per loop check, one entry per working lifetime (#147)."""
 
@@ -257,6 +262,7 @@ def lifetime(w: World, *, passes: int, during: Callable[[int], None] | None = No
     w.scm.repository_identity = counting  # type: ignore[method-assign]
     started = w.now
     decoded = w.decodes[0]
+    known = len(all_executions(w))
     try:
         code = cli_loop.run(w.config_path(), now=lambda: w.now, stop=stop, builder=w.build,
                             boot_id=lambda: "boot-1", limits=StartLimits(), trial=w.rehearsal,
@@ -266,6 +272,7 @@ def lifetime(w: World, *, passes: int, during: Callable[[int], None] | None = No
         w.scm.repository_identity = real  # type: ignore[method-assign]
     starts = read_starts(start_log_path(w.layout.coordinator_root))
     assert any(r.at == started for r in starts), "every process start is on record"
+    w.worked.append(len(all_executions(w)) > known)
     if seen[0] > 1:
         w.per_check.append((w.decodes[0] - decoded) / seen[0])
     return code
@@ -368,18 +375,18 @@ def operate(w: World, rng: random.Random, number: int) -> None:
 
 def soak(world: World, lifetimes: int, seed: int, verify_every: int = 0) -> None:
     rng = random.Random(seed)  # noqa: S311 - a schedule, not a secret
+    world.tasks = FakeTaskProvider(tuple(task(str(n)) for n in range(1, 4 * lifetimes + 81)))
     for number in range(lifetimes):
         operate(world, rng, number)
         world.clock[0] += timedelta(hours=2)  # the supervisor's delay, generously
         if verify_every and (number + 1) % verify_every == 0:
             assert conftest.event_log_problems(world.store) == []
     assert conftest.event_log_problems(world.store) == []  # the whole chain, at the end
-    # #147: the cost of a check does not grow with history. Compare the events
-    # Ilmar decoded per check early in the soak with late in it.
-    quarter = max(1, len(world.per_check) // 4)
-    early = sum(world.per_check[:quarter]) / quarter
-    late = sum(world.per_check[-quarter:]) / quarter
-    assert late <= 2 * early + 20, (early, late)
+    # #147: the cost of a check does not grow with history. A fixed bound for every
+    # lifetime, so neither the length nor the order of the faults matters.
+    assert max(world.per_check) <= DECODED_PER_CHECK, world.per_check
+    tail = world.worked[-max(1, len(world.worked) // 4) :]
+    assert any(tail), "there is work until the end, not an idle loop"
     suspensions = [line for line in world.log if "suspended:" in line]
     assert suspensions, "the schedule must exercise suspensions"
     assert all_executions(world), "and real work"
@@ -413,6 +420,20 @@ def test_an_outage_never_uses_up_the_backlog(world: World) -> None:
     after = {e.id: e for e in all_executions(world)}
     assert all(after[e.id].state is not ExecutionState.FAILED for e in met)
     assert all(after[e.id].state is not ExecutionState.RETRY_WAIT for e in met)
+
+
+def test_the_last_agent_runs_are_the_same_from_any_starting_point(world: World) -> None:
+    """A short look back gives what the whole log gives, wherever it starts."""
+    soak(world, 12, seed=1)
+    moves = world.store.events(types=(EventType.EXECUTION_TRANSITIONED,))
+    ended = [(e.execution, e.attempt) for e in moves
+             if e.data["from"] == ExecutionState.RUNNING_AGENT.value]  # fmt: skip
+    assert len(ended) > 5
+    for execution in all_executions(world):
+        for count in (1, 2, 5, len(ended) + 1):
+            for span in (1, 256):
+                found = last_agent_runs(world.store, execution.id, count, span=span)
+                assert found == ended[-count:]
 
 
 def test_a_rehearsal_soak_ends_by_itself(world: World) -> None:
