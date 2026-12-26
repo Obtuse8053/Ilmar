@@ -67,6 +67,8 @@ kind = "claude-code"
 # ADR-0017: the only secret in the agent sandbox; passed per command, never stored.
 # Build the image from images/claude-code/Containerfile at a pinned version.
 # The agent sandbox reaches only api.anthropic.com (or the host of base_url).
+# Also possible: model = "<model id>", and effort = "low", "medium", "high", "xhigh"
+# or "max". Without them Claude Code chooses, by its version; effort changes the cost.
 options = { image = "localhost/ilmar-claude-code:pinned", api_key_env = "ANTHROPIC_API_KEY" }
 #
 # ADR-0044: the model gateway, OFF by default, and only in manual mode or for a

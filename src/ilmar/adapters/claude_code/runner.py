@@ -56,6 +56,7 @@ from ilmar.domain.workspace import ContainerHandle, ModelAccess, StopSignal
 from ilmar.ports.container_runtime import ContainerRuntime
 
 _PERMISSION_MODES = frozenset({"bypassPermissions", "acceptEdits", "dontAsk"})
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 _SUMMARY_LIMIT = 4000
@@ -67,6 +68,8 @@ REDACTED = "[redacted]"
 class ClaudeCodeSettings:
     executable: str = "claude"
     model: str | None = None
+    effort: str | None = None
+    """``None`` leaves it to Claude Code, which chooses by model and version (#219)."""
     max_turns: int | None = 200
     permission_mode: str = "bypassPermissions"
     expected_version: str | None = None
@@ -82,6 +85,9 @@ class ClaudeCodeSettings:
             raise ValueError(f"permission_mode must be one of {sorted(_PERMISSION_MODES)}")
         if self.model is not None and not _MODEL.match(self.model):
             raise ValueError(f"invalid model name: {self.model!r}")
+        if self.effort is not None and self.effort not in _EFFORTS:
+            # Claude Code only warns about an unknown level, then uses its default.
+            raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
         if self.max_turns is not None and self.max_turns < 1:
             raise ValueError("max_turns must be positive")
         if self.expected_version is not None and not _VERSION.match(self.expected_version):
@@ -233,6 +239,8 @@ class ClaudeCodeRunner:
             argv += ["--max-turns", str(settings.max_turns)]
         if settings.model is not None:
             argv += ["--model", settings.model]
+        if settings.effort is not None:
+            argv += ["--effort", settings.effort]
         return argv
 
     def _environment(self, route: ModelAccess | None = None) -> dict[str, str]:

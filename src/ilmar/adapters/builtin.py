@@ -359,6 +359,7 @@ def claude_code_runner(options: Options, context: BuildContext) -> Plan:
     settings = ClaudeCodeSettings(
         executable=_executable(options, "executable", "claude"),
         model=options.optional_string("model"),
+        effort=options.optional_string("effort"),
         max_turns=options.positive_int("max_turns", 200),
         permission_mode=options.string("permission_mode", "bypassPermissions"),
         expected_version=options.optional_string("expected_version"),

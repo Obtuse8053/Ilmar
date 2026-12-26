@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **The agent's effort level (#219):** `effort` in the agent runner's
+  options is passed to Claude Code. Without it, a model newer than the pinned
+  version silently got that version's fallback level.
 - 2026-12-26: **Autonomous mode (#96, ADR-0050 part 2):** `[autonomy] mode =
   "autonomous"` loads, and `ilmar run --loop` runs in it only with both gate
   records in force, the gateway on its own network, systemd credentials and

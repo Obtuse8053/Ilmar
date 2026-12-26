@@ -301,6 +301,7 @@ def test_unknown_options_are_rejected(tmp_path: Path, port: str) -> None:
         ("container_runtime", "cpus", -1, "positive number"),
         ("container_runtime", "proxy_image", "--privileged", "must match"),
         ("agent_runner", "max_turns", 0, "positive integer"),
+        ("agent_runner", "effort", "extreme", "effort must be one of"),
         ("agent_runner", "permission_mode", "plan", "permission_mode"),
         ("agent_runner", "expected_version", "latest", "1.2.3"),
         ("agent_runner", "base_url", "http://llm.local", "https URL"),
