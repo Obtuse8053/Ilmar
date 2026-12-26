@@ -78,9 +78,9 @@ What the sidecar does:
 - **Admission.** Each request is checked against strict shapes and a beta
   allow-list, and an estimated reservation is taken before it is forwarded.
 - **Halts.** A complete, trusted usage report is charged in full. Anything
-  else (an untrusted report, a non-200 status, an unreachable provider, or
-  an error in the gateway itself) charges the whole reservation and halts
-  the attempt.
+  else (an untrusted report, a non-200 status, a lost connection, or an
+  error in the gateway itself) charges the whole reservation and halts the
+  attempt. A provider never connected to halts it without a charge.
 - **Settlement.** Settlement into the ledger, crash recovery and the
   human spending review are ADR-0039.
 

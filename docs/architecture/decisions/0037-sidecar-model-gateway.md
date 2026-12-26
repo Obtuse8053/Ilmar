@@ -15,6 +15,8 @@
 - Built in #118 (P4 part 1), #122 and #124 (P5 part 2a); spend settlement is
   ADR-0039 (#127). The maintainer's beta and shape decisions of 2026-11-13
   are recorded in §2.
+- Amended on 2026-12-26 (#205, approved by the maintainer): §3 separates
+  provider errors, whose cost is settled, from uncertain settlements.
 
 ## Changes from the first proposal (PR #115)
 
@@ -130,8 +132,18 @@ Mode 2 runs unattended. It needs two things the earlier design does not give:
 - **A report above the reservation** is charged in full and recorded as an
   overrun, and the attempt **halts**.
 - **A missing, partial, malformed or unrecognised report**, a stream cut off
-  or with an unknown event, any non-200 status, or an unreachable provider is
-  charged the whole reservation, and the attempt **halts**.
+  or with an unknown event, any non-200 status, or a connection lost after the
+  request was sent is charged the whole reservation, and the attempt **halts**.
+- **A provider that could not be connected to** (no TCP connection, or no TLS
+  session) was sent nothing. The attempt **halts** without a charge (#205).
+- **What needs a person.** A complete error response (4xx or 5xx, at most
+  64 KiB, with no usage report) and a connection never made are recorded as
+  `provider_error_<status>` and `provider_not_connected`. Their cost is
+  settled. Every other untrusted settlement is uncertain (ADR-0039 §5).
+- **A spend, usage or billing refusal** (4xx) is named as such in the record
+  (`…_usage_limit`) and in the refusal of every later request. Claude Code asks
+  again after it, and would otherwise report only the halted attempt, which
+  reads as an outage and would be retried (#205).
 - A halted attempt forwards nothing more.
 - Each metered request has `ADMIT` and `CHARGE` lines in the sidecar's log
   (amounts, reason, halt; never content or credentials). ADR-0039 makes that

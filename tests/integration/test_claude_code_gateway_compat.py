@@ -48,6 +48,7 @@ from ilmar.adapters.claude_code.credential_route import SEALED_PATHS
 from ilmar.adapters.podman import GatewaySettings, PodmanRuntime
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.domain.agent import AgentOutcome, AgentRequest
+from ilmar.domain.budget import ModelSpend
 from ilmar.domain.workspace import ContainerSpec, NetworkPolicy, ResourceOwner
 from live_harness import LiveGuardError, Secret, pinned_claude_version, write_report
 
@@ -344,3 +345,91 @@ def test_pinned_claude_code_works_through_a_separate_gateway_sidecar(tmp_path: P
     assert any(str(r["path"]).split("?")[0] == "/v1/messages" for r in requests)
     assert REAL_KEY not in gateway_log.stdout + gateway_log.stderr
     assert access.token not in gateway_log.stdout + gateway_log.stderr
+
+
+# -- #205: a provider failure through the sidecar, and what it settles as ------------------
+
+FAILURES = {
+    "529": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "503": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "html-502": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "reset": (AgentOutcome.PROVIDER_UNAVAILABLE, False, True),
+    "refused": (AgentOutcome.PROVIDER_UNAVAILABLE, True, False),
+    "cut": (AgentOutcome.PROVIDER_UNAVAILABLE, True, False),
+    "401": (AgentOutcome.PROVIDER_REFUSED, True, True),
+    "cap": (AgentOutcome.PROVIDER_REFUSED, True, True),
+}
+"""The outcome, whether its cost is known, and whether it is charged."""
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_a_provider_failure_through_the_sidecar_settles_as_it_should(
+    tmp_path: Path, failure: str
+) -> None:
+    """The stand-in fails every request; ``refused`` has nothing listening, and
+    ``cut`` takes the sidecar's outside network away before the first request, as
+    the Gate 2 outage drill does. Only a request that got no answer is uncertain."""
+    pinned = version()
+    assert pinned is not None
+    host = host_ipv4()
+    if host is None:
+        pytest.fail("the stand-in provider needs a non-loopback host IPv4 address")
+    name = f"ilmar-it-failure-{failure}"
+    remove_everything(name)
+    if failure == "cap":
+        (tmp_path / "refuse-cap").write_text("")
+    elif failure not in ("refused", "cut"):
+        (tmp_path / "outage").write_text(failure)
+    provider = Provider(host, tmp_path / "provider.jsonl", REAL_KEY)
+    if failure == "refused":
+        provider.stop()
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "failure")
+    (workspace / HERE).mkdir()
+    claude = workspace / HERE / "claude"  # fewer retries of its own: only its final text counts
+    claude.write_text('#!/bin/sh\nexport CLAUDE_CODE_MAX_RETRIES=1\nexec claude "$@"\n')
+    claude.chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwf", attempt=1, token="tok-gwf")
+    runtime = PodmanRuntime(
+        layout=layout,
+        gateway=GatewaySettings(
+            image=os.environ.get("ILMAR_TEST_PODMAN_PROXY_IMAGE") or IMAGE,
+            key=REAL_KEY, policy=POLICY,
+            upstream=f"http://{host}:{provider.port}",
+            allow_plain_http_upstream=True,
+        ),
+    )  # fmt: skip
+    try:
+        handle = runtime.start(
+            ContainerSpec(image=IMAGE, host_workspace=workspace, name=name, owner=owner,
+                          workspace_identity=identity_of(workspace),
+                          network=NetworkPolicy.GATEWAY, model_budget_micros=BUDGET,
+                          sealed_paths=SEALED_PATHS, lifetime_seconds=900)
+        )  # fmt: skip
+        try:
+            if failure == "cut":
+                podman("network", "disconnect", "podman", f"{name}-egress")
+            result = ClaudeCodeRunner(
+                api_key=REAL_KEY,
+                settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude",
+                                            max_turns=2, expected_version=pinned),
+            ).run(
+                runtime, handle,
+                AgentRequest(task=task("failure"), instructions="Reply with OK.",
+                             timeout_seconds=240, stall_timeout_seconds=200),
+            )  # fmt: skip
+            assert runtime.close_model_gateway(name, owner=owner)
+            spend: ModelSpend = runtime.model_spend(name, owner=owner)
+        finally:
+            runtime.stop(handle, owner=owner)
+    finally:
+        provider.stop()
+        remove_everything(name)
+    print(f"RECORDED {failure} | {result.outcome.value} | {result.summary[:200]} | {spend}")
+    outcome, known, charged = FAILURES[failure]
+    assert result.outcome is outcome, result.summary
+    assert (spend.uncertain is None) is known, spend
+    assert (spend.charged_micros > 0) is charged, spend
+    assert spend.requests >= 1
+    assert len(provider.requests()) == (1 if charged else 0)  # nothing more was forwarded

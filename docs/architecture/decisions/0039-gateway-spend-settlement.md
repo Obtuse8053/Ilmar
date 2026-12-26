@@ -26,6 +26,8 @@
 - Asked for by the maintainer on 2026-11-14 (#111, P5 part 2b): per-attempt
   gateway budgets, durable ledger settlement, crash recovery and
   operator-visible spending events.
+- Amended on 2026-12-26 (#205, approved by the maintainer): §5 names two
+  provider failures whose cost is settled, not uncertain.
 
 ## Context and problem
 
@@ -138,6 +140,25 @@ handed to the sandbox only by the agent-run step (ADR-0037 §1, as proposed).
 Spend is uncertain when the stop cannot be confirmed, the record is
 incomplete, inconsistent, unreadable or already gone, the gateway did not
 trust a usage report, or a request was in flight at close or never settled.
+
+Two provider failures are **not** uncertain (#205). The gateway's record names
+them, and a record that contradicts itself is not trusted:
+
+| `CHARGE` reason | What happened | Charged |
+| --- | --- | --- |
+| `provider_not_connected` | no connection was made, so no request was sent | nothing |
+| `provider_error_<4xx or 5xx>`, or with `_usage_limit` | a complete error response without a usage report | the whole reservation |
+
+The provider does not document whether it bills a request that ends in an
+error. If it does, the reservation is the estimate already charged, and the
+attempt's own reservation in the ledger is never lowered. So these two are
+retried after an outage, or suspend as `provider-unavailable` or
+`provider-cap` (ADR-0029 §5), without a spend review. Asking for one after
+every overloaded answer would end unattended operation at the first short
+outage. The accepted risk: an error billed above its estimate is not noticed
+here. One attempt can hold only the requests then in flight (one, with
+`max_in_flight` 1), and the provider's own cap bounds the total.
+
 Unsettled requests are charged at their reservation, the best estimate
 available (not a bound; see Context). Any other, unexpected error during
 settlement is recorded as uncertain too, and then raised: the execution stops
