@@ -123,6 +123,8 @@ options = { …, gateway_egress_network = "ilmar-egress" }
 Containers on other networks then cannot connect to the gateway. `isolate=strict`
 is what does this: a separate network without it can still be reached. If the
 network is missing, the attempt fails; it never falls back to the default one.
+It works with netavark 1.16.1 (Podman 5.7); an older version, such as Ubuntu
+24.04's, does not know `strict`, and then no container starts on that network.
 
 This does not limit where the gateway itself can connect: rootless Podman has no
 rule for that. The gateway's code connects only to the configured upstream, over

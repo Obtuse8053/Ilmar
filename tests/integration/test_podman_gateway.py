@@ -208,55 +208,80 @@ def test_closing_stops_the_agent_and_leaves_a_complete_record(
         remove_everything(name)
 
 
-def test_an_isolated_egress_network_shuts_out_other_containers(
-    world: tuple[Sandbox, Provider, str],
-) -> None:
-    """#111: on its own ``isolate=strict`` network the gateway still reaches the
-    provider, and a container on Podman's default network cannot connect to it."""
+EGRESS_NET = f"{NAME}-egress-net"
+
+
+@pytest.fixture
+def named(world: tuple[Sandbox, Provider, str]) -> Iterator[tuple[PodmanRuntime, ContainerSpec]]:
+    """A runtime whose gateway uses its own network, which does not exist yet."""
     _, provider, host = world
-    name, network = f"{NAME}-isolated", f"{NAME}-egress-net"
-    owner = ResourceOwner("it", "gateway-isolated", 1, "tok-isolated")
-    workspace = make_workspace(LAYOUT[0], "gateway-isolated")
+    name, execution = f"{NAME}-named", "gateway-named"
+    workspace = make_workspace(LAYOUT[0], execution)
     runtime = PodmanRuntime(
         layout=LAYOUT[0],
         gateway=GatewaySettings(
-            image=str(PROXY_IMAGE), key=REAL_KEY, policy=POLICY, egress_network=network,
+            image=str(PROXY_IMAGE), key=REAL_KEY, policy=POLICY, egress_network=EGRESS_NET,
             upstream=f"http://{host}:{provider.port}", allow_plain_http_upstream=True,
         ),
     )  # fmt: skip
     spec = ContainerSpec(
-        image=str(IMAGE), host_workspace=workspace, name=name, owner=owner,
+        image=str(IMAGE), host_workspace=workspace, name=name,
+        owner=ResourceOwner("it", execution, 1, "tok-named"),
         workspace_identity=identity_of(workspace), network=NetworkPolicy.GATEWAY,
         model_budget_micros=BUDGET, lifetime_seconds=900,
     )  # fmt: skip
     remove_everything(name)
-    podman("network", "rm", "--force", network, check=False)
-    with pytest.raises(ProviderError):  # a missing network is an error, never the default one
-        runtime.start(spec)
+    podman("network", "rm", "--force", EGRESS_NET, check=False)
     try:
-        podman("network", "create", "--disable-dns", "--opt", "isolate=strict", network)
-        handle = runtime.start(spec)
-        base, token = route((runtime, handle))
-        out = attempt((runtime, handle), [*ASK, token, f"{base}/v1/messages?beta=true"])
-        assert out.endswith("exit=0\n"), out
-        template = f'{{{{(index .NetworkSettings.Networks "{network}").IPAddress}}}}'
-        address = podman("inspect", f"{name}-egress", "--format", template).stdout.strip()
-        port = base.rpartition(":")[2]
-        connect = (
-            "import socket, sys\n"
-            "try: socket.create_connection((sys.argv[1], int(sys.argv[2])), 4)\n"
-            "except OSError: print('shut out')\n"
-            "else: print('connected')\n"
-        )
-        seen = {
-            where: podman("run", "--rm", "--network", where, str(PROXY_IMAGE), "python3", "-c",
-                          connect, address, port).stdout.strip()
-            for where in (network, "podman")
-        }  # fmt: skip
-        assert seen == {network: "connected", "podman": "shut out"}  # the first is the control
+        yield runtime, spec
     finally:
         remove_everything(name)
-        podman("network", "rm", "--force", network, check=False)
+        podman("network", "rm", "--force", EGRESS_NET, check=False)
+
+
+def test_the_gateway_uses_the_named_network_and_no_other(
+    named: tuple[PodmanRuntime, ContainerSpec],
+) -> None:
+    """#111: a missing network is an error, never Podman's default one instead."""
+    runtime, spec = named
+    with pytest.raises(ProviderError):
+        runtime.start(spec)
+    podman("network", "create", "--disable-dns", EGRESS_NET)
+    handle = runtime.start(spec)
+    template = "{{range $n, $_ := .NetworkSettings.Networks}}{{$n}} {{end}}"
+    joined = podman("inspect", f"{spec.name}-egress", "--format", template).stdout.split()
+    assert sorted(joined) == sorted([EGRESS_NET, f"{spec.name}-net"])
+    base, token = route((runtime, handle))
+    out = attempt((runtime, handle), [*ASK, token, f"{base}/v1/messages?beta=true"])
+    assert out.endswith("exit=0\n"), out
+
+
+def test_an_isolated_network_shuts_out_other_containers(
+    named: tuple[PodmanRuntime, ContainerSpec],
+) -> None:
+    """#111: with ``isolate=strict`` a container on Podman's default network cannot
+    connect to the gateway. Older netavark versions refuse the option."""
+    runtime, spec = named
+    podman("network", "create", "--disable-dns", "--opt", "isolate=strict", EGRESS_NET)
+    probe = podman("run", "--rm", "--network", EGRESS_NET, str(PROXY_IMAGE), "true", check=False)
+    if "isolate" in probe.stderr:
+        pytest.skip("this netavark does not know isolate=strict")
+    handle = runtime.start(spec)
+    port = route((runtime, handle))[0].rpartition(":")[2]
+    template = f'{{{{(index .NetworkSettings.Networks "{EGRESS_NET}").IPAddress}}}}'
+    address = podman("inspect", f"{spec.name}-egress", "--format", template).stdout.strip()
+    connect = (
+        "import socket, sys\n"
+        "try: socket.create_connection((sys.argv[1], int(sys.argv[2])), 4)\n"
+        "except OSError: print('shut out')\n"
+        "else: print('connected')\n"
+    )
+    seen = {
+        where: podman("run", "--rm", "--network", where, str(PROXY_IMAGE), "python3", "-c",
+                      connect, address, port).stdout.strip()
+        for where in (EGRESS_NET, "podman")
+    }  # fmt: skip
+    assert seen == {EGRESS_NET: "connected", "podman": "shut out"}  # the first is the control
 
 
 def test_stopping_the_sandbox_removes_the_sidecar_and_the_network(
