@@ -492,17 +492,3 @@ def test_a_person_records_reviews_and_revokes_the_autonomous_gate(
     shown = gate(approved, checkout, "show")[1]
     assert "#1 supervised active" in shown  # Gate 1 stays
     assert "#2 autonomous revoked" in shown
-
-
-def test_the_mode_itself_is_still_refused(approved: Path) -> None:
-    """A record alone switches nothing on: the configuration refuses the mode."""
-    from ilmar.config import load_config
-    from ilmar.domain.errors import ConfigError
-
-    approved.write_text(
-        approved.read_text().replace(
-            "\n[autonomy]\nrepository_id", '\n[autonomy]\nmode = "autonomous"\nrepository_id'
-        )
-    )
-    with pytest.raises(ConfigError, match="is not available"):
-        load_config(approved)

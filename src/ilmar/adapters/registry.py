@@ -536,8 +536,11 @@ def _signature_problem(member: str, declared: Callable[..., Any], actual: Any) -
     return None
 
 
-GATEWAY_MODES = ("manual",)
-"""Modes in which an agent may be routed through the model gateway (ADR-0044 §3)."""
+GATEWAY_MODES = ("manual", "autonomous")
+"""Modes in which an agent may be routed through the model gateway (ADR-0044 §3,
+ADR-0050 §1)."""
+SHARED_NETWORKS = frozenset({"podman", "bridge", "host", "default"})
+"""Networks other containers of this account may use: not the gateway's own."""
 
 
 def _check_gateway(
@@ -551,12 +554,24 @@ def _check_gateway(
             f"{runtime} configures a model gateway, but [adapters.agent_runner] does not use it: "
             'set model_route = "gateway" or remove the gateway_* options'
         )
+    if config.autonomy.mode == "autonomous":  # ADR-0050 §1
+        if not wanted:
+            raise ConfigError(
+                '[autonomy] mode = "autonomous" reaches the model only through the gateway: '
+                'set [adapters.agent_runner] model_route = "gateway"'
+            )
+        network = config.adapters["container_runtime"].options.get("gateway_egress_network")
+        if network is None or str(network).lower() in SHARED_NETWORKS:
+            raise ConfigError(
+                '[autonomy] mode = "autonomous" needs a network of the gateway\'s own: '
+                "set [adapters.container_runtime] gateway_egress_network (ADR-0050)"
+            )
     if not wanted:
         return
     if config.autonomy.mode not in GATEWAY_MODES and not config.supervisor.rehearsal:
         raise ConfigError(
             f"the model gateway is not available in mode {config.autonomy.mode!r}: only in "
-            f"{', '.join(GATEWAY_MODES)} until Mode 2's own decision (ADR-0044)"
+            f"{', '.join(GATEWAY_MODES)}, or for a Gate 2 rehearsal (ADR-0044, ADR-0046)"
         )
     if config.budget is None:
         raise ConfigError(

@@ -1002,3 +1002,135 @@ def test_an_ordinary_trials_stored_terms_are_unchanged() -> None:
         TrialTerms.from_json(text[:-1] + ',"kind":"gate2-rehearsal"}')
     with pytest.raises(ValueError, match="unknown kind"):
         TrialTerms.from_json(REHEARSAL.to_json().replace("gate2-rehearsal", "gate9"))
+
+
+# -- autonomous mode (ADR-0050) -----------------------------------------------------------------
+
+DAY = timedelta(days=1)
+GATE_2 = GateRecord(2, replace(EVIDENCE, mode="autonomous"), NOW, "alice")
+
+
+def autonomous(**changes: Any) -> LoopFacts:
+    return facts(**{"mode": "autonomous", "gates": (GATE, GATE_2), **changes})
+
+
+def test_both_gates_in_force_allow_an_autonomous_pass() -> None:
+    assert loop_blocker(autonomous()) is None
+    assert loop_blocker(autonomous(now=NOW + 90 * DAY - timedelta(seconds=1))) is None
+
+
+TRIAL_USE = TrialUse(record=None, latest=None, executions=0, spent_micros=0, reserve_micros=1)
+
+
+@pytest.mark.parametrize(
+    ("changes", "code", "reason"),
+    [
+        ({"gates": (GATE,)}, 3, "no active autonomous gate record"),
+        ({"gates": (GATE_2,)}, 3, "needs an active Gate 1 record"),
+        ({"gates": (GATE, replace(GATE_2, revoked_at=NOW, revoked_by="bob"))}, 3,
+         "no active autonomous"),
+        ({"gates": (replace(GATE, revoked_at=NOW, revoked_by="bob"), GATE_2)}, 3,
+         "needs an active Gate 1 record"),
+        ({"gates": (replace(GATE, revoked_at=NOW, revoked_by="bob"), GATE_2,
+                    replace(GATE, seq=3))}, 3, "recorded again after"),
+        ({"gates": (GATE, replace(GATE_2, evidence=replace(
+            GATE_2.evidence, agent_version="2.1.400")))}, 3, "for agent 2.1.318, not 2.1.400"),
+        ({"now": NOW + 90 * DAY}, 3, "lapsed on 2026-05-30"),
+        ({"trial": TRIAL_USE}, 3, 'only with [autonomy] mode = "supervised"'),
+        ({"repository_id": 111}, 3, "gate record is for repository 987654321"),
+        ({"expected_version": "2.1.319"}, 3, "for agent 2.1.318"),
+        ({"live_repository": RepositoryIdentity(111)}, 3, "a fork or another repository"),
+        ({"kill_switch_engaged": True}, 78, "kill switch"),
+        ({"suspension": Suspension(SuspensionReason.OPERATOR, NOW)}, 78, "operator-suspended"),
+    ],
+)  # fmt: skip
+def test_each_missing_autonomous_condition_refuses(
+    changes: dict[str, Any], code: int, reason: str
+) -> None:
+    refused = loop_blocker(autonomous(**changes))
+    assert refused is not None
+    assert (refused[0], reason in refused[1]) == (code, True), refused
+
+
+def test_a_review_moves_the_end() -> None:
+    reviewed = replace(GATE_2, reviewed_at=NOW + 80 * DAY, reviewed_by="alice")
+    gates = (GATE, reviewed)
+    assert loop_blocker(autonomous(gates=gates, now=NOW + 169 * DAY)) is None
+    refused = loop_blocker(autonomous(gates=gates, now=NOW + 170 * DAY))
+    assert refused is not None
+
+
+def test_an_autonomous_record_does_not_open_supervised_mode() -> None:
+    refused = loop_blocker(facts(gates=(GATE_2,)))
+    assert refused is not None
+    assert "no active supervised gate record" in refused[1]
+
+
+@pytest.fixture
+def unattended(world: dict[str, Any]) -> dict[str, Any]:
+    world["adapters"] += "[supervisor]\nenabled = true\n"
+    world["adapters"] += '[secrets]\nsource = "systemd-credentials"\n'
+    world["sandbox"] = AgentSandbox("localhost/agent:1", NetworkPolicy.GATEWAY, ())
+    gate(world, GateRecorded(EVIDENCE, NOW))
+    return world
+
+
+def test_autonomous_mode_works_under_systemd_only_with_its_own_record(
+    unattended: dict[str, Any],
+) -> None:
+    under = {"INVOCATION_ID": "x"}
+    code, err = loop(unattended, mode="autonomous", environ=under)
+    assert (code, "no active autonomous gate record" in err) == (3, True)
+    assert not worked(unattended)
+    gate(unattended, GateRecorded(GATE_2.evidence, NOW))
+    code, err = loop(unattended, mode="autonomous", environ=under)
+    assert code == 0, err
+    assert worked(unattended)
+    assert "notice:" not in err  # its end is far away
+
+
+def test_autonomous_mode_never_runs_with_the_key_in_the_sandbox(
+    unattended: dict[str, Any],
+) -> None:
+    gate(unattended, GateRecorded(GATE_2.evidence, NOW))
+    unattended["sandbox"] = AgentSandbox(
+        "localhost/agent:1", NetworkPolicy.ALLOWLIST, ("api.example",)
+    )
+    code, err = loop(unattended, mode="autonomous")
+    assert (code, "needs the model gateway" in err) == (3, True)
+    assert not worked(unattended)
+
+
+def test_a_trial_never_runs_in_autonomous_mode(unattended: dict[str, Any]) -> None:
+    gate(unattended, GateRecorded(GATE_2.evidence, NOW))
+    err = io.StringIO()
+    code = cli_loop.run(config(unattended, "autonomous"), trial=True, now=lambda: NOW,
+                        builder=builder(unattended), boot_id=lambda: "b", environ={},
+                        out=io.StringIO(), err=err)  # fmt: skip
+    assert (code, "--trial runs only" in err.getvalue()) == (3, True)
+    assert not worked(unattended)
+
+
+def test_a_revocation_between_passes_stops_an_autonomous_loop(
+    unattended: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gate(unattended, GateRecorded(GATE_2.evidence, NOW))
+    store = unattended["store"]
+    real = store.gate_records
+
+    def revoke(_: Path) -> None:
+        gone = [replace(g, revoked_at=NOW, revoked_by="bob") if g.seq == 1 else g for g in real()]
+        monkeypatch.setattr(store, "gate_records", lambda: gone)
+
+    code, err = loop(unattended, mode="autonomous", passes=3, between=revoke)
+    assert (code, "needs an active Gate 1 record" in err) == (3, True)
+
+
+def test_the_end_of_the_record_is_announced_once_a_day(unattended: dict[str, Any]) -> None:
+    early = NOW - 80 * DAY
+    store = unattended["store"]
+    store._gates.clear()
+    store._gates += [replace(GATE, recorded_at=early), replace(GATE_2, recorded_at=early)]
+    code, err = loop(unattended, mode="autonomous", passes=3)
+    assert code == 0, err
+    assert err.count("notice: the autonomous gate record lapses on 2026-03-11") == 1

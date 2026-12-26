@@ -37,6 +37,10 @@ AUTONOMOUS = "autonomous"
 GATE_VALID_FOR = timedelta(days=90)
 """ADR-0050 §3: how long an ``autonomous`` record holds after it is recorded or
 last reviewed. A ``supervised`` one does not expire."""
+REVIEW_NOTICE = timedelta(days=14)
+"""ADR-0050 §3: how long before that Ilmar starts to say so."""
+OPEN_CHANGE_REQUESTS = 3
+"""ADR-0050 §4: with this many of its pull requests open, Ilmar takes no new task."""
 ATTENDED_EXECUTIONS = 5
 """ADR-0050 §2: finished executions a repository other than the rehearsed one needs."""
 ILMAR_REPOSITORY_ID = 1441625109
@@ -364,6 +368,34 @@ def gate1_blocker(evidence: GateEvidence, gates: Iterable[GateRecord]) -> str | 
         return (f"the Gate 1 record is for agent {gate.evidence.agent_version}, not "
                 f"{evidence.agent_version}")  # fmt: skip
     return None
+
+
+def autonomous_blocker(gates: Iterable[GateRecord], now: datetime) -> str | None:
+    """Why no ``autonomous`` record is in force (ADR-0050 §1, §3 and §6), or ``None``:
+    it must be active, rest on the Gate 1 record active now, and not be overdue."""
+    records = tuple(gates)
+    gate = active_gate(records, AUTONOMOUS)
+    if gate is None:
+        return "no active autonomous gate record (ilmar gate record --mode autonomous)"
+    if (missing := gate1_blocker(gate.evidence, records)) is not None:
+        return missing
+    gate1 = active_gate(records, "supervised")
+    if gate1 is not None and gate1.seq > gate.seq:
+        return ("Gate 1 was recorded again after the autonomous gate, which ended with the "
+                "old record: record the autonomous gate again")  # fmt: skip
+    if gate.valid_until is not None and now >= gate.valid_until:
+        return (f"the autonomous gate record lapsed on {gate.valid_until.date().isoformat()}: "
+                "a person must review it (ilmar gate review)")  # fmt: skip
+    return None
+
+
+def review_notice(gates: Iterable[GateRecord], now: datetime) -> str | None:
+    """Two weeks before an ``autonomous`` record lapses, what to say about it."""
+    gate = active_gate(gates, AUTONOMOUS)
+    if gate is None or gate.valid_until is None or now < gate.valid_until - REVIEW_NOTICE:
+        return None
+    return (f"the autonomous gate record lapses on {gate.valid_until.date().isoformat()}: "
+            "review it with `ilmar gate review`, or Ilmar stops then")  # fmt: skip
 
 
 GateChange = GateRecorded | GateRevoked | GateReviewed | TrialAuthorized | TrialRevoked

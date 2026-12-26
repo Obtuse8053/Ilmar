@@ -31,7 +31,7 @@ on `main`; closing them is the maintainer's decision.
 2. The Gate 2 rehearsal (ADR-0046, accepted): built, not yet used.
 3. With credentials: the gateway against the real API, then the unattended
    soak run on the disposable repository.
-4. The Mode 2 ADR and its gate record (#96).
+4. Gate 2's evidence and its gate record (#96); the mode itself is built (ADR-0050).
 
 Then the path to self-improvement (`self-improvement-design.md`): the
 safety-kernel ADR, releases (#97), repository protection (#28) and self-hosting
@@ -53,6 +53,11 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **Autonomous mode (#96, ADR-0050 part 2):** `[autonomy] mode =
+  "autonomous"` loads, and `ilmar run --loop` runs in it only with both gate
+  records in force, the gateway on its own network, systemd credentials and
+  supervision. No new task while three pull requests wait. No Gate 2 record
+  exists, so nothing can run in it yet.
 - 2026-12-26: **The autonomous gate record (#96, ADR-0050 part 1):** `ilmar gate
   record --mode autonomous` needs Gate 1 for the same repository and agent, and a
   rehearsal of that repository or five attended executions. It holds for 90 days;

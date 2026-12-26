@@ -8,9 +8,9 @@
 #
 # Supervision is OFF by default (ADR-0043 §3): under systemd, `ilmar run
 # --loop` exits 3 (never restarted) unless `[supervisor] enabled = true`, and
-# that setting is refused until a Mode 2 gate exists, except for a Gate 2
-# rehearsal (ADR-0046, docs/operations/supervisor.md), which also needs --trial
-# added to ExecStart below. Do not enable this unit for anything else before then.
+# that setting loads only in autonomous mode (ADR-0050), which needs its own gate
+# record, or for a Gate 2 rehearsal (ADR-0046), which needs --trial added to
+# ExecStart below. Both: docs/operations/supervisor.md.
 #
 # Two independent bounds on restarts:
 #   * systemd's own settings below;

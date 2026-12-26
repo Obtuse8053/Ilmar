@@ -46,10 +46,45 @@ def test_a_complete_supervised_configuration_is_accepted() -> None:
     assert config.autonomy == Autonomy("supervised", 30.0, 987654321)
 
 
-@pytest.mark.parametrize("mode", ["autonomous", "self-hosting"])
-def test_the_later_modes_are_refused(mode: str) -> None:
+def test_the_later_mode_is_refused() -> None:
     with pytest.raises(ConfigError, match="needs a later gate"):
-        parse_config(supervised(mode=mode), base_dir=BASE)
+        parse_config(supervised(mode="self-hosting"), base_dir=BASE)
+
+
+def autonomous() -> dict[str, Any]:
+    data = supervised(mode="autonomous")
+    data["supervisor"] = {"enabled": True}
+    data["secrets"] = {"source": "systemd-credentials"}
+    return data
+
+
+def test_a_complete_autonomous_configuration_is_accepted() -> None:
+    config = parse_config(autonomous(), base_dir=BASE)
+    assert (config.autonomy.mode, config.supervisor.enabled) == ("autonomous", True)
+
+
+def _no_required_check(data: dict[str, Any]) -> None:
+    data["verification"]["commands"][0]["required"] = False
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda d: d.pop("supervisor"), "enabled = true"),
+        (lambda d: d["supervisor"].update(enabled=False), "enabled = true"),
+        (lambda d: d["supervisor"].update(rehearsal=True), "not available in mode 'autonomous'"),
+        (lambda d: d.pop("secrets"), "systemd-credentials"),
+        (lambda d: d["secrets"].update(source="environment"), "systemd-credentials"),
+        (_no_required_check, "required"),
+    ],
+)  # fmt: skip
+def test_autonomous_refuses_what_unattended_operation_does_not_allow(
+    mutate: Any, message: str
+) -> None:
+    data = autonomous()
+    mutate(data)
+    with pytest.raises(ConfigError, match=message):
+        parse_config(data, base_dir=BASE)
 
 
 @pytest.mark.parametrize(
@@ -96,8 +131,11 @@ def _unpinned(data: dict[str, Any]) -> None:
             options={"repository": "Obtuse8053/Ilmar"}), "own repository"),
     ],
 )  # fmt: skip
-def test_supervised_refuses_what_mode_1_does_not_allow(mutate: Any, message: str) -> None:
-    data = supervised()
+@pytest.mark.parametrize("mode", ["supervised", "autonomous"])
+def test_a_loop_mode_refuses_what_mode_1_does_not_allow(
+    mutate: Any, message: str, mode: str
+) -> None:
+    data = supervised() if mode == "supervised" else autonomous()
     mutate(data)
     with pytest.raises(ConfigError, match=message):
         parse_config(data, base_dir=BASE)

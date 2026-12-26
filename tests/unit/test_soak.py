@@ -14,6 +14,8 @@ rule, and every invariant is checked after every process lifetime:
 * what is charged never exceeds the daily or monthly allowance;
 * at most one execution is ever in progress;
 * nothing is ever merged by Ilmar;
+* in autonomous mode (ADR-0050), no task is taken while three pull requests are open,
+  and nothing runs once the gate record has lapsed, until a person reviews it;
 * the start log accounts for every start.
 
 * the events decoded per loop check stay flat as history grows (#147);
@@ -30,7 +32,7 @@ import os
 import random
 import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,7 @@ from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.core import kill_switch
 from ilmar.core.components import AgentSandbox, Components, Target
 from ilmar.core.coordinator import ExitCode
+from ilmar.core.gate_review import open_change_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.loop import run_loop
 from ilmar.core.ownership import Ownership
@@ -57,10 +60,12 @@ from ilmar.domain.changes import ChangeRequestState
 from ilmar.domain.events import Actor, ActorKind, Event, EventContext, EventType
 from ilmar.domain.execution import ExecutionState
 from ilmar.domain.gates import (
+    OPEN_CHANGE_REQUESTS,
     REHEARSAL_MAX_RESTARTS,
     TRIAL_MAX_DURATION,
     GateEvidence,
     GateRecorded,
+    GateReviewed,
     RehearsalTerms,
     TrialAuthorized,
     TrialTerms,
@@ -89,7 +94,7 @@ state_dir = "{state}"
 [limits]
 max_concurrent_executions = 1
 [autonomy]
-mode = "supervised"
+mode = "{mode}"
 poll_interval_seconds = 1
 repository_id = {repo_id}
 [budget]
@@ -131,6 +136,13 @@ class World:
     log: list[str] = field(default_factory=list)
     rehearsal: bool = False
     """Run as a Gate 2 rehearsal (ADR-0046): ``--trial``, supervised, via the gateway."""
+    autonomous: bool = False
+    """Run unattended (ADR-0050): under a supervisor, via the gateway, no trial."""
+    merged: set[str] = field(default_factory=set)
+    """Branches a person merged: nothing else may ever be merged."""
+    reviews: int = 0
+    waits: int = 0
+    """Lifetimes that began with three pull requests open."""
     decodes: list[int] = field(default_factory=lambda: [0])
     worked: list[bool] = field(default_factory=list)
     """Whether each lifetime took up a new execution."""
@@ -161,10 +173,14 @@ class World:
         )
         if self.rehearsal:
             adapters += "[supervisor]\nenabled = true\nrehearsal = true\n"
+        if self.autonomous:
+            adapters += "[supervisor]\nenabled = true\n"
+            adapters += '[secrets]\nsource = "systemd-credentials"\n'
         path = self.tmp / "ilmar.toml"
         path.write_text(CONFIG.format(
             state=self.state, repo_id=REPO_ID, daily=DAILY_USD, monthly=MONTHLY_USD,
             reserve=RESERVE_USD, kill=self.kill_file, adapters=adapters,
+            mode="autonomous" if self.autonomous else "supervised",
         ))  # fmt: skip
         return path
 
@@ -176,7 +192,7 @@ class World:
             agent_runner=ScriptedAgent(plan=list(self.plan) or [(AgentOutcome.COMPLETED, EDIT)]),
             execution_store=self.store,
             agent_sandbox=AgentSandbox("localhost/agent:1", NetworkPolicy.GATEWAY, ())
-            if self.rehearsal
+            if self.rehearsal or self.autonomous
             else AgentSandbox("localhost/agent:1", NetworkPolicy.ALLOWLIST, ("api.example",)),
             target=Target(REPO, "main"), verification=policy(),
         )  # fmt: skip
@@ -263,16 +279,21 @@ def lifetime(w: World, *, passes: int, during: Callable[[int], None] | None = No
     started = w.now
     decoded = w.decodes[0]
     known = len(all_executions(w))
+    environ = {"INVOCATION_ID": "soak"} if w.rehearsal or w.autonomous else {}
+    full = w.autonomous and undecided(w) >= OPEN_CHANGE_REQUESTS
     try:
         code = cli_loop.run(w.config_path(), now=lambda: w.now, stop=stop, builder=w.build,
                             boot_id=lambda: "boot-1", limits=StartLimits(), trial=w.rehearsal,
-                            environ={"INVOCATION_ID": "soak"} if w.rehearsal else {},
+                            environ=environ,
                             out=io.StringIO(), err=io.StringIO())  # fmt: skip
     finally:
         w.scm.repository_identity = real  # type: ignore[method-assign]
     starts = read_starts(start_log_path(w.layout.coordinator_root))
     assert any(r.at == started for r in starts), "every process start is on record"
     w.worked.append(len(all_executions(w)) > known)
+    if full:  # nobody decides while a process runs, so nothing new may begin
+        w.waits += 1
+        assert not w.worked[-1], "a new task although three pull requests are open"
     if seen[0] > 1:
         w.per_check.append((w.decodes[0] - decoded) / seen[0])
     return code
@@ -313,8 +334,9 @@ def check_invariants(w: World, code: int) -> None:
     in_progress = [e for e in active if e.state not in (ExecutionState.QUEUED,
                                                          ExecutionState.RETRY_WAIT)]  # fmt: skip
     assert len(in_progress) <= 1, in_progress
-    merged = [r for r in w.scm._change_requests.values() if r.state is ChangeRequestState.MERGED]
-    assert merged == []  # Mode 1: Ilmar never merges
+    merged = {branch for (_, branch), r in w.scm._change_requests.items()
+              if r.state is ChangeRequestState.MERGED}  # fmt: skip
+    assert merged <= w.merged  # Ilmar never merges: only the person did
     lost = [e for e in all_executions(w) if e.state is ExecutionState.FAILED
             and (e.last_error or "").endswith("provider was unavailable")]  # fmt: skip
     assert all(e.attempt == 3 for e in lost), lost  # never before its attempts are used
@@ -331,7 +353,45 @@ def next_day(w: World) -> None:
     w.clock[0] = (w.now + timedelta(days=1)).replace(hour=8, minute=0)
 
 
+def undecided(w: World) -> int:
+    """Pull requests open on the platform."""
+    return sum(r.state is ChangeRequestState.OPEN for r in w.scm._change_requests.values())
+
+
+def go_unattended(w: World) -> None:
+    w.autonomous = True
+    with w.human() as owner:
+        evidence = replace(EVIDENCE, mode="autonomous")
+        w.store.commit(owner.fence, Commit(gate=GateRecorded(evidence, w.now)),
+                       context=w.context(owner))  # fmt: skip
+
+
+def look_after(w: World, rng: random.Random) -> None:
+    """What ADR-0050 leaves to a person: deciding pull requests, now and then, and
+    reviewing the record once it has lapsed. Before that, nothing runs."""
+    if rng.random() < 0.4:
+        for (_, branch), request in w.scm._change_requests.items():
+            if request.state is ChangeRequestState.OPEN and rng.random() < 0.8:
+                accept = rng.random() < 0.7
+                request.state = ChangeRequestState.MERGED if accept else ChangeRequestState.CLOSED
+                if accept:
+                    w.merged.add(branch)
+    until = w.store.gate_records()[-1].valid_until
+    assert until is not None
+    if w.now < until:
+        return
+    before = len(all_executions(w))
+    assert lifetime(w, passes=2) == 3
+    assert len(all_executions(w)) == before
+    with w.human() as owner:
+        w.store.commit(owner.fence, Commit(gate=GateReviewed("autonomous", w.now)),
+                       context=w.context(owner))  # fmt: skip
+    w.reviews += 1
+
+
 def operate(w: World, rng: random.Random, number: int) -> None:
+    if w.autonomous:
+        look_after(w, rng)
     fault = rng.choice(FAULTS)
     w.log.append(f"{number}: {fault}")
     w.plan = [(OUTCOMES.get(fault, AgentOutcome.COMPLETED), EDIT), (AgentOutcome.COMPLETED, EDIT)]
@@ -392,10 +452,29 @@ def soak(world: World, lifetimes: int, seed: int, verify_every: int = 0) -> None
     assert all_executions(world), "and real work"
 
 
-def test_an_unattended_soak_keeps_every_invariant(world: World) -> None:
+@pytest.mark.parametrize("mode", ["supervised", "autonomous"])
+def test_an_unattended_soak_keeps_every_invariant(world: World, mode: str) -> None:
     """The default soak: the harness also verifies the whole chain after every pass."""
+    if mode == "autonomous":
+        go_unattended(world)
     lifetimes = int(os.environ.get("ILMAR_SOAK_LIFETIMES", "24"))
     soak(world, lifetimes, int(os.environ.get("ILMAR_SOAK_SEED", "1")))
+
+
+def test_three_open_pull_requests_make_ilmar_wait_until_one_is_decided(world: World) -> None:
+    """ADR-0050 §4: a wait, not a suspension, and it ends by itself."""
+    go_unattended(world)
+    for _ in range(4):
+        world.plan = [(AgentOutcome.COMPLETED, EDIT)] * 5
+        assert lifetime(world, passes=3) == 0
+        world.clock[0] += timedelta(hours=2)
+    assert undecided(world) == open_change_requests(world.store) == OPEN_CHANGE_REQUESTS
+    assert len(all_executions(world)) == OPEN_CHANGE_REQUESTS
+    assert world.store.suspension() is None
+    next(iter(world.scm._change_requests.values())).state = ChangeRequestState.CLOSED
+    assert lifetime(world, passes=3) == 0
+    assert len(all_executions(world)) == OPEN_CHANGE_REQUESTS + 1
+    assert undecided(world) == OPEN_CHANGE_REQUESTS
 
 
 def test_an_outage_never_uses_up_the_backlog(world: World) -> None:
@@ -483,8 +562,15 @@ def test_a_rehearsal_soak_ends_by_itself(world: World) -> None:
 
 @pytest.mark.events_unchecked  # verified every 25 lifetimes instead of every pass
 @pytest.mark.skipif(not os.environ.get("ILMAR_SOAK_LONG"), reason="set ILMAR_SOAK_LONG=<lifetimes>")
-def test_a_long_soak(world: World) -> None:
+@pytest.mark.parametrize("mode", ["supervised", "autonomous"])
+def test_a_long_soak(world: World, mode: str) -> None:
     """Gate 2's fake-provider soak (#96): ``ILMAR_SOAK_LONG=200`` or more, over
     several ``ILMAR_SOAK_SEED`` values."""
     lifetimes = int(os.environ["ILMAR_SOAK_LONG"])
+    if mode == "autonomous":
+        go_unattended(world)
     soak(world, lifetimes, int(os.environ.get("ILMAR_SOAK_SEED", "1")), verify_every=25)
+    if mode == "autonomous" and lifetimes >= 200:
+        assert world.waits, "the schedule must fill the backlog"
+        assert world.reviews, "and outlive a review"
+        assert world.merged

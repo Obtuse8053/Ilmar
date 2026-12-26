@@ -54,6 +54,7 @@ from ilmar.core.event_context import (
     new_pass_id,
     require_failure_codes,
 )
+from ilmar.core.gate_review import open_change_requests
 from ilmar.core.journal import Journal
 from ilmar.core.lifetimes import agent_sandbox_lifetime, execution_wall
 from ilmar.core.ownership import ExecutionLeases, Ownership
@@ -146,8 +147,10 @@ class Coordinator:
         new_token: Callable[[], str] = lambda: secrets.token_hex(16),
         events: PassEvents | None = None,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
+        max_open_change_requests: int | None = None,
     ) -> None:
         self._c = components
+        self._max_open_change_requests = max_open_change_requests
         self._effects = effects
         self._events = events or effects.events
         self._machine = machine
@@ -189,6 +192,7 @@ class Coordinator:
         new_token: Callable[[], str] | None = None,
         new_pass_id: Callable[[], str] = new_pass_id,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
+        max_open_change_requests: int | None = None,
     ) -> Coordinator:
         """Wire the journal, the fenced Verifier and the effects for ``components``.
 
@@ -204,6 +208,9 @@ class Coordinator:
         ``kill_switch`` reports whether the kill-switch file exists (ADR-0029 §4).
         It is checked before each claim, before each container start and between
         passes; while it is engaged, Ilmar suspends with ``kill-switch``.
+
+        While ``max_open_change_requests`` of its change requests are open, no new
+        task is taken (ADR-0050 §4). Work already begun goes on.
         """
         lifetime = agent_sandbox_lifetime(
             execution_wall(agent_timeout_seconds, execution_wall_seconds)
@@ -249,6 +256,7 @@ class Coordinator:
             kill_switch=kill_switch,
             events=events,
             watch_interval_seconds=watch_interval_seconds,
+            max_open_change_requests=max_open_change_requests,
         )
         if new_id is not None:
             coordinator._new_id = new_id
@@ -269,7 +277,11 @@ class Coordinator:
         now = self._clock()
         behind = clock_behind(now, self._store.latest_update())
         suspended = self.suspend_if_exhausted(results, now)
-        task = self._pick(not_now=cleared) if behind is None and suspended is None else None
+        admitting = behind is None and suspended is None
+        full = self._waiting_for_review() if admitting else None
+        if full is not None:
+            results.append(WorkerResult("admission", Outcome.WAITING, full))
+        task = self._pick(not_now=cleared) if admitting and full is None else None
         if suspended is not None:
             # ADR-0029 §3: no new claim and no new container while suspended.
             results.append(WorkerResult("admission", Outcome.SUSPENDED,
@@ -315,6 +327,14 @@ class Coordinator:
         code = max(_CODES[r.outcome] for r in results)
         summary = "; ".join([*(r.line() for r in results), *([orphans] if orphans else [])])
         return PassReport(code, summary, tuple(results), completed)
+
+    def _waiting_for_review(self) -> str | None:
+        """ADR-0050 §4: a wait, not a suspension. It ends by itself once a person
+        merges or closes one, which :meth:`follow_up_change_requests` just looked up."""
+        limit = self._max_open_change_requests
+        if limit is None or (waiting := open_change_requests(self._store)) < limit:
+            return None
+        return f"{waiting} change requests wait for a person; no new task until one is decided"
 
     def suspend_if_exhausted(self, results: list[WorkerResult], now: datetime) -> Suspension | None:
         """The suspension in force after this check (ADR-0029 §2 and §3).
