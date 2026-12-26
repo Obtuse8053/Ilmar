@@ -17,6 +17,7 @@ from ilmar import (
     cli_events,
     cli_gate,
     cli_loop,
+    cli_project,
     cli_quarantine,
     cli_suspend,
 )
@@ -55,6 +56,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return cli_blocked.run(args)
     if args.command == "gate":
         return cli_gate.run(args)
+    if args.command == "project":
+        return cli_project.run(args)
     if args.command == "quarantine":
         return cli_quarantine.run(args)
     if args.command == "config":
@@ -108,6 +111,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_blocked.add_parser(commands)
     cli_gate.add_parser(commands)
     cli_quarantine.add_parser(commands)
+    cli_project.add_parser(commands)
     validate.add_argument(
         "--check-environment",
         action="store_true",

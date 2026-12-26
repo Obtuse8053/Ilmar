@@ -1,0 +1,55 @@
+# Preparing Ilmar for a new repository
+
+`ilmar project` works out, builds and tries what a repository needs, and asks a
+person for one approval (ADR-0049). It uses no model and no credential, and it
+costs nothing. Toolchains it knows today: Rust.
+
+You need a clone of the repository, a working Ilmar configuration to copy the
+adapters, prices and credential source from, and rootless Podman with the agent
+image. The first preparation downloads about 1 GB and takes a few minutes.
+
+## 1. Prepare
+
+```sh
+git clone https://github.com/OWNER/NAME ~/clones/NAME
+ilmar project prepare ~/clones/NAME --repository OWNER/NAME \
+  --like ~/.config/ilmar/ilmar.toml --out ~/setup/NAME \
+  --daily-usd 4 --monthly-usd 10
+```
+
+- `--package NAME[@VERSION]` caches a package the project will need but does not
+  have in its lock file yet. The sandbox has no network, so a package that is not
+  cached cannot be used.
+- `--protect PATH` also holds back changes to that path for you.
+
+Nothing is in use after this. Exit code 1 means that the trial failed and the
+proposal cannot be approved; 3 means that something was refused, and says what.
+
+## 2. Read the summary
+
+Look at three parts in particular: the checks, "Named in its instructions, but NOT
+run by Ilmar", and "Gaps". `ilmar project show ~/setup/NAME` prints it again, and
+`proposal.json` in that directory holds every detail, including the build files.
+
+## 3. Approve or discard
+
+```sh
+ilmar project approve ~/setup/NAME --as YOUR-NAME \
+  --to ~/.config/ilmar/NAME.toml --fingerprint sha256:…
+ilmar project discard ~/setup/NAME
+```
+
+The fingerprint stands for the exact proposal you read. If anything changed since,
+the approval is refused.
+
+`discard` also undoes an approval, until Ilmar has worked with the configuration.
+
+## 4. What stays yours
+
+Give Ilmar's credential access to the repository, start each run
+(`ilmar run --once --config …`), and review and merge its pull requests. A
+prepared project is always in manual mode. The monthly limit is counted for each
+configuration: the provider's own limit is the only one that covers all of them.
+
+Prepare again when the project gets a new dependency or Ilmar gets a new agent
+image: `--out` a new directory, with another `--instance`.
