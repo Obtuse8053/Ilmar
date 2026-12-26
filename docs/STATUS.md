@@ -53,6 +53,11 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **The autonomous gate record (#96, ADR-0050 part 1):** `ilmar gate
+  record --mode autonomous` needs Gate 1 for the same repository and agent, and a
+  rehearsal of that repository or five attended executions. It holds for 90 days;
+  `ilmar gate review` shows what happened and extends it. The mode itself is
+  still refused by the configuration: part 2.
 - 2026-12-26: **Autonomous mode (#96, ADR-0050, accepted):** what a passed Gate 2
   would allow, for which repositories and for how long. Design only.
 - 2026-12-26: **The gateway's own network (#111, point 5):** documented and tested on

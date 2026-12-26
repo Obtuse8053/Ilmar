@@ -19,7 +19,7 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "ilmar"
-CHANGES = {"GateRecorded", "GateRevoked", "TrialAuthorized", "TrialRevoked"}
+CHANGES = {"GateRecorded", "GateReviewed", "GateRevoked", "TrialAuthorized", "TrialRevoked"}
 WRITERS = {
     SRC / "cli_gate.py": CHANGES,
     SRC / "core" / "operator_requests.py": {"TrialRevoked"},  # ADR-0047

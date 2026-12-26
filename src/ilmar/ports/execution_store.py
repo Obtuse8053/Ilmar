@@ -27,7 +27,14 @@ from ilmar.domain.errors import (
 )
 from ilmar.domain.events import Event, EventContext, EventType
 from ilmar.domain.execution import Execution, ExecutionState, Transition
-from ilmar.domain.gates import GateRecord, TrialAuthorized, TrialRecord, rehearsal_blocker
+from ilmar.domain.gates import (
+    GateRecord,
+    GateRecorded,
+    TrialAuthorized,
+    TrialRecord,
+    gate1_blocker,
+    rehearsal_blocker,
+)
 from ilmar.domain.ledger import (
     Commit,
     Fence,
@@ -131,7 +138,8 @@ class ExecutionStore(Protocol):
         """Every gate record, revoked ones included, oldest first (ADR-0040).
 
         Written only through ``Commit.gate``, by a person (the commit's context
-        actor); a mode has at most one active record."""
+        actor); a mode has at most one active record. Each carries its latest
+        review, if any (ADR-0050)."""
         ...
 
     def budget_totals(self, at: datetime) -> BudgetTotals:
@@ -420,6 +428,10 @@ def check_trial(
       charges, stays within ``max_spend_micros``.
     * A Gate 2 rehearsal still has its Gate 1 record (ADR-0046 §1). Writing one
       without it is refused here too, with ``LedgerIntegrityError``."""
+    if isinstance(changes.gate, GateRecorded):  # ADR-0050 §1
+        missing = gate1_blocker(changes.gate.evidence, gates())
+        if missing is not None:
+            raise LedgerIntegrityError(missing)
     if isinstance(changes.gate, TrialAuthorized):
         blocker = rehearsal_blocker(changes.gate.terms, gates())
         if blocker is not None:

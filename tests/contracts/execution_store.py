@@ -48,8 +48,10 @@ from ilmar.domain.events import (
 )
 from ilmar.domain.execution import Execution, ExecutionState
 from ilmar.domain.gates import (
+    GateChange,
     GateEvidence,
     GateRecorded,
+    GateReviewed,
     GateRevoked,
     RehearsalTerms,
     TrialAuthorized,
@@ -990,6 +992,88 @@ class GateRecordContract:
             store.commit(fence, Commit(gate=GateRecorded(GATE_EVIDENCE, at(3))),
                          context=person(fence, 3))  # fmt: skip
         assert len(store.gate_records()) == 1
+
+    def test_an_autonomous_record_needs_gate_1_for_the_same_target(
+        self, store: ExecutionStore
+    ) -> None:
+        """ADR-0050 §1, checked by the store in the transaction that writes."""
+        fence = claimed(store)
+
+        def record(second: float, **changes: Any) -> None:
+            evidence = replace(GATE_EVIDENCE, **changes)
+            store.commit(fence, Commit(gate=GateRecorded(evidence, at(second))),
+                         context=person(fence, second))  # fmt: skip
+
+        with pytest.raises(LedgerIntegrityError, match="needs an active Gate 1 record"):
+            record(1, mode="autonomous")
+        record(2)
+        with pytest.raises(LedgerIntegrityError, match="for repository 987654321, not 5"):
+            record(3, mode="autonomous", repository_id=5)
+        with pytest.raises(LedgerIntegrityError, match=r"for agent 2\.1\.318, not 2\.1\.400"):
+            record(3, mode="autonomous", agent_version="2.1.400")
+        record(4, mode="autonomous")
+        assert [(r.evidence.mode, r.active) for r in store.gate_records()] == [
+            ("supervised", True),
+            ("autonomous", True),
+        ]
+        store.commit(fence, Commit(gate=GateRevoked("autonomous", at(5))),
+                     context=person(fence, 5))  # fmt: skip
+        store.commit(fence, Commit(gate=GateRevoked("supervised", at(6))),
+                     context=person(fence, 6))  # fmt: skip
+        with pytest.raises(LedgerIntegrityError, match="needs an active Gate 1 record"):
+            record(7, mode="autonomous")
+
+    def test_a_review_extends_an_autonomous_record_from_its_own_day(
+        self, store: ExecutionStore
+    ) -> None:
+        fence = claimed(store)
+        day = 86_400
+        review = Commit(gate=GateReviewed("autonomous", at(80 * day)))
+        store.commit(fence, Commit(gate=GateRecorded(GATE_EVIDENCE, at(1))),
+                     context=person(fence, 1))  # fmt: skip
+        with pytest.raises(LedgerIntegrityError, match="no active autonomous gate record to"):
+            store.commit(fence, review, context=person(fence, 80 * day))
+        evidence = replace(GATE_EVIDENCE, mode="autonomous")
+        store.commit(fence, Commit(gate=GateRecorded(evidence, at(2))), context=person(fence, 2))
+        supervised, autonomous = store.gate_records()
+        assert supervised.valid_until is None  # Gate 1 does not lapse
+        assert autonomous.valid_until == at(2 + 90 * day)
+        with pytest.raises(LedgerIntegrityError, match="only a person"):
+            store.commit(fence, review)
+        store.commit(fence, review, context=person(fence, 80 * day, "bob"))
+        (_, reviewed) = store.gate_records()
+        assert (reviewed.reviewed_at, reviewed.reviewed_by) == (at(80 * day), "bob")
+        assert reviewed.valid_until == at(170 * day)
+        assert (reviewed.recorded_at, reviewed.recorded_by) == (at(2), "alice")  # unchanged
+        with pytest.raises(LedgerIntegrityError, match="earlier than"):
+            store.commit(fence, Commit(gate=GateReviewed("autonomous", at(79 * day))),
+                         context=person(fence, 79 * day))  # fmt: skip
+        store.commit(fence, Commit(gate=GateReviewed("autonomous", at(100 * day))),
+                     context=person(fence, 100 * day))  # fmt: skip
+        assert store.gate_records()[1].valid_until == at(190 * day)  # the latest one counts
+        events = [e for e in store.events() if e.type is EventType.INSTANCE_GATE_REVIEWED]
+        assert [(e.reason, e.actor.ref, dict(e.data)) for e in events] == [
+            ("gate-reviewed", who, {"mode": "autonomous", "record_seq": 2})
+            for who in ("bob", "alice")
+        ]
+
+    def test_a_new_record_does_not_inherit_the_old_ones_review(self, store: ExecutionStore) -> None:
+        fence = claimed(store)
+        evidence = replace(GATE_EVIDENCE, mode="autonomous")
+        changes: list[GateChange] = [
+            GateRecorded(GATE_EVIDENCE, at(1)),
+            GateRecorded(evidence, at(2)),
+            GateReviewed("autonomous", at(3)),
+            GateRevoked("autonomous", at(4)),
+            GateRecorded(evidence, at(5)),
+        ]
+        for second, change in enumerate(changes, start=1):
+            store.commit(fence, Commit(gate=change), context=person(fence, second))
+        assert [r.reviewed_at for r in store.gate_records()] == [None, at(3), None]
+
+    def test_only_an_autonomous_record_is_reviewed(self) -> None:
+        with pytest.raises(ValueError, match="does not expire"):
+            GateReviewed("supervised", at(1))
 
     def test_a_gate_is_written_in_a_commit_of_its_own(self) -> None:
         with pytest.raises(ValueError, match="commit of its own"):
