@@ -41,6 +41,8 @@ R6 shows that a small, dependency-light design can still be capable.
   its own.
 - Bad: validation and CLI code are written by hand. No secret scanning or
   SHA-pinned Actions yet.
+  *Since 2026-12-26 (#29) every GitHub Action is pinned to a commit, checked by
+  `tests/architecture/`, and Dependabot proposes updates.*
 
 ## Revisit when
 
