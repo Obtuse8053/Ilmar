@@ -53,6 +53,11 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-26: **Preparing for a new repository (#211, ADR-0049, proposed):**
+  `ilmar project prepare|show|approve|discard` builds and tries what a repository
+  needs and asks a person for one approval of an exact proposal. Rust is the first
+  toolchain. No model, no credential; always manual mode.
+  Guide: `docs/operations/project-setup.md`.
 - 2026-12-26: **Kill switch between passes (#209):** the loop now records the
   `kill-switch` suspension there too, as ADR-0029 §4 requires. Before, an idle
   loop stopped (exit 78) without it, so removing the file was enough to start
