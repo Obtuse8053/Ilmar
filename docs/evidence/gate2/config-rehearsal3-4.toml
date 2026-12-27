@@ -1,0 +1,74 @@
+# Ilmar's Gate 2 rehearsal configuration (#96, ADR-0044, ADR-0046).
+#
+# The dedicated disposable repository only, through the model gateway, under
+# systemd. It holds no secret: systemd decrypts the two credentials at each start.
+
+[ilmar]
+state_dir = "/home/ilmar/.local/state/ilmar-gate2"   # not /var/tmp: it is emptied after 30 days
+instance_id = "gate2"
+
+[limits]
+max_attempts = 3
+max_concurrent_executions = 1        # Mode 1: one execution at a time
+agent_timeout_seconds = 1800
+stall_timeout_seconds = 600
+execution_wall_seconds = 2400        # the sandbox's hard runtime-side lifetime
+retry_backoff_base_seconds = 120
+retry_backoff_max_seconds = 1800
+
+[autonomy]
+mode = "supervised"
+poll_interval_seconds = 120
+# The disposable repository's immutable ID:
+#   gh api repos/Obtuse8053/ilmar-disposable --jq .id
+repository_id = 1449724127
+
+[adapters.task_provider]
+kind = "github"
+options = { repository = "Obtuse8053/ilmar-disposable", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked"], token_env = "ILMAR_GITHUB_TOKEN" }
+
+[adapters.source_control]
+kind = "github"
+options = { repository = "Obtuse8053/ilmar-disposable", base_branch = "main", token_env = "ILMAR_GITHUB_TOKEN" }
+
+[adapters.container_runtime]
+kind = "podman"
+options = { proxy_image = "docker.io/library/python@sha256:a61cbd76a882645de7f91423329fe43a67eed60d7da24f9e5331414bb3618b20", gateway_image = "docker.io/library/python@sha256:a61cbd76a882645de7f91423329fe43a67eed60d7da24f9e5331414bb3618b20", gateway_egress_network = "ilmar-egress", gateway_key_env = "ANTHROPIC_API_KEY", gateway_policy = "/home/ilmar/.config/ilmar/prices.gate2.json" }
+
+[adapters.agent_runner]
+kind = "claude-code"
+# The pinned image, built by scripts/live_setup.py --claude-version 2.1.318.
+# The key never enters the sandbox: only the gateway reads it.
+options = { image = "localhost/ilmar-claude-code:2.1.318", model_route = "gateway", model = "claude-opus-5-5", expected_version = "2.1.318", max_turns = 60 }
+
+[adapters.execution_store]
+kind = "sqlite"
+options = { path = "/home/ilmar/.local/state/ilmar-gate2/executions.sqlite3" }
+
+[verification]
+# The template's tests use only the standard library: no network, no install.
+image = "docker.io/library/python:3.12-alpine"
+
+[[verification.commands]]
+name = "tests"
+job = "tests"
+argv = ["python3", "-m", "unittest", "discover", "-s", "tests", "-v"]
+timeout_seconds = 300
+
+[budget]
+# The maintainer's Anthropic workspace limit is USD 10 a month and stays the hard
+# limit. Ilmar's own allowance is 24: USD 12 reserved by rehearsals 1 and 2, 10 for
+# rehearsal 3 (its authorization's own limit), and 2 so that Ilmar does not suspend at its end (#96).
+# If the workspace limit is lower, lower provider_cap_attested_usd to it.
+daily_usd = 12
+monthly_usd = 24
+reserve_per_execution_usd = 2
+provider_cap_attested_usd = 10       # the workspace's real monthly limit, at most monthly_usd
+kill_switch_file = "/home/ilmar/.local/state/ilmar-gate2-KILL"
+
+[secrets]
+source = "systemd-credentials"
+
+[supervisor]
+enabled = true
+rehearsal = true

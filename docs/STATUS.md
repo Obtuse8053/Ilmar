@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-27: **Gate 2 evidence collected (#96):** `docs/evidence/gate2/`, from
+  four rehearsals and the long soak, with its gaps listed. The maintainer
+  approved the gate the same day; `ilmar gate record` follows this entry's merge.
 - 2026-12-27: **A pass no longer reads every failed task's history (#225):** the
   retry label made each pass do that, so its cost grew with history. The long
   soak (`ILMAR_SOAK_LONG=200`) showed it; the short one CI runs did not.
