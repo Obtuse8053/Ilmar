@@ -576,6 +576,9 @@ class _Run:
         reserved = self.w.budget.reserve_micros if self.w.budget is not None else 0
         now = self.w.clock()
         extra = spend.extra(reserved)  # noqa: S610 - ModelSpend.extra, not Django
+        estimates: dict[str, int] = {}
+        if spend.from_bill and spend.smallest_margin is not None:
+            estimates = {"from_bill": spend.from_bill, "smallest_margin": spend.smallest_margin}
         event = Event.create(
             EventType.EXECUTION_MODEL_SPEND, at=now, instance=self.w.components.instance_id,
             epoch=self.w.effects.fence.epoch, actor=COORDINATOR,
@@ -583,7 +586,8 @@ class _Run:
             reason=SuspensionReason.SPEND_UNCERTAIN.value if uncertain else "model-spend-settled",
             data={"requests": spend.requests, "charged_micros": spend.charged_micros,
                   "unsettled_micros": spend.unsettled_micros,
-                  "overrun_micros": spend.overrun_micros, "extra_micros": extra},
+                  "overrun_micros": spend.overrun_micros, "extra_micros": extra,
+                  **estimates},
         )  # fmt: skip
         charges = (Charge(self.id, attempt, ChargeKind.EXTRA, extra, now),) if extra else ()
         suspend = None
