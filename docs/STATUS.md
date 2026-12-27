@@ -53,8 +53,11 @@ What stays in force:
 
 ## Change log
 
-- 2026-12-27: **Proposed: a retry label for failed tasks (#225, ADR-0052):** not
-  accepted and not built.
+- 2026-12-27: **Accepted: a retry label for failed tasks (#225, ADR-0052):** accepted
+  by the maintainer, not yet built.
+- 2026-12-27: **Accepted: estimate a request's input from the last bill (#223,
+  ADR-0051):** accepted by the maintainer, not yet built. The byte estimate stopped a real run
+  well below its budget.
 - 2026-12-26: **Clearer agent instructions (#221):** the agent is told that Ilmar
   commits and opens the pull request, to keep the change small, to test what can
   break, to claim only what it checked and to summarise briefly. The pull request

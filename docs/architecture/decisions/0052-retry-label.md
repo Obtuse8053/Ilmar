@@ -1,6 +1,6 @@
 # ADR-0052: A label on the issue asks Ilmar to try a failed task again
 
-- Status: Proposed
+- Status: Accepted (2026-12-27, maintainer approval on PR #226)
 - Date: 2026-12-27
 - Sources: none external · Findings: none (a design decision)
 - Issues: #225
@@ -25,8 +25,6 @@ tasks only, so the person has to copy the issue.
    starts paid work because of a label there.
 
 ## Decision
-
-Proposed, not in force until the maintainer accepts it.
 
 ### 1. The label
 
