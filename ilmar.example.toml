@@ -47,6 +47,8 @@ kind = "github"
 # Ilmar's. That account is read from GET /user; a GitHub App installation token
 # cannot read it, so set bot_login = "<app-slug>[bot]" there. Without either,
 # Ilmar fails closed: it neither releases nor cancels anything.
+# ADR-0052: retry_label (default "ilmar:retry") on an open, ready issue asks for a
+# failed task to be tried once more. Create the label in the repository.
 options = { repository = "Obtuse8053/Ilmar", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked", "proposal"], token_env = "GITHUB_TOKEN" }
 
 [adapters.source_control]

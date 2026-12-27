@@ -41,6 +41,17 @@ class Task:
     description: str
     labels: frozenset[str] = field(default_factory=frozenset)
     url: str | None = None
+    retry_requested: bool = False
+    """The tracker carries a person's request to try this task again (ADR-0052)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RetryRequest:
+    """A request to retry that was taken from the tracker. ``label`` is what
+    carried it, ``by`` the account that added it, where the tracker says."""
+
+    label: str
+    by: str | None = None
 
 
 class ClaimOutcome(enum.Enum):

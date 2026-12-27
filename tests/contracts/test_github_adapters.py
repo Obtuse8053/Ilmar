@@ -55,6 +55,10 @@ class TestGitHubTaskProvider(TaskProviderContract):
         api.comment(number, claim_comment("other-instance"))
         api.issues[number].labels.add("ilmar:claimed")
 
+    def add_retry_label(self, provider: TaskProvider, task: Task) -> None:
+        api, number = self._api(provider), int(task.ref.key.rpartition("#")[2])
+        api.issues[number].labels.add("ilmar:retry")
+
     def change(self, provider: TaskProvider, task: Task, what: str) -> None:
         api, number = self._api(provider), int(task.ref.key.rpartition("#")[2])
         issue = api.issues[number]

@@ -69,6 +69,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     Standing,
     Task,
     TaskRef,
@@ -88,6 +89,9 @@ class _ClaimComment:
     author: str
 
 
+_RETRY_LABEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,49}$")  # as events record it
+
+
 def check_settings(
     *,
     repository: str,
@@ -96,6 +100,7 @@ def check_settings(
     excluded_labels: Sequence[str],
     human_claim_labels: Sequence[str],
     bot_login: str | None = None,
+    retry_label: str = "ilmar:retry",
 ) -> None:
     """The rules for a provider's settings; used before any provider is built (ADR-0019)."""
     if bot_login is not None and not _LOGIN.match(bot_login):
@@ -108,6 +113,13 @@ def check_settings(
         raise ValueError(
             "claimed_label is owned by Ilmar and must not also be an excluded "
             "or human claim label (ADR-0013)"
+        )
+    if retry_label in {eligible_label, claimed_label, *excluded_labels, *human_claim_labels}:
+        raise ValueError("retry_label must differ from the other labels (ADR-0052)")
+    if not _RETRY_LABEL.match(retry_label):
+        raise ValueError(
+            "retry_label must be 1 to 50 letters, digits or ':._/-', "
+            "starting with a letter or digit"
         )
 
 
@@ -125,6 +137,7 @@ class GitHubTaskProvider:
         human_claim_labels: Sequence[str] = (),
         skip_assigned: bool = True,
         bot_login: str | None = None,
+        retry_label: str = "ilmar:retry",
         new_token: Callable[[], str] = lambda: secrets.token_hex(16),
     ) -> None:
         check_settings(
@@ -134,12 +147,14 @@ class GitHubTaskProvider:
             excluded_labels=excluded_labels,
             human_claim_labels=human_claim_labels,
             bot_login=bot_login,
+            retry_label=retry_label,
         )
         self._client = client
         self._repository = repository
         self._instance = safe_identifier(instance_id, "instance id")
         self._name = name
         self._eligible = eligible_label
+        self._retry = retry_label
         self._claimed = claimed_label
         self._excluded = frozenset(excluded_labels)
         self._human_claims = frozenset(human_claim_labels)
@@ -170,6 +185,22 @@ class GitHubTaskProvider:
             return None
         return self._task(issue)
 
+    @property
+    def retry_label(self) -> str:
+        return self._retry
+
+    def take_retry_request(self, ref: TaskRef) -> RetryRequest | None:
+        self._own_login()
+        number = self._number(ref)
+        issue = None if number is None else self._issue(number)  # a fresh read
+        if number is None or issue is None or not self._is_eligible(issue):
+            return None
+        if self._retry not in _labels(issue) or self._claims(number):
+            return None  # nothing to take, or someone's claim is on it
+        by = self._labelled_by(number)
+        self._drop_retry_label(number, issue)
+        return RetryRequest(self._retry, by)
+
     def claim(self, ref: TaskRef) -> Claim:
         self._own_login()  # an unknown identity fails closed, before any write
         number = self._number(ref)
@@ -181,6 +212,7 @@ class GitHubTaskProvider:
         if len(own) != len(claims) or self._claimed_by_human(issue):
             return Claim(ClaimOutcome.CLAIMED_BY_OTHER)  # forged own markers included
         if own:  # only ours: held by this instance (reconciled by the coordinator)
+            self._drop_retry_label(number, issue)
             self._add_label(number)
             return Claim(ClaimOutcome.CLAIMED, own[0].token, str(own[0].comment_id))
         if self._claimed in _labels(issue):
@@ -190,6 +222,7 @@ class GitHubTaskProvider:
         if not self._has_eligible_labels(issue):
             return Claim(ClaimOutcome.NOT_ELIGIBLE)
 
+        self._drop_retry_label(number, issue)  # before the claim, so none survives it
         token = self._new_token()
         mine = self._post_comment(
             number,
@@ -438,6 +471,36 @@ class GitHubTaskProvider:
             return
         self._remove_label(number)
 
+    def _drop_retry_label(self, number: int, issue: Any) -> None:
+        """Remove the retry label if ``issue`` shows it, and confirm it is gone."""
+        if self._retry not in _labels(issue):
+            return
+        label = _quote(self._retry)
+        with contextlib.suppress(GitHubNotFoundError):
+            self._client.request("DELETE", self._repo_path(f"/issues/{number}/labels/{label}"))
+        after = self._issue(number)
+        if after is None or self._retry in _labels(after):
+            raise ProviderError(f"the retry label on issue {number} could not be removed")
+
+    def _labelled_by(self, number: int) -> str | None:
+        """Who last added the retry label; ``None`` if GitHub does not say."""
+        login = None
+        try:
+            events = self._client.paginate(
+                self._repo_path(f"/issues/{number}/events"),
+                query={"per_page": "100"},
+                follow_redirects=False,
+            )
+            for event in events:
+                if (
+                    event.get("event") == "labeled"
+                    and (event.get("label") or {}).get("name") == self._retry
+                ):
+                    login = (event.get("actor") or {}).get("login")
+        except ProviderError:
+            return None  # only recorded, never decided on
+        return login if isinstance(login, str) and _LOGIN.match(login) else None
+
     def _is_open_task(self, issue: Any) -> bool:
         return issue.get("state") == "open" and "pull_request" not in issue
 
@@ -517,6 +580,7 @@ class GitHubTaskProvider:
             description=str(issue.get("body") or ""),
             labels=frozenset(_labels(issue)),
             url=issue.get("html_url"),
+            retry_requested=self._retry in _labels(issue),
         )
 
     def _number(self, ref: TaskRef) -> int | None:

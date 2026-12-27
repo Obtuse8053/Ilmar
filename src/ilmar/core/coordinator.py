@@ -281,6 +281,8 @@ class Coordinator:
         full = self._waiting_for_review() if admitting else None
         if full is not None:
             results.append(WorkerResult("admission", Outcome.WAITING, full))
+        if admitting and full is None:  # otherwise the label stays for a later pass
+            self.take_retry_requests(results, not_now=cleared)
         task = self._pick(not_now=cleared) if admitting and full is None else None
         if suspended is not None:
             # ADR-0029 §3: no new claim and no new container while suspended.
@@ -679,6 +681,63 @@ class Coordinator:
 
     # -- choosing work ----------------------------------------------------------------
 
+    def _held_back(self) -> tuple[dict[TaskRef, list[Execution]], set[TaskRef]]:
+        """The tasks not to be picked: those with failed executions a person could
+        release with the retry label, by task; and those something else holds back."""
+        done = self._store.list_in_states({S.SUCCEEDED, S.FAILED})
+        released = blocked.released(self._store, [e for e in done if e.state is S.FAILED])
+        # A FAILED execution a person released no longer finishes its task
+        # (ADR-0031 §3, ADR-0052); every other reason still holds.
+        failed: dict[TaskRef, list[Execution]] = {}
+        otherwise = {e.task for e in done if e.state is S.SUCCEEDED}
+        for execution in done:
+            if execution.state is not S.FAILED or execution.id in released:
+                continue
+            if blocked.failed_for_protected_path(self._store, execution):
+                otherwise.add(execution.task)  # only ``blocked release`` decides these
+            else:
+                failed.setdefault(execution.task, []).append(execution)
+        terminal = self._store.list_in_states({s for s in ExecutionState if s.is_terminal})
+        otherwise |= {e.task for e in terminal if needs_attention(self._store, e)}
+        for execution in self._store.list_in_states({S.CANCELLED}):
+            if not cancellation_accepted(self._store, execution.id):
+                continue  # not claimed in the first place: eligible again
+            reason = tracker.accepted_reason(cancel_requests(self._store, execution.id))
+            if reason not in tracker.REPICKABLE:
+                otherwise.add(execution.task)
+        return failed, otherwise
+
+    def take_retry_requests(
+        self, problems: list[WorkerResult], *, not_now: frozenset[TaskRef] = frozenset()
+    ) -> None:
+        """ADR-0052: for a task that only failed executions hold back, take the
+        retry label off the tracker, then record the release it asks for."""
+        failed, otherwise = self._held_back()
+        waiting = failed.keys() - otherwise - not_now
+        if not waiting:
+            return
+        for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
+            ref = task.ref
+            if not task.retry_requested or ref not in waiting:
+                continue
+            if self._store.active_for_task(ref) is not None:
+                continue
+            execution = max(failed[ref], key=lambda e: (e.created_at, e.id))
+            record = blocked.retry_record(
+                execution, now=self._clock(), instance=self._c.instance_id,
+                epoch=self._effects.fence.epoch,
+            )  # fmt: skip
+            try:
+                with self.leases.acquire(execution.id) as lease:
+                    self._effects.take_retry_label(
+                        execution, lease, step=blocked.retry_step(self._store, execution),
+                        record=record,
+                    )  # fmt: skip
+            except ProviderError as error:
+                problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                             f"retry label on {ref}: {error}",
+                                             code="transient-provider-error"))  # fmt: skip
+
     def _pick(self, *, not_now: frozenset[TaskRef] = frozenset()) -> Task | None:
         """The first eligible task (by key) Ilmar is not already working on or done with.
 
@@ -697,19 +756,8 @@ class Coordinator:
         lists it as eligible again; but never while an earlier execution of it
         still needs attention, such as an unfinished claim release (ADR-0026 §5).
         """
-        done = self._store.list_in_states({S.SUCCEEDED, S.FAILED})
-        released = blocked.released(self._store, [e for e in done if e.state is S.FAILED])
-        # A FAILED execution a maintainer released, its claim release done, no
-        # longer finishes its task (ADR-0031 §3); every other reason still holds.
-        finished = {e.task for e in done if e.id not in released}
-        terminal = self._store.list_in_states({s for s in ExecutionState if s.is_terminal})
-        finished |= {e.task for e in terminal if needs_attention(self._store, e)}
-        for execution in self._store.list_in_states({S.CANCELLED}):
-            if not cancellation_accepted(self._store, execution.id):
-                continue  # not claimed in the first place: eligible again
-            reason = tracker.accepted_reason(cancel_requests(self._store, execution.id))
-            if reason not in tracker.REPICKABLE:
-                finished.add(execution.task)
+        failed, otherwise = self._held_back()
+        finished = otherwise | failed.keys()
         for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
             if task.ref in not_now:
                 continue  # its stray label went in this pass: never picked in the same one

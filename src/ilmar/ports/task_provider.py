@@ -12,6 +12,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     Task,
     TaskRef,
     TaskStanding,
@@ -39,6 +40,10 @@ class TaskProvider(Protocol):
     * ``stray_labels`` never writes and reads afresh; ``clear_label`` re-reads
       the issue and removes only the claim label, and only if no claim of
       anyone and no human claim is present (ADR-0027 §1).
+    * ``list_eligible`` marks a task that carries the retry label.
+      ``take_retry_request`` re-reads the task, removes that label, confirms it
+      is gone and only then returns the request; ``claim`` removes it too, so
+      a label seen after a failed execution was added after it (ADR-0052).
     * Every ``TaskRef`` this provider returns has ``provider == self.name``.
     """
 
@@ -49,6 +54,16 @@ class TaskProvider(Protocol):
 
     def get(self, ref: TaskRef) -> Task | None:
         """Return the task, or ``None`` if it no longer exists."""
+        ...
+
+    @property
+    def retry_label(self) -> str:
+        """The label a person adds to ask for a failed task to be tried again."""
+        ...
+
+    def take_retry_request(self, ref: TaskRef) -> RetryRequest | None:
+        """Remove the retry label from an eligible task and report it; ``None``
+        if there is none to take. Raises if the label cannot be confirmed gone."""
         ...
 
     def claim(self, ref: TaskRef) -> Claim: ...

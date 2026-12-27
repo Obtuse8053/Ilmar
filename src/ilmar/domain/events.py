@@ -349,6 +349,8 @@ _ISO_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?\+00:00
 _GATE_VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REF = re.compile(r"^r-[0-9a-f]{24}$")
 _ERROR_CLASS = re.compile(r"^[A-Z][A-Za-z]{0,63}Error$")
+_LABEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,49}$")
+_TRACKER_ACCOUNT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$")
 
 
 def _integer(low: int, high: int = 2**53) -> Check:
@@ -479,6 +481,7 @@ class EventType(enum.Enum):
     INSTANCE_TRIAL_AUTHORIZED = "instance.trial_authorized"
     INSTANCE_TRIAL_REVOKED = "instance.trial_revoked"
     EXECUTION_BLOCK_RESOLVED = "execution.block_resolved"
+    EXECUTION_RETRY_REQUESTED = "execution.retry_requested"
     EXECUTION_MODEL_SPEND = "execution.model_spend"
     EXECUTION_SPEND_REVIEWED = "execution.spend_reviewed"
     INSTANCE_REQUEST_DECLINED = "instance.request_declined"
@@ -651,6 +654,10 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
         EventType.EXECUTION_BLOCK_RESOLVED: {  # ADR-0031 §3: a maintainer's decision
             "decision": (_one_of(BLOCK_DECISIONS), True),
         },
+        EventType.EXECUTION_RETRY_REQUESTED: {  # ADR-0052: a person's release by label
+            "label": (_pattern(_LABEL_NAME), True),
+            "by": (_pattern(_TRACKER_ACCOUNT), False),
+        },
         EventType.EXECUTION_CLAIM_LOST: {  # ADR-0026 §3a
             "state": (_one_of(CLAIM_LOST_STATES), True),
             "claim": (_pattern(_OPAQUE_ID), True),
@@ -668,6 +675,7 @@ EXTRA_TYPES = frozenset(
         EventType.EXECUTION_CANCEL_REQUESTED,
         EventType.EXECUTION_CLAIM_LOST,
         EventType.EXECUTION_BLOCK_RESOLVED,
+        EventType.EXECUTION_RETRY_REQUESTED,
         EventType.EXECUTION_MODEL_SPEND,
         EventType.EXECUTION_SPEND_REVIEWED,
         EventType.RESOURCE_RESOLVED,

@@ -178,6 +178,7 @@ def test_only_reads_of_the_task_provider_are_callable_outside_the_journal() -> N
     }
     assert provider & READS == {
         "name", "get", "list_eligible", "standing", "held_claims", "stray_labels",
+        "retry_label",
     }  # fmt: skip
 
 
