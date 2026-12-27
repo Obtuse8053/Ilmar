@@ -4,6 +4,10 @@ Collected on 2026-12-27. **This PR records evidence; it is not the gate.** The g
 
 All times are UTC. The record files were scanned with Ilmar's credential detector (`looks_like_a_credential`) and an e-mail address pattern, with no findings. A pattern scan cannot prove that no credential is present. Command outputs are verbatim, except that trailing spaces at line ends were removed and Podman's event lines were left out of the journal.
 
+## The maintainer's decision
+
+On 2026-12-27, after being told of gaps 1 to 3 below (no live restart loop, commands typed by Claude, unrehearsed changes on `main`), the maintainer asked Claude in chat to approve Gate 2. Claude runs `ilmar gate record` in the maintainer's name after this is merged. So the record does not show that a person checked each criterion by hand (ADR-0040); it shows this instruction.
+
 ## Setup
 
 | | |
@@ -44,7 +48,7 @@ Those of #96 and of `docs/gate2-plan.md`.
 | --- | --- | --- | --- |
 | 1 | Gate 1 recorded | #93; `gate-show.txt` | Met |
 | 2 | Gateway route on real Podman; model key absent from the sandbox; every request admitted against a reservation; uncertain charge stops forwarding and suspends | CI's `Podman sandbox` jobs, where a skip fails ([run at dec63b9](https://github.com/Obtuse8053/Ilmar/actions/runs/51932272249)), include `test_the_real_key_is_in_neither_container_nor_the_sandbox`. Every live request went through the gateway (`events-spend.jsonl`). The uncertain-charge path is covered by tests only; it did not occur live | Met, with the last part by tests |
-| 3 | Charges within `[budget]`; the workspace cap observed refusing | `budget.txt`, `events-spend.jsonl` (no overrun); the refusal above | Met; the Console figures are still to be confirmed by the maintainer |
+| 3 | Charges within `[budget]`; the workspace cap observed refusing | `budget.txt`, `events-spend.jsonl` (no overrun); the refusal above | Met; Console figures as stated by the maintainer (6 below) |
 | 4 | Crash restarted under backoff; restart loop suspends; exits 3 and 78 never restarted; `RestartUSecNext` recorded | Crash and exits: `journal.txt`. Restart loop: tests only (`test_a_restart_loop_suspends_before_any_work`); live, the start pause held a resume back. `unit.txt` has `RestartUSecNext`, read after the runs, not at the crash | Partly: no live restart loop |
 | 5 | Credentials from systemd encrypted credentials; never in a unit, argument, log or repository; fails closed when missing | `unit.txt` (`LoadCredentialEncrypted`); the scan above; `tests/unit/test_systemd_credentials.py` | Met |
 | 6 | Fake-provider soak of at least 200 lifetimes over several seeds with pass time flat; live unattended run with a restart, a kill switch and an outage; nothing merged | `soak.txt`; the table above | Met after the fix in #229, see below |
@@ -57,7 +61,7 @@ Those of #96 and of `docs/gate2-plan.md`.
 3. **The rehearsed version is older than `main`.** After dec63b9 came the effort setting (#219), the agent instructions (#221), the input estimate from the last bill (#223, which changes gateway admission), the retry label (#225) and its fix (#229). No rehearsal exercised them.
 4. **The outage was imitated,** at the gateway's network, not at the provider.
 5. **The refused request is charged in Ilmar's accounting** (USD 1.247568, `events-spend.jsonl`), as a conservative settlement. Whether the provider billed anything is not in these files.
-6. **Workspace limit figures** shown in the Console when it was lowered and restored are not recorded yet.
+6. **Workspace limit figures are the maintainer's statement,** not a file: USD 2.01 spent this month before rehearsal 3, the monthly limit lowered to USD 1 for the check, then restored to USD 10.
 7. **A planned wait was skipped** in the limit check, at the maintainer's request. The refusal still came on the first request.
 8. **Rehearsal 3's spending cap was too small** for its kill switch check (Claude's planning error). Rehearsal 4 repeats it.
 
