@@ -53,6 +53,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-27: **Accepted: a retry label for failed tasks (#225, ADR-0052):** accepted
+  by the maintainer, not yet built.
 - 2026-12-27: **Accepted: estimate a request's input from the last bill (#223,
   ADR-0051):** accepted by the maintainer, not yet built. The byte estimate stopped a real run
   well below its budget.
