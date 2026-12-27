@@ -120,3 +120,18 @@ unchanged, and the other settings too. Long runs have not been tried.
 
 A charge is above its reservation; a recorded margin comes close to zero; or runs
 often fall back to the byte estimate.
+
+## Amendments
+
+### 2026-12-27: found while building (#223)
+
+1. **§4 changes nothing.** It rested on a wrong reading. A configured gateway
+   already runs one request at a time, and that is not configurable (ADR-0044 §3);
+   only the sidecar's own default is four. Going to two would have loosened the
+   rule, so the count stays at one.
+2. **Two more cases use the byte estimate:** a request with an image, and one
+   whose new system message changes tools or a per-turn setting. Both can add
+   tokens that their bytes do not show.
+3. **A request body that repeats a key is refused.** The gateway and the
+   provider could read different values, and a carried-over bill would then
+   cover content the gateway never compared.

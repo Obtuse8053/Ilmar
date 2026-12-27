@@ -59,6 +59,12 @@ What stays in force:
   release with who added it. The note on a failed task names the label. Blocked,
   cancelled and published tasks are not touched. An older Ilmar cannot read a
   store in which a retry was recorded.
+- 2026-12-27: **The input estimate starts from the last bill (#223, ADR-0051):** a
+  request that continues an earlier one reserves what that one was billed plus
+  what was added, never more than the byte estimate. The attempt's spend record
+  says how many requests did so and the smallest margin. A request body that
+  repeats a key is refused. Still one request at a time: ADR-0051 §4 was
+  amended. Not yet tried against the paid API.
 - 2026-12-27: **Accepted: a retry label for failed tasks (#225, ADR-0052):** accepted
   by the maintainer, not yet built.
 - 2026-12-27: **Accepted: estimate a request's input from the last bill (#223,
