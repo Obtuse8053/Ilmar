@@ -601,6 +601,8 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "unsettled_micros": (_integer(0), True),
             "overrun_micros": (_integer(0), True),
             "extra_micros": (_integer(0), True),
+            "from_bill": (_integer(1), False),  # ADR-0051, when any request used a bill
+            "smallest_margin": (_integer(-(2**53)), False),
         },
         EventType.EXECUTION_SPEND_REVIEWED: {  # ADR-0039: which uncertain settlement
             "spend_seq": (_integer(1), True),

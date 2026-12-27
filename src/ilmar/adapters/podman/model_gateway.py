@@ -96,6 +96,8 @@ _LIMIT = re.compile(
 as ``claude_code.provider_errors``. The agent may ask again and then sees only this
 gateway's own refusal, so that refusal must still say so (#205)."""
 READY = "ilmar-gateway READY"
+_USAGE = re.compile(r"USAGE ticket=\d{1,12} input=(\d{1,16}) estimate=(\d{1,16}) from=(bill|bytes)")
+"""How close an estimate was to the bill (ADR-0051). Not part of the spend record."""
 _CLOSED = re.compile(
     r"CLOSED admitted=(\d{1,12}) settled=(\d{1,12}) charged=(\d{1,16}) open=(\d{1,12})"
 )
@@ -132,6 +134,7 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
     ready = closed = False
     left_open = 0
     uncertain: str | None = None
+    margins: list[int] = []  # estimate minus billed input, where a bill was used
     for line in lines:
         if line.startswith("ilmar-gateway READY"):
             if line != READY or ready:
@@ -165,6 +168,9 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
                     raise ValueError("a gateway CHARGE line does not fit its reason")
             elif reason != "reported" and uncertain is None:
                 uncertain = f"a report the gateway did not trust ({match[5]})"
+        elif (usage := _USAGE.fullmatch(line)) is not None:
+            if usage[3] == "bill":
+                margins.append(int(usage[2]) - int(usage[1]))
         elif line.startswith("CLOSED"):
             match = _CLOSED.fullmatch(line)
             if match is None or closed or not ready:
@@ -179,7 +185,8 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
     return {
         "requests": settled + len(admitted), "charged": charged,
         "unsettled": sum(admitted.values()), "overrun": overrun, "uncertain": uncertain,
-        "closed": closed,
+        "closed": closed, "from_bill": len(margins),
+        "smallest_margin": min(margins, default=None),
     }  # fmt: skip
 
 
@@ -669,6 +676,12 @@ class _Handler(BaseHTTPRequestHandler):
         gateway.budget.settle(ticket, settled)
         self._charged_in_budget = True
         reason = _REASON.sub("_", settled.reason)[:80]
+        if settled.trusted:  # before the CHARGE, so that it is not after CLOSED
+            gateway.log(
+                f"USAGE ticket={ticket} input={settled.input_tokens} "
+                f"estimate={admitted.input_estimate} "
+                f"from={'bill' if admitted.from_bill else 'bytes'}"
+            )
         gateway.record_charge(
             ticket, settled.charged,
             f"CHARGE ticket={ticket} charged={settled.charged} reservation={reservation} "

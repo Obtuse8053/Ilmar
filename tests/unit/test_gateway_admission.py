@@ -262,7 +262,7 @@ def test_a_complete_stream_is_charged_its_reported_usage() -> None:
     settled = ga.charge(metered(sse(start(), delta(), STOP)), PRICE, reservation=10 * DOLLAR)
     expected = (ga._cost(1_000, PRICE.input) + ga._cost(20_000, PRICE.cache_read)
                 + ga._cost(300, PRICE.cache_write_5m) + ga._cost(700, PRICE.output))  # fmt: skip
-    assert settled == Settled(expected, 10 * DOLLAR, "reported")
+    assert settled == Settled(expected, 10 * DOLLAR, "reported", 21_300, 700)
 
 
 @pytest.mark.parametrize("geo", ["global", None])

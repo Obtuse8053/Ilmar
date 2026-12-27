@@ -123,9 +123,19 @@ class ModelSpend:
     unsettled_micros: int = 0
     overrun_micros: int = 0
     uncertain: str | None = None
+    from_bill: int = 0
+    """Requests whose input was estimated from an earlier bill (ADR-0051)."""
+    smallest_margin: int | None = None
+    """The smallest estimate minus billed input among them, in tokens."""
 
     def __post_init__(self) -> None:
-        for name in ("requests", "charged_micros", "unsettled_micros", "overrun_micros"):
+        for name in (
+            "requests",
+            "charged_micros",
+            "unsettled_micros",
+            "overrun_micros",
+            "from_bill",
+        ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value <= MAX_MICROS:
                 raise ValueError(f"{name} must be a whole number from 0")

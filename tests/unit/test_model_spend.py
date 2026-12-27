@@ -92,6 +92,15 @@ def test_a_settled_spend_is_recorded_once_before_removal(setup: Setup) -> None:
     assert kinds.index(K.CLOSE_GATEWAY) < kinds.index(K.STOP_CONTAINER)
 
 
+def test_the_record_says_how_close_the_estimates_from_a_bill_were(setup: Setup) -> None:
+    setup.runtime.model_spends[name(setup)] = ModelSpend(
+        requests=3, charged_micros=400_000, from_bill=2, smallest_margin=-100
+    )
+    setup.coordinator(budget=LIMITS).run_once()
+    (spend,) = spends(setup)
+    assert (spend["from_bill"], spend["smallest_margin"]) == (2, -100)
+
+
 def test_cost_beyond_the_reservation_is_an_extra_charge(setup: Setup) -> None:
     setup.runtime.model_spends[name(setup)] = ModelSpend(
         requests=2, charged_micros=1_300_000, overrun_micros=300_000

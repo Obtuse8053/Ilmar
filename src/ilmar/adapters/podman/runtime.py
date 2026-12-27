@@ -761,7 +761,8 @@ class PodmanRuntime:
         return ModelSpend(
             requests=found["requests"], charged_micros=found["charged"],
             unsettled_micros=found["unsettled"], overrun_micros=found["overrun"],
-            uncertain=found["uncertain"],
+            uncertain=found["uncertain"], from_bill=found["from_bill"],
+            smallest_margin=found["smallest_margin"],
         )  # fmt: skip
 
     def find(self, name: str) -> ContainerInfo | None:
