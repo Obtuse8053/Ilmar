@@ -37,6 +37,8 @@ READS = {
     "repository_identity",
     # ADR-0042 (proposed): what remains of a sandbox, for a person's resolution.
     "sandbox_parts",
+    # ADR-0052: the name of the retry label, a setting.
+    "retry_label",
     # ADR-0037 §1: the in-memory route of a GATEWAY sandbox.
     "model_access",
     # ADR-0039 (proposed): reads the gateway sidecar's log; changes nothing.
@@ -78,6 +80,7 @@ def test_the_mutating_set_is_derived_from_the_ports() -> None:
         "release_claim", "restore_label",  # ADR-0026 §5: targeted, journaled writes
         "clear_label",  # ADR-0027 §1: targeted, journaled write
         "close_model_gateway",  # ADR-0039 (proposed): journaled as close-gateway
+        "take_retry_request",  # ADR-0052: journaled as take-retry-label
     }  # fmt: skip
     assert expected == MUTATING
 

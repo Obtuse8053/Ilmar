@@ -1370,6 +1370,15 @@ class _Run:
             if operation.kind is K.POST_UPDATE and operation.status in _UNFINISHED:
                 step = operation.key.split(":", 3)[3]
                 effects.settle_post(execution, self.lease, step=step)
+            if operation.kind is K.TAKE_RETRY_LABEL and operation.status in _UNFINISHED:
+                # Interrupted (ADR-0052 §2): a label still there is taken now.
+                record = blocked.retry_record(
+                    execution, now=self.w.clock(), instance=self.w.components.instance_id,
+                    epoch=effects.fence.epoch,
+                )  # fmt: skip
+                effects.take_retry_label(
+                    execution, self.lease, step=operation.key.split(":", 3)[3], record=record
+                )
         self.sweep_sandboxes()
         # ADR-0042: a quarantined resource a person has resolved no longer holds it.
         quarantined = unresolved(self.store, self.id)
@@ -1402,7 +1411,13 @@ class _Run:
                     "pushed; a maintainer must resolve this task.",
                 )
                 return WorkerResult(self.id, Outcome.FAILED, reason, code="protected-path")
-            self.note(execution, "failed", f"Ilmar could not complete this: {reason}")
+            label = self.w.components.task_provider.retry_label
+            self.note(
+                execution,
+                "failed",
+                f"Ilmar could not complete this: {reason}\n\n"
+                f"To have it tried again, add the label `{label}`.",
+            )
             effects.release(self.current(), self.lease, step="failed")  # repeatable
             code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED)
             return WorkerResult(self.id, Outcome.FAILED, reason, code=code)

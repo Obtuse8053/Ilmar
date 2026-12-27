@@ -73,6 +73,10 @@ class TaskProviderContract:
         """Make listing the claim label fail as a 5xx or a rate limit would."""
         raise NotImplementedError
 
+    def add_retry_label(self, provider: TaskProvider, task: Task) -> None:
+        """A person adds the retry label (ADR-0052)."""
+        raise NotImplementedError
+
     @pytest.fixture
     def provider(self) -> TaskProvider:
         return self.make_provider()
@@ -115,6 +119,35 @@ class TaskProviderContract:
         self.claim_as_other(provider, task)
         provider.release(task.ref)
         assert provider.claim(task.ref).outcome is ClaimOutcome.CLAIMED_BY_OTHER
+
+    def test_a_retry_label_is_listed_taken_once_and_gone(self, provider: TaskProvider) -> None:
+        task = self._first(provider)
+        assert not task.retry_requested
+        assert provider.take_retry_request(task.ref) is None
+        self.add_retry_label(provider, task)
+        listed = {t.ref: t for t in provider.list_eligible()}
+        assert listed[task.ref].retry_requested
+        taken = provider.take_retry_request(task.ref)
+        assert taken is not None
+        assert taken.label == provider.retry_label
+        assert provider.take_retry_request(task.ref) is None
+        assert not any(t.retry_requested for t in provider.list_eligible())
+
+    def test_claiming_removes_the_retry_label(self, provider: TaskProvider) -> None:
+        task = self._first(provider)
+        self.add_retry_label(provider, task)
+        provider.claim(task.ref)
+        provider.release(task.ref)
+        assert not any(t.retry_requested for t in provider.list_eligible())
+
+    @pytest.mark.parametrize("what", ["close", "unlabel", "exclude", "assign", "other-instance"])
+    def test_no_retry_is_taken_from_an_ineligible_task(
+        self, provider: TaskProvider, what: str
+    ) -> None:
+        task = self._first(provider)
+        self.add_retry_label(provider, task)
+        self.change(provider, task, what)
+        assert provider.take_retry_request(task.ref) is None
 
     def test_post_update_is_accepted(self, provider: TaskProvider) -> None:
         task = self._first(provider)

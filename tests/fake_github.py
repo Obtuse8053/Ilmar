@@ -57,6 +57,7 @@ class FakeGitHub:
         self.comments: dict[int, list[dict[str, Any]]] = {}
         self.requests: list[HttpRequest] = []
         self.labels_created: set[str] = set()
+        self.label_events: dict[int, list[dict[str, Any]]] = {}
         self._comment_ids = itertools.count(1000)
         self.before: list[Callable[[HttpRequest], None]] = []
         self.pulls: dict[int, dict[str, Any]] = {}
@@ -177,6 +178,8 @@ class FakeGitHub:
             if method == "GET" and issue is not None:
                 return _json(200, issue.as_json(self.repository))
             return _json(404, {"message": "Not Found"})
+        if match := re.fullmatch(r"/issues/(\d+)/events", path):
+            return self._page(self.label_events.get(int(match.group(1)), []), query, full_url)
         if match := re.fullmatch(r"/issues/(\d+)/comments", path):
             number = int(match.group(1))
             if number not in self.issues:

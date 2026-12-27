@@ -71,6 +71,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     TaskRef,
 )
 from ilmar.domain.verification import EvidenceRecord, Verdict
@@ -244,6 +245,35 @@ class Effects:
             return {}
 
         self._journal.perform(K.RELEASE_TASK, execution, effect, lease=lease, step=step)
+
+    def take_retry_label(
+        self,
+        execution: Execution,
+        lease: ExecutionLease,
+        *,
+        step: str,
+        record: Callable[[RetryRequest], Commit],
+    ) -> None:
+        """Take the retry label off a failed execution's task (ADR-0052). What
+        ``record`` returns for it is committed together with the success."""
+
+        def effect() -> Mapping[str, str]:
+            request = self._c.task_provider.take_retry_request(execution.task)
+            if request is None:
+                return {}
+            return {"label": request.label, "by": request.by or ""}
+
+        def after(result: Mapping[str, str]) -> Commit:
+            if not result:
+                return Commit()
+            return record(RetryRequest(result["label"], result["by"] or None))
+
+        # Definitive: nothing is recorded either way (ADR-0052 §2). The label is
+        # still there, or the request is lost and the person adds it again.
+        self._journal.perform(
+            K.TAKE_RETRY_LABEL, execution, effect, lease=lease, step=step, after=after,
+            definitive=(ProviderError,),
+        )  # fmt: skip
 
     def release_pinned(
         self, execution: Execution, lease: ExecutionLease, *, step: str

@@ -53,6 +53,12 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-27: **A retry label for failed tasks (#225, ADR-0052):** `ilmar:retry`
+  on an open, ready issue whose last execution failed gives one new execution.
+  Ilmar removes the label first (journaled as `take-retry-label`) and records the
+  release with who added it. The note on a failed task names the label. Blocked,
+  cancelled and published tasks are not touched. An older Ilmar cannot read a
+  store in which a retry was recorded.
 - 2026-12-27: **The input estimate starts from the last bill (#223, ADR-0051):** a
   request that continues an earlier one reserves what that one was billed plus
   what was added, never more than the byte estimate. The attempt's spend record

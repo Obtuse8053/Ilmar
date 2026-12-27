@@ -83,6 +83,9 @@ class OperationKind(enum.Enum):
     """Re-adds the claim label beside one recorded claim object (ADR-0026 §5)."""
     RELEASE_ORPHAN_CLAIM = "release-orphan-claim"
     """Removes one recorded orphaned claim object; instance-scoped (ADR-0026 §5)."""
+    TAKE_RETRY_LABEL = "take-retry-label"
+    """Removes a failed task's retry label; its success records the release the
+    label asked for (ADR-0052)."""
     CLEAR_STRAY_LABEL = "clear-stray-label"
     """Removes Ilmar's claim label where nothing claims the task; instance-scoped
     (ADR-0027 §1)."""
@@ -108,6 +111,7 @@ _REPEATABLE = frozenset(
         OperationKind.RESTORE_CLAIM_LABEL,  # targeted, adds one label (ADR-0026 §5)
         OperationKind.RELEASE_ORPHAN_CLAIM,  # targeted, rechecks before deleting
         OperationKind.CLEAR_STRAY_LABEL,  # re-reads, removes one label (ADR-0027)
+        OperationKind.TAKE_RETRY_LABEL,  # re-reads; a label already gone takes nothing
     }
 )
 

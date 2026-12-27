@@ -45,6 +45,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     Standing,
     Task,
     TaskRef,
@@ -117,6 +118,8 @@ class FakeTaskProvider:
         self._ids = itertools.count(1)
         self._tokens = itertools.count(1)
         self.writes: list[tuple[str, str, str]] = []  # (what, task, claim object or "")
+        self.retry_labels: dict[TaskRef, str | None] = {}  # who added it
+        self.retry_stuck: set[TaskRef] = set()  # the label cannot be removed
         self.standing_reads: list[TaskRef] = []
         self.unreadable: set[TaskRef] = set()  # standing raises: an uncertain read
         self.lagging: dict[TaskRef, int] = {}  # reads that do not see our claims yet
@@ -147,6 +150,9 @@ class FakeTaskProvider:
 
     def refs(self) -> tuple[TaskRef, ...]:
         return tuple(self._tasks)
+
+    def add_retry_label(self, ref: TaskRef, by: str | None = "maintainer") -> None:
+        self.retry_labels[ref] = by
 
     def claim_as(self, ref: TaskRef, worker: str, *, author: str | None = None) -> FakeClaim:
         """A claim object written by someone else (``author``, by default ``worker``)."""
@@ -199,7 +205,7 @@ class FakeTaskProvider:
 
     def list_eligible(self) -> Sequence[Task]:
         return tuple(
-            t.task
+            dataclasses.replace(t.task, retry_requested=ref in self.retry_labels)
             for ref, t in self._tasks.items()
             if t.open and not t.gone and t.eligible and not t.excluded and not self._human(t)
             and not t.label and not self._seen(ref, t)
@@ -208,6 +214,25 @@ class FakeTaskProvider:
     def get(self, ref: TaskRef) -> Task | None:
         tracked = self._tasks.get(ref)
         return None if tracked is None or tracked.gone else tracked.task
+
+    @property
+    def retry_label(self) -> str:
+        return "ilmar:retry"
+
+    def take_retry_request(self, ref: TaskRef) -> RetryRequest | None:
+        if ref not in self.retry_labels or ref not in {t.ref for t in self.list_eligible()}:
+            return None
+        by = self.retry_labels[ref]
+        self._drop_retry_label(ref)
+        return RetryRequest(self.retry_label, by)
+
+    def _drop_retry_label(self, ref: TaskRef) -> None:
+        if ref not in self.retry_labels:
+            return
+        if ref in self.retry_stuck:
+            raise ProviderError("the retry label could not be removed")
+        self._write("remove-retry-label", ref)
+        del self.retry_labels[ref]
 
     def claim(self, ref: TaskRef) -> Claim:
         tracked = self._tasks.get(ref)
@@ -218,6 +243,7 @@ class FakeTaskProvider:
         if self._human(tracked) or len(own) != len(seen):
             return Claim(ClaimOutcome.CLAIMED_BY_OTHER)
         if own:
+            self._drop_retry_label(ref)
             self._write("label", ref)
             tracked.label = True
             return Claim(ClaimOutcome.CLAIMED, own[0].token, own[0].object_id)
@@ -225,6 +251,7 @@ class FakeTaskProvider:
             return Claim(ClaimOutcome.CLAIMED_BY_OTHER)
         if not tracked.eligible or tracked.excluded:
             return Claim(ClaimOutcome.NOT_ELIGIBLE)
+        self._drop_retry_label(ref)
         claim = FakeClaim(self._object_id(), self._worker, self._token(), self._identity)
         self._write("post-claim", ref, claim.object_id)
         tracked.claims.append(claim)

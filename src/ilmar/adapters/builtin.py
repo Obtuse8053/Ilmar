@@ -112,6 +112,7 @@ def github_tasks(options: Options, context: BuildContext) -> Plan:
     repository = options.string("repository")
     eligible = options.string("eligible_label", "ilmar:ready")
     claimed = options.string("claimed_label", "ilmar:claimed")
+    retry = options.string("retry_label", "ilmar:retry")
     excluded = options.strings("excluded_labels")
     human = options.strings("human_claim_labels")
     skip_assigned = options.boolean("skip_assigned", True)
@@ -122,6 +123,7 @@ def github_tasks(options: Options, context: BuildContext) -> Plan:
         repository=repository,
         eligible_label=eligible,
         claimed_label=claimed,
+        retry_label=retry,
         excluded_labels=excluded,
         human_claim_labels=human,
         bot_login=bot_login,
@@ -135,6 +137,7 @@ def github_tasks(options: Options, context: BuildContext) -> Plan:
             instance_id=context.instance_id,
             eligible_label=eligible,
             claimed_label=claimed,
+            retry_label=retry,
             excluded_labels=excluded,
             human_claim_labels=human,
             skip_assigned=skip_assigned,
