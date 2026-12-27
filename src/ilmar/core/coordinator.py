@@ -682,8 +682,9 @@ class Coordinator:
     # -- choosing work ----------------------------------------------------------------
 
     def _held_back(self) -> tuple[dict[TaskRef, list[Execution]], set[TaskRef]]:
-        """The tasks not to be picked: those with failed executions a person could
-        release with the retry label, by task; and those something else holds back."""
+        """The tasks not to be picked: those with unreleased failed executions, by
+        task; and those something else holds back. Whether a failed one is blocked
+        is not asked here: that reads its history, and this runs on every pass."""
         done = self._store.list_in_states({S.SUCCEEDED, S.FAILED})
         released = blocked.released(self._store, [e for e in done if e.state is S.FAILED])
         # A FAILED execution a person released no longer finishes its task
@@ -691,11 +692,7 @@ class Coordinator:
         failed: dict[TaskRef, list[Execution]] = {}
         otherwise = {e.task for e in done if e.state is S.SUCCEEDED}
         for execution in done:
-            if execution.state is not S.FAILED or execution.id in released:
-                continue
-            if blocked.failed_for_protected_path(self._store, execution):
-                otherwise.add(execution.task)  # only ``blocked release`` decides these
-            else:
+            if execution.state is S.FAILED and execution.id not in released:
                 failed.setdefault(execution.task, []).append(execution)
         terminal = self._store.list_in_states({s for s in ExecutionState if s.is_terminal})
         otherwise |= {e.task for e in terminal if needs_attention(self._store, e)}
@@ -722,6 +719,8 @@ class Coordinator:
                 continue
             if self._store.active_for_task(ref) is not None:
                 continue
+            if any(blocked.failed_for_protected_path(self._store, e) for e in failed[ref]):
+                continue  # only ``blocked release`` decides these
             execution = max(failed[ref], key=lambda e: (e.created_at, e.id))
             record = blocked.retry_record(
                 execution, now=self._clock(), instance=self._c.instance_id,

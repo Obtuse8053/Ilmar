@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-27: **A pass no longer reads every failed task's history (#225):** the
+  retry label made each pass do that, so its cost grew with history. The long
+  soak (`ILMAR_SOAK_LONG=200`) showed it; the short one CI runs did not.
 - 2026-12-27: **A retry label for failed tasks (#225, ADR-0052):** `ilmar:retry`
   on an open, ready issue whose last execution failed gives one new execution.
   Ilmar removes the label first (journaled as `take-retry-label`) and records the
