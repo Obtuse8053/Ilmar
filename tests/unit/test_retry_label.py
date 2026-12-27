@@ -8,8 +8,10 @@ from pathlib import Path
 import pytest
 
 from coordinator_support import Setup, make_setup, task
+from ilmar.core import blocked
 from ilmar.domain.agent import AgentOutcome
 from ilmar.domain.events import EventType
+from ilmar.domain.execution import Execution
 from ilmar.domain.execution import ExecutionState as S
 from ilmar.domain.ledger import OperationKind as K
 from ilmar.domain.ledger import OperationStatus
@@ -129,3 +131,19 @@ def test_an_interrupted_removal_is_finished_by_the_next_pass(
     ]
     assert taken == [OperationStatus.SUCCEEDED]
     assert states(setup) == [S.FAILED, S.SUCCEEDED]
+
+
+def test_a_pass_without_the_label_reads_no_failed_execution_history(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cost of a pass must not grow with the number of failed tasks (ADR-0045)."""
+    failed(setup)
+    asked: list[str] = []
+
+    def reading(store: object, execution: Execution) -> bool:
+        asked.append(execution.id)
+        return False
+
+    monkeypatch.setattr(blocked, "failed_for_protected_path", reading)
+    setup.coordinator().run_once()
+    assert asked == []
