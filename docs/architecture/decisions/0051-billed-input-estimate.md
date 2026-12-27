@@ -1,6 +1,6 @@
 # ADR-0051: Estimate a request's input from the last billed request
 
-- Status: Proposed
+- Status: Accepted (2026-12-27, maintainer approval on PR #224)
 - Date: 2026-12-27
 - Sources: [Anthropic, rate limits](https://platform.claude.com/docs/en/api/rate-limits)
   for what a usage report's input fields add up to, and
@@ -43,8 +43,6 @@ reply and some tool results added.
    is estimated by bytes.
 
 ## Decision
-
-Proposed, not in force until the maintainer accepts it.
 
 ### 1. What is remembered
 

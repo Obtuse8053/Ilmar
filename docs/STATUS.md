@@ -53,8 +53,8 @@ What stays in force:
 
 ## Change log
 
-- 2026-12-27: **Proposed: estimate a request's input from the last bill (#223,
-  ADR-0051):** not accepted and not built. The byte estimate stopped a real run
+- 2026-12-27: **Accepted: estimate a request's input from the last bill (#223,
+  ADR-0051):** accepted by the maintainer, not yet built. The byte estimate stopped a real run
   well below its budget.
 - 2026-12-26: **Clearer agent instructions (#221):** the agent is told that Ilmar
   commits and opens the pull request, to keep the change small, to test what can
