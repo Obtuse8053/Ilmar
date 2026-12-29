@@ -658,9 +658,12 @@ class Effects:
         handle: ContainerHandle,
         request: AgentRequest,
         stop: StopSignal | None = None,
+        stopped: Callable[[], bool] = lambda: False,
     ) -> AgentResult:
         """``stop`` (ADR-0025 §2) ends the run inside this journaled effect exactly as
-        a timeout does; the operation then succeeds with the outcome ``cancelled``."""
+        a timeout does; the operation then succeeds with the outcome ``cancelled``.
+        ``stopped`` says whether Ilmar itself was stopped meanwhile (#238): it is
+        recorded with the outcome, so a later restart judges the run the same."""
 
         def effect() -> Mapping[str, str]:
             outcome = self._c.agent_runner.run(
@@ -670,6 +673,7 @@ class Effects:
                 "outcome": outcome.outcome.value,
                 "exit_code": "" if outcome.exit_code is None else str(outcome.exit_code),
                 "summary": _shortened(outcome.summary),
+                **({"stopped": "process"} if stopped() else {}),
             }
 
         key = operation_key(K.RUN_AGENT, execution.id, execution.attempt)

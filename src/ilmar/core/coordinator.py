@@ -277,7 +277,8 @@ class Coordinator:
         now = self._clock()
         behind = clock_behind(now, self._store.latest_update())
         suspended = self.suspend_if_exhausted(results, now)
-        admitting = behind is None and suspended is None
+        stopping = self._worker.process_stop.is_set()  # #238: nothing new starts
+        admitting = behind is None and suspended is None and not stopping
         full = self._waiting_for_review() if admitting else None
         if full is not None:
             results.append(WorkerResult("admission", Outcome.WAITING, full))

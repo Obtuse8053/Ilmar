@@ -649,3 +649,30 @@ then. This clarifies section 1a; the decision is unchanged.
   overwriting, and it never reports a request it did not see.
 
 The worker's cleanup rules are unchanged.
+
+## Amendments
+
+### A stop of Ilmar's process stops the agent (#238)
+
+Section 2 gave the running call a stop signal for a cancellation and, with
+ADR-0029, for a suspension. A third source sets it: **SIGTERM, SIGINT or SIGHUP
+to Ilmar's process while an agent runs**. The sandbox has its own cgroup, so
+without this it outlives Ilmar and goes on making paid requests.
+
+- **Heard only while an agent runs** and its sandbox is removed. At any other
+  time the signals do what they did before. A signal the process ignores stays
+  ignored, and the loop's own handler still hears it (ADR-0030 §3).
+- **The run ends as on any stop:** the sandbox is stopped, its spend settled
+  (ADR-0039) and nothing frozen.
+- **The attempt is `interrupted`**, as after a crash: retried if attempts
+  remain. The run's record says that Ilmar was stopped, so a restart judges it
+  the same way. A run that ended `failed` counts as interrupted too, because a
+  service manager signals the Podman client together with Ilmar. A person's
+  cancellation still wins, and a run that completed is kept.
+- **Nothing new starts** in that process: no claim and no attempt.
+- **Not covered:** SIGKILL, a power cut and the out-of-memory killer. The
+  sandbox's lifetime (ADR-0029 §1) and recovery at the next start remain.
+- **A service manager** must allow the cleanup to finish: systemd's default of
+  90 seconds before SIGKILL is left as it is.
+
+Approved by the maintainer on 2026-12-29 (#PRNUMBER).

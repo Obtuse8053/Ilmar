@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29 (#238): stopping Ilmar's process (SIGTERM, SIGINT, SIGHUP) now stops
+  the running agent, settles its spend and records the attempt as interrupted.
+  Before, the agent went on working and paying.
 - 2026-12-29: **The merge rule reports what it would merge (#98, ADR-0053):**
   `.github/merge_rule.py`, run every hour by `merge-rule.yml` with read-only
   permissions. It merges nothing. Turning merging on is a separate change.

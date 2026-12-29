@@ -29,6 +29,7 @@ from pathlib import Path
 
 import pytest
 
+from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.core.coordinator import Coordinator
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.lifetimes import SANDBOX_GRACE_SECONDS
@@ -183,3 +184,38 @@ def test_a_sigkilled_coordinator_leaves_no_sandbox_running(tmp_path: Path) -> No
     agent = FixingAgent()
     assert recover(tmp, agent) is ExecutionState.SUCCEEDED
     assert agent.containers == [container_name(INSTANCE, "e1", 2)]
+
+
+def children(pid: int) -> list[int]:
+    """Every process below ``pid``: what a ``systemctl stop`` signals with it."""
+    found: list[int] = []
+    for task_dir in Path(f"/proc/{pid}/task").glob("*"):
+        for child in (task_dir / "children").read_text().split():
+            found += [int(child), *children(int(child))]
+    return found
+
+
+def test_a_stopped_coordinator_takes_its_agent_with_it(tmp_path: Path) -> None:
+    """SIGTERM, to the coordinator and its Podman clients as systemd sends it:
+    the sandbox is gone when the process ends, and the attempt is retried (#238)."""
+    tmp = tmp_path.resolve()
+    WorkspaceLayout.under(tmp / "state").workspaces_root.mkdir(parents=True)
+    child, name = start_coordinator(tmp)
+    try:
+        time.sleep(3)  # the command runs inside the sandbox
+        for pid in [child.pid, *children(child.pid)]:
+            os.kill(pid, signal.SIGTERM)
+        output, _ = child.communicate(timeout=120)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    assert child.returncode == 0, output.decode(errors="replace")
+    assert state(name) is None, "the sandbox outlived the stopped coordinator"
+    store = SQLiteExecutionStore(tmp / "executions.sqlite3")
+    stopped = store.get("e1")
+    assert stopped is not None
+    assert (stopped.state, stopped.attempt) == (ExecutionState.RETRY_WAIT, 1)
+    store.close()
+    time.sleep(BACKOFF.base_seconds + 1)
+    assert recover(tmp, FixingAgent()) is ExecutionState.SUCCEEDED

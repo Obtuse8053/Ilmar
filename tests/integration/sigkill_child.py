@@ -12,6 +12,8 @@ Usage: ``python sigkill_child.py <state dir> <execution_wall_seconds>``.
 
 from __future__ import annotations
 
+import copyreg
+import itertools
 import logging
 import pickle
 import sys
@@ -26,7 +28,7 @@ from ilmar.core.coordinator import Coordinator
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
 from ilmar.core.state_machine import RetryBackoff
-from ilmar.domain.agent import AgentRequest, AgentResult
+from ilmar.domain.agent import AgentOutcome, AgentRequest, AgentResult
 from ilmar.domain.verification import VerificationCommand, VerificationPolicy
 from ilmar.domain.workspace import ContainerHandle, NetworkPolicy, StopSignal
 from ilmar.ports.container_runtime import ContainerRuntime
@@ -37,6 +39,10 @@ from integration.podman_support import IMAGE, PROXY_IMAGE
 INSTANCE = "it-kill"
 BACKOFF = RetryBackoff(5.0, 5.0)
 MARKER = "AGENT-RUNNING"
+
+
+# Python 3.14 no longer pickles itertools.count, which the fakes count their ids with.
+copyreg.pickle(itertools.count, lambda count: (itertools.count, (next(count),)))
 
 
 def utc_now() -> datetime:
@@ -99,8 +105,10 @@ class HangingAgent:
         # The claim and checkout are done: keep what GitHub would remember.
         world_path(self.tmp).write_bytes(pickle.dumps(self.world))
         print(f"{MARKER} {container.name}", flush=True)
-        runtime.run(container, ["sh", "-c", "sleep 600"], timeout_seconds=600, stop=stop)
-        raise AssertionError("the test kills this process before the command ends")
+        done = runtime.run(container, ["sh", "-c", "sleep 600"], timeout_seconds=600, stop=stop)
+        # Reached only when the process was asked to stop (#238): SIGKILL never is.
+        outcome = AgentOutcome.CANCELLED if done.cancelled else AgentOutcome.FAILED
+        return AgentResult(outcome, "stopped", None)
 
 
 def main(tmp: Path, wall: float) -> None:

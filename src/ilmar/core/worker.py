@@ -56,6 +56,7 @@ from ilmar.core.effects import (
 from ilmar.core.event_context import failure_code
 from ilmar.core.naming import branch_name, container_name
 from ilmar.core.ownership import ExecutionLease, ExecutionLeases
+from ilmar.core.process_stop import ProcessStop
 from ilmar.core.quarantine import unresolved
 from ilmar.core.safe_fs import directory_identity
 from ilmar.core.state_machine import ExecutionStateMachine, RetryBackoff, attempt_wait_reason
@@ -225,6 +226,8 @@ class ExecutionWorker:
         self.stall_timeout = stall_timeout_seconds
         self.budget = budget
         self.kill_switch = kill_switch
+        self.process_stop = ProcessStop()
+        """Heard while an agent runs: a stopped Ilmar leaves no agent behind (#238)."""
         self.new_token = new_token
         self.watch_interval = watch_interval_seconds
         self.cancellations = Cancellations(
@@ -409,6 +412,8 @@ class _Run:
         current = self.current()
         if target is S.PROVISIONING and self.w.kill_switch():
             self.suspend_for_kill_switch()  # ADR-0029 §4: before each container start
+        if target is S.PROVISIONING and self.w.process_stop.is_set():
+            raise _Waiting("Ilmar is stopping")  # nothing written
         # Starting an attempt admits new work: its time is the clock's own, never
         # raised to the execution's last update, so the store can refuse it if the
         # clock stepped back (ADR-0028 §3). Every other move keeps time monotonic.
@@ -817,6 +822,12 @@ class _Run:
             run.result.get("summary", ""),
             int(run.result["exit_code"]) if run.result.get("exit_code") else None,
         )
+        if run.result.get("stopped") and result.outcome in (
+            AgentOutcome.CANCELLED,
+            AgentOutcome.FAILED,  # its command ended by the same signal
+        ):
+            self.cancel_point(tracker=True)  # a person's cancellation still wins
+            raise TransientError("Ilmar was stopped while the agent ran", code="interrupted")
         if result.outcome is AgentOutcome.TIMED_OUT:
             raise TransientError("the agent timed out", code="agent-timed-out")
         if result.outcome is AgentOutcome.STALLED:  # ADR-0035 §3: retried after backoff
@@ -873,27 +884,29 @@ class _Run:
         )
         watcher = Watcher(self.w.cancellations.read, self.id, interval=self.w.watch_interval,
                           suspended=self.suspension_reason)  # fmt: skip
-        try:
-            self.cancel_point()  # a started sandbox is removed; the agent never runs
-            with watcher:  # writes nothing; sets the stop signal for a valid request only
-                effects.run_agent(self.current(), self.lease, handle=handle,
-                                  request=self.request(), stop=watcher.signal)  # fmt: skip
-        finally:
-            sandbox = self.row(execution, ResourceKind.CONTAINER, name)
-            if sandbox is not None:  # ADR-0039: settled (quiesced, then read) first
-                self.remove_attempt_sandbox(sandbox)
-            if watcher.request is not None:  # recorded as validated, right after the run
-                self.apply_inbox(validated=watcher.request)
-            elif watcher.suspended_by == SuspensionReason.KILL_SWITCH.value:
-                self.record_kill_switch()  # durable before the attempt is ended
-            elif watcher.suspended_by == SUSPENSION_CHECK_FAILED:
-                # #122 review: the whole instance is suspended, durably, before the
-                # attempt is ended; it is preserved for a retry after resume.
-                self.watch_failure = type(watcher.check_error).__name__
-                self.record_suspension(
-                    SuspensionReason.SUSPENSION_CHECK_FAILED,
-                    f"the suspension check failed while an agent ran ({self.watch_failure})",
-                )
+        with self.w.process_stop.listening(watcher.signal):
+            try:
+                self.cancel_point()  # a started sandbox is removed; the agent never runs
+                with watcher:  # writes nothing; sets the stop signal for a valid request only
+                    effects.run_agent(self.current(), self.lease, handle=handle,
+                                      request=self.request(), stop=watcher.signal,
+                                      stopped=self.w.process_stop.is_set)  # fmt: skip
+            finally:
+                sandbox = self.row(execution, ResourceKind.CONTAINER, name)
+                if sandbox is not None:  # ADR-0039: settled (quiesced, then read) first
+                    self.remove_attempt_sandbox(sandbox)
+                if watcher.request is not None:  # recorded as validated, right after the run
+                    self.apply_inbox(validated=watcher.request)
+                elif watcher.suspended_by == SuspensionReason.KILL_SWITCH.value:
+                    self.record_kill_switch()  # durable before the attempt is ended
+                elif watcher.suspended_by == SUSPENSION_CHECK_FAILED:
+                    # #122 review: the whole instance is suspended, durably, before the
+                    # attempt is ended; it is preserved for a retry after resume.
+                    self.watch_failure = type(watcher.check_error).__name__
+                    self.record_suspension(
+                        SuspensionReason.SUSPENSION_CHECK_FAILED,
+                        f"the suspension check failed while an agent ran ({self.watch_failure})",
+                    )
 
     def freeze(self, execution: Execution, name: str) -> None:
         sandbox = self.row(execution, ResourceKind.CONTAINER, name)
