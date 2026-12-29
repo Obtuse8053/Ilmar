@@ -352,3 +352,21 @@ These are shared by every adapter and tested in the contract suites:
   verified list is then updated through the process of §2.
 - A second agent runner is added. Its progress signal then needs its own
   definition under this port.
+
+## Amendments
+
+### 2026-12-29: a rejected line says why (#232)
+
+Approved by the maintainer on 2026-12-29 (#235).
+
+§4 keeps "a kind and a line number", and §6 lets error texts quote only those.
+That left a rejected run with nothing to act on: the line is gone, so nobody can
+tell what Claude Code sent. A `malformed-event` now also says what is wrong with
+the line, from a fixed set: not UTF-8 JSON, not an object, no type, a subtype
+that is not a string, or an unknown type.
+
+This amends §4 and §6 in one respect: an unknown type is **named** if it is at
+most 40 lower case letters and underscores. That is a piece of the line. The
+pattern admits no digit, hyphen or space, so it cannot carry a key or a
+sentence, and the runner still redacts the text. Nothing else of the line is
+kept or shown.

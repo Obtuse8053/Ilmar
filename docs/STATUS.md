@@ -56,6 +56,8 @@ What stays in force:
 - 2026-12-29: **The merge rule reports what it would merge (#98, ADR-0053):**
   `.github/merge_rule.py`, run every hour by `merge-rule.yml` with read-only
   permissions. It merges nothing. Turning merging on is a separate change.
+- 2026-12-29: **A rejected agent stream says why (#232):** not JSON, not an
+  object, no type, or the unknown type's name (amends ADR-0035).
 - 2026-12-29: **A run ended early keeps its spend record (#231):** a timeout,
   stop, stall or rejected stream removed the model gateway with the agent, so
   the spend could not be read and new work was suspended. The gateway now stays

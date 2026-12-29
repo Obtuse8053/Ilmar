@@ -108,7 +108,8 @@ def test_a_malformed_middle_fails_the_run_despite_a_valid_result(bad: str, kind:
     validator = run(lines(*events))
     assert validator.rejection == Rejection(kind, middle + 2)
     assert validator.result is None
-    assert str(validator.rejection) == f"malformed stream: {kind.value} at line {middle + 2}"
+    said = f"malformed stream: {kind.value} at line {middle + 2}"
+    assert str(validator.rejection).startswith(said)
 
 
 def test_invalid_utf8_is_malformed() -> None:
@@ -345,3 +346,29 @@ def test_there_is_a_fixture_for_rate_limit_after_the_result() -> None:
     assert any(
         e["type"] == "rate_limit_event" and e["after_result"] for f in fixtures for e in f["events"]
     )
+
+
+SECRET = "sk-ant-api03-AbC123_must-never-appear"
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (SECRET, "not UTF-8 JSON"),
+        (f'{{"type": "assistant", "x": NaN, "y": "{SECRET}"}}', "not UTF-8 JSON"),
+        (f'["{SECRET}"]', "not an object"),
+        (f'{{"text": "{SECRET}"}}', "no type"),
+        (f'{{"type": "assistant", "subtype": ["{SECRET}"]}}', "subtype is not a string"),
+        (f'{{"type": "tool_progress", "text": "{SECRET}"}}', "unknown type tool_progress"),
+        (f'{{"type": "{SECRET}"}}', "unknown type"),
+        ('{"type": "Has Spaces"}', "unknown type"),
+        ('{"type": "digits9"}', "unknown type"),
+        (f'{{"type": "{"a" * 41}"}}', "unknown type"),
+    ],
+)
+def test_a_malformed_line_says_why_and_nothing_else_of_it(line: str, why: str) -> None:
+    """What to fix must be knowable without the line being kept (#232)."""
+    rejected = rejection(lines(INIT, line, SUCCESS_RESULT))
+    assert rejected is not None
+    assert str(rejected) == f"malformed stream: malformed-event at line 2: {why}"
+    assert SECRET not in repr(rejected)
