@@ -53,9 +53,10 @@ What stays in force:
 
 ## Change log
 
-- 2026-12-29 (#238): stopping Ilmar's process (SIGTERM, SIGINT, SIGHUP) now stops
-  the running agent, settles its spend and records the attempt as interrupted.
-  Before, the agent went on working and paying.
+- 2026-12-29 (#238): stopping `ilmar run --once` (SIGTERM, SIGINT, SIGHUP) now
+  stops the running agent, settles its spend and records the attempt as
+  interrupted. Before, the agent went on working and paying. The loop still
+  finishes its pass first.
 - 2026-12-29: **An install script with rollback (#97, ADR-0053):**
   `deploy/ilmar_install.py` installs the new `main` on a running Ilmar and puts
   the previous version back if it does not start. Off until the maintainer

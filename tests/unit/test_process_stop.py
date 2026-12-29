@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Stopping Ilmar's process stops the agent it started (#238).
 
-* SIGTERM, SIGINT or SIGHUP while an agent runs sets the agent's stop signal.
+* SIGTERM, SIGINT or SIGHUP while an agent runs sets the agent's stop signal,
+  unless the program handles that signal itself (the loop: finish first).
 * The attempt is interrupted: nothing is frozen, it is retried like a crash, and
   the same process starts nothing new.
 * A person's cancellation still wins, and a finished run is still a finished run.
@@ -68,15 +69,12 @@ class StoppedAgent:
 
 
 @pytest.fixture(autouse=True)
-def program_handlers() -> Iterator[list[int]]:
-    """The signals the program itself hears, so no test ends the test process."""
-    heard: list[int] = []
-
-    def handler(number: int, frame: FrameType | None) -> None:
-        heard.append(number)
-
-    before = {number: signal.signal(number, handler) for number in SIGNALS}
-    yield heard
+def as_a_new_process() -> Iterator[None]:
+    """Every signal as a new process has it, and put back afterwards."""
+    fresh = dict.fromkeys(SIGNALS, signal.SIG_DFL)
+    fresh[signal.SIGINT] = signal.default_int_handler  # type: ignore[assignment]
+    before = {number: signal.signal(number, handler) for number, handler in fresh.items()}
+    yield
     for number, previous in before.items():
         signal.signal(number, previous)
 
@@ -124,10 +122,21 @@ def test_a_stop_during_an_agent_run_interrupts_the_attempt(
     assert setup.store.get("e2") is None
 
 
-def test_the_program_still_hears_the_signal(setup: Setup, program_handlers: list[int]) -> None:
-    run_stopped(setup, signal.SIGTERM, AgentOutcome.CANCELLED)
+def test_a_signal_the_program_handles_keeps_its_meaning(setup: Setup) -> None:
+    """The loop, and the install script that signals it: the work is finished."""
+    heard: list[int] = []
+
+    def finish_first(number: int, frame: FrameType | None) -> None:
+        heard.append(number)
+
+    signal.signal(signal.SIGTERM, finish_first)
+    agent = run_stopped(setup, signal.SIGTERM, AgentOutcome.COMPLETED)
     setup.coordinator().run_once()
-    assert program_handlers == [signal.SIGTERM]  # the loop learns that it must stop
+    assert heard == [signal.SIGTERM]
+    assert not agent.heard  # the agent was left to work
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert execution.state is S.SUCCEEDED
 
 
 def test_a_persons_cancellation_wins(setup: Setup) -> None:
@@ -151,7 +160,7 @@ def test_a_run_that_finished_anyway_is_kept(setup: Setup) -> None:
 
 
 def test_an_ignored_signal_stays_ignored() -> None:
-    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # as under nohup; the fixture restores it
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)  # as under nohup
     stop, agent = ProcessStop(), threading.Event()
     with stop.listening(agent):
         signal.raise_signal(signal.SIGHUP)
@@ -160,7 +169,6 @@ def test_an_ignored_signal_stays_ignored() -> None:
 
 
 def test_an_interrupt_does_not_raise_inside_the_run() -> None:
-    signal.signal(signal.SIGINT, signal.default_int_handler)
     stop, agent = ProcessStop(), threading.Event()
     with stop.listening(agent):
         signal.raise_signal(signal.SIGINT)

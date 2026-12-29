@@ -659,9 +659,10 @@ ADR-0029, for a suspension. A third source sets it: **SIGTERM, SIGINT or SIGHUP
 to Ilmar's process while an agent runs**. The sandbox has its own cgroup, so
 without this it outlives Ilmar and goes on making paid requests.
 
-- **Heard only while an agent runs** and its sandbox is removed. At any other
-  time the signals do what they did before. A signal the process ignores stays
-  ignored, and the loop's own handler still hears it (ADR-0030 §3).
+- **Heard only while an agent runs** and its sandbox is removed, and only where
+  the signal would have ended the process. A signal the program handles keeps
+  its meaning: the loop still finishes its pass on SIGTERM and SIGINT
+  (ADR-0030 §3, ADR-0053's install script). An ignored signal stays ignored.
 - **The run ends as on any stop:** the sandbox is stopped, its spend settled
   (ADR-0039) and nothing frozen.
 - **The attempt is `interrupted`**, as after a crash: retried if attempts

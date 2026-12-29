@@ -2,11 +2,13 @@
 """A request to stop this Ilmar process, heard while an agent runs (#238).
 
 An agent's sandbox has its own cgroup: it outlives the Ilmar that started it and
-goes on making paid requests. So while an agent runs, SIGTERM, SIGINT and SIGHUP
-do not end Ilmar at once. They end the agent, its spend is settled, the attempt
-is recorded as interrupted, and nothing new starts. At any other time the
-signals do what they did before. SIGKILL cannot be heard: the sandbox's lifetime
-(ADR-0029 §1) and recovery at the next start cover that.
+goes on making paid requests. So while an agent runs, a SIGTERM, SIGINT or
+SIGHUP that would end Ilmar at once ends the agent instead: its spend is
+settled, the attempt is recorded as interrupted, and nothing new starts. A
+signal the program handles itself keeps its meaning: for the loop, finish the
+current pass first (ADR-0030 §3, which the install script relies on). At any
+other time the signals do what they did before. SIGKILL cannot be heard: the
+sandbox's lifetime (ADR-0029 §1) and recovery at the next start cover that.
 """
 
 from __future__ import annotations
@@ -32,30 +34,27 @@ class ProcessStop:
 
     @contextmanager
     def listening(self, agent: threading.Event) -> Iterator[None]:
-        """A signal sets ``agent``, the running agent's stop signal. A signal the
-        process ignores (under ``nohup``) stays ignored, and a handler of the
-        program's own (the loop's: stop after this pass) still hears it. Only
-        the main thread can listen; elsewhere this does nothing."""
+        """A signal sets ``agent``, the running agent's stop signal. Only a signal
+        that would end the process is taken: one the program handles or ignores
+        (under ``nohup``) is left alone. Only the main thread can listen;
+        elsewhere this does nothing."""
         if threading.current_thread() is not threading.main_thread():
             yield
             return
         if self._heard:
             agent.set()
+        fatal = (signal.SIG_DFL, signal.default_int_handler)
         before = {number: signal.getsignal(number) for number in SIGNALS}
+        taken = {number: handler for number, handler in before.items() if handler in fatal}
 
         def heard(number: int, frame: FrameType | None) -> None:
             self._heard = True
             agent.set()
-            previous = before[signal.Signals(number)]
-            # Python's own SIGINT handler raises KeyboardInterrupt: not passed on.
-            if callable(previous) and previous is not signal.default_int_handler:
-                previous(number, frame)
 
-        replaced = [n for n, handler in before.items() if handler not in (signal.SIG_IGN, None)]
-        for number in replaced:
+        for number in taken:
             signal.signal(number, heard)
         try:
             yield
         finally:
-            for number in replaced:
-                signal.signal(number, before[number])
+            for number, handler in taken.items():
+                signal.signal(number, handler)
