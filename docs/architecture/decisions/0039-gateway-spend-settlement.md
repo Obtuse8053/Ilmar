@@ -207,6 +207,8 @@ the attempt is settled as uncertain.
 
 ### 2026-12-29: a run the runtime ends early keeps its gateway (#231)
 
+Approved by the maintainer on 2026-12-29 (#233).
+
 §4 names the worker's removal paths. It missed one in the runtime: `run` itself
 removes a sandbox whose command timed out, was stopped, stalled or had its
 output rejected (ADR-0014, ADR-0025 §2, ADR-0035). It removed the gateway too,
