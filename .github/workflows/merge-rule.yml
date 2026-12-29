@@ -1,11 +1,11 @@
-name: Merge rule (report only)
+name: Merge rule
 
-# ADR-0053 §1 (#98): says which open pull requests the rule would merge, and why
-# the others wait. It merges nothing: every permission below is read-only. Turning
-# merging on is a separate change that the maintainer approves.
+# ADR-0053 §1 (#98): merges Ilmar's routine pull requests, and says why the others
+# wait. **Merging is off** unless the repository variable ILMAR_MERGE is "on"
+# (docs/operations/merging.md). Off, only the first job runs, and it can only read.
 #
-# It runs the rule from main and reads pull requests through the API only. No code
-# from a pull request is checked out or run. The report is in the run's summary.
+# Both jobs run the rule from main and read pull requests through the API only. No
+# code from a pull request is checked out or run. The report is in the run's summary.
 
 on:
   schedule:
@@ -21,7 +21,7 @@ concurrency:
 jobs:
   report:
     name: Report what the merge rule would do
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE != 'on'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -39,3 +39,24 @@ jobs:
           # The account Ilmar opens pull requests with.
           ILMAR_LOGIN: ${{ vars.ILMAR_LOGIN || github.repository_owner }}
         run: python3 -I .github/merge_rule.py
+
+  merge:
+    name: Merge what the rule allows
+    if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Judge the open pull requests and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account Ilmar opens pull requests with.
+          ILMAR_LOGIN: ${{ vars.ILMAR_LOGIN || github.repository_owner }}
+        run: python3 -I .github/merge_rule.py --merge

@@ -42,11 +42,11 @@ def protected_setup(tmp_path: Path, edits: dict[str, str]) -> Setup:
     "path",
     [
         "src/ilmar/domain/safety_controls.py",  # the list
-        "src/ilmar/config.py",  # the policy's loader
-        "src/ilmar/domain/verification.py",  # the policy
+        "src/ilmar/domain/budget.py",  # spending
+        "src/ilmar/core/kill_switch.py",  # stopping
         ".github/workflows/ci.yml",
-        "src/ilmar/__init__.py",  # review of #118: the whole package
-        "src/ilmar/new_top_level.py",  # a new root-level module
+        "src/ilmar/adapters/podman/runtime.py",  # the sandbox
+        "src/ilmar/adapters/podman/new.py",  # a new module in a listed directory
         "docs/AGENTS.md",  # nested agent instructions
         ".claude/settings.json",
     ],

@@ -667,9 +667,9 @@ def safety_verify(
 @pytest.mark.parametrize(
     "changes",
     [
-        {"src/ilmar/config.py": "x\n"},  # configuration validation
+        {"src/ilmar/domain/budget.py": "x\n"},  # spending
         {"src/ilmar/domain/safety_controls.py": "EVERY_TARGET = ()\n"},  # the list itself
-        {"src/ilmar/domain/verification.py": "x\n"},  # the verification policy
+        {"src/ilmar/adapters/podman/new.py": "x\n"},  # the sandbox
         {"tests/architecture/test_x.py": "x\n"},
         {"README.md": None, "AGENTS.md": "moved\n"},  # a rename onto a control
     ],
@@ -690,7 +690,7 @@ def test_a_candidate_touching_a_safety_control_is_rejected_and_nothing_runs(
 
 
 def test_a_link_to_a_safety_control_is_rejected(world: World) -> None:
-    record = safety_verify(world, {}, links={"docs/policy.py": "../src/ilmar/config.py"})
+    record = safety_verify(world, {}, links={"docs/policy.py": "../src/ilmar/domain/budget.py"})
     assert record.verdict is Verdict.REJECTED_PROTECTED_PATH
     (check,) = [c for c in record.checks if c.name == "safety-controls"]
     assert "docs/policy.py" in check.detail

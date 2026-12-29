@@ -114,6 +114,16 @@ def _unpinned(data: dict[str, Any]) -> None:
     data["adapters"]["agent_runner"]["options"] = {"expected_version": "2.1"}
 
 
+@pytest.mark.parametrize("mode", ["supervised", "autonomous"])
+def test_a_copy_of_ilmar_may_run_with_ilmars_own_protected_paths(mode: str) -> None:
+    """ADR-0053: the flag only adds protection; Ilmar itself is refused by ID and name."""
+    data = supervised() if mode == "supervised" else autonomous()
+    data["verification"].update(self_repository=True)
+    policy = parse_config(data, base_dir=BASE).verification
+    assert policy is not None
+    assert "src/ilmar/domain/budget.py" in policy.safety_controls
+
+
 @pytest.mark.parametrize(
     ("mutate", "message"),
     [
@@ -126,7 +136,6 @@ def _unpinned(data: dict[str, Any]) -> None:
         (lambda d: d.pop("verification"), "needs \\[verification\\]"),
         (lambda d: d["adapters"]["agent_runner"].pop("options"), "exact x.y.z"),
         (_unpinned, "exact x.y.z"),
-        (lambda d: d["verification"].update(self_repository=True), "own repository"),
         (lambda d: d["adapters"]["source_control"].update(
             options={"repository": "Obtuse8053/Ilmar"}), "own repository"),
     ],

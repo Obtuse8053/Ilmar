@@ -53,14 +53,19 @@ ILMAR_REPOSITORY: tuple[str, ...] = (
     "scripts/",
     "images/",
     "deploy/",
-    # All of Ilmar's code (maintainer decision, review of #118, 2026-11-12):
-    # every file under src/ilmar/, at any depth, including __init__.py and any
-    # new top-level module. Every package there can alter agent execution,
-    # credentials, sandbox policy, coordination, verification or publication.
-    # This is the interim policy for Modes 1-2 (ADR-0031, Amendments); before
-    # Mode 3, a reviewed design decides how Ilmar may propose changes to its
-    # own code while safety-critical ones stay human-controlled.
-    "src/ilmar/",
+    # Ilmar's own code, narrowed by ADR-0053 §2 from the whole of src/ilmar/. The
+    # merge rule lists the same paths (tests/architecture/test_safety_controls.py).
+    # Sandbox, gateway and credentials:
+    "src/ilmar/adapters/podman/",
+    "src/ilmar/adapters/credentials.py",
+    "src/ilmar/adapters/claude_code/credential_route.py",
+    "src/ilmar/core/secret_scan.py",
+    # Spending, stopping and gates:
+    "src/ilmar/domain/budget.py",
+    "src/ilmar/core/suspension.py",
+    "src/ilmar/core/kill_switch.py",
+    "src/ilmar/domain/gates.py",
+    "src/ilmar/domain/safety_controls.py",
 )
 """Also protected when the target is Ilmar's own repository (``self_repository``)."""
 
