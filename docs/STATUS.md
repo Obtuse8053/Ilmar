@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29 (#242): the model gateway reserves input at the 1-hour cache-write
+  rate only for a request that asks for 1-hour caching. The pinned Claude Code
+  does not, so each reservation is smaller (amends ADR-0051). Budgets and charges
+  are unchanged.
 - 2026-12-29 (#238): stopping `ilmar run --once` (SIGTERM, SIGINT, SIGHUP) now
   stops the running agent, settles its spend and records the attempt as
   interrupted. Before, the agent went on working and paying. The loop still

@@ -154,6 +154,10 @@ def test_pinned_claude_code_works_through_a_plain_http_gateway(tmp_path: Path) -
     assert all(r["auth_ok"] for r in requests), "a request without the throwaway token"
     assert result.outcome is AgentOutcome.COMPLETED, result.summary
     assert any(r["path"].split("?")[0] == "/v1/messages" for r in requests)
+    # The gateway reserves at the 5-minute rate unless 1 hour is asked for (#242). A
+    # version that asks still works, but each request then holds more of the budget.
+    markers = {marker for r in requests for marker in r["cache_markers"]}
+    assert markers == {'{"type": "ephemeral"}'}, "the caching asked for has changed"
 
 
 # -- #93: the workspace spend limit, as the pinned Claude Code reports it -----------------

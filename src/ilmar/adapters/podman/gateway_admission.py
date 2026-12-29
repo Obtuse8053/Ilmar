@@ -16,8 +16,10 @@ in micro-dollars, its ledger reservation.
   it adds its own system and tool prompts and message framing, and tokenizes
   in its own way. So the input term is an **estimate**: the body's bytes, plus
   per-message, tool-prompt and (when allowed) per-image allowances, at the
-  dearest input-side rate (input, either cache write or cache read; scaled to
-  the long-context rates above the model's threshold).
+  dearest input-side rate the request can be billed at (input, cache write or
+  cache read; scaled to the long-context rates above the model's threshold).
+  The 1-hour cache write counts only when the request asks for it: the
+  provider writes for 5 minutes unless told otherwise (ADR-0051, #242).
 * *A request that continues an earlier one* starts from what that one was
   billed (ADR-0051): its input and output tokens, plus the bytes of the
   messages added since, never above the byte estimate. That rests on two things
@@ -150,6 +152,8 @@ SYSTEM_MESSAGE_BLOCKS = frozenset({"text", "tool_addition", "tool_removal"})
 TOOL_CHANGE_BLOCK_KEYS = frozenset({"type", "tool", "cache_control"})
 TEXT_BLOCK_KEYS = frozenset({"type", "text", "cache_control"})
 CACHE_TTLS = frozenset({"5m", "1h"})
+_FIVE_MINUTES = ({"type": "ephemeral"}, {"type": "ephemeral", "ttl": "5m"})
+"""The markers that ask for a 5-minute cache write, the provider's default."""
 RESPONSE_BLOCKS = frozenset({"text", "thinking", "redacted_thinking", "tool_use"})
 STREAM_EVENTS = frozenset(
     {
@@ -216,6 +220,12 @@ class ModelPrice:
         scale = self.long_context_input
         first, second, third, fourth = (-(-r * scale // self.input) for r in rates)
         return first, second, third, fourth
+
+    def dearest_input_rate(self, input_tokens: int, *, hour: bool) -> int:
+        """The most one input token can cost. ``hour``: 1-hour cache writes can
+        be billed."""
+        plain, write_5m, write_1h, read = self.input_rates(input_tokens)
+        return max(plain, write_5m, read, write_1h if hour else 0)
 
     def output_rate(self, input_tokens: int) -> int:
         if not self.long_context(input_tokens) or self.long_context_output is None:
@@ -333,6 +343,22 @@ def _unmarked(block: object) -> object:
     return kept
 
 
+def _may_write_for_an_hour(request: Mapping[str, Any]) -> bool:
+    """Whether any ``cache_control`` in the request is something else than a plain
+    5-minute marker. It looks everywhere, also where a marker has no meaning, and
+    whatever it does not recognise counts: a mistake only makes the request dearer."""
+    todo: list[object] = [request]
+    while todo:
+        value = todo.pop()
+        if isinstance(value, dict):
+            if "cache_control" in value and value["cache_control"] not in _FIVE_MINUTES:
+                return True
+            todo.extend(value.values())
+        elif isinstance(value, list):
+            todo.extend(value)
+    return False
+
+
 def _blocks_of(content: object) -> object:
     """Text written as a string and as one text block is the same content."""
     if isinstance(content, str):
@@ -420,7 +446,8 @@ class Budget:
         model, price, input_tokens, requested = assess(
             request, len(body), self.policy, kept, billed=billed
         )
-        input_cost = _cost(input_tokens, max(price.input_rates(input_tokens)))
+        hour = _may_write_for_an_hour(request)
+        input_cost = _cost(input_tokens, price.dearest_input_rate(input_tokens, hour=hour))
         output_rate = price.output_rate(input_tokens)
         wanted = min(requested, self.policy.max_output_tokens)
         with self._lock:

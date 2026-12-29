@@ -135,3 +135,31 @@ often fall back to the byte estimate.
 3. **A request body that repeats a key is refused.** The gateway and the
    provider could read different values, and a carried-over bill would then
    cover content the gateway never compared.
+
+### 2026-12-29: the input rate follows the caching asked for (#242)
+
+This changes §5's "the price is the dearest input-side rate", and the same rule in
+ADR-0037 §2.
+
+1. **The rate.** A request that asks for 1-hour caching anywhere is reserved at the
+   dearest input-side rate, as before. Any other request is reserved at the dearest
+   of the other input-side rates: input, 5-minute cache write and cache read.
+2. **What counts as asking.** Any `cache_control` in the request other than
+   `{"type": "ephemeral"}`, with or without `"ttl": "5m"`. One the gateway does not
+   recognise counts as asking for 1 hour, so a mistake makes a request dearer, never
+   cheaper.
+3. **Why it is still the most that input can cost.** The provider writes for
+   5 minutes unless a request says otherwise
+   ([prompt caching](https://platform.claude.com/docs/en/build-with-claude/prompt-caching),
+   read 2026-12-29). This is a third assumption, next to the two above. If it is
+   wrong, the 1-hour writes are charged in full, and the attempt halts if they
+   exceed the reservation, as for any overrun.
+4. **What it changes in practice.** The pinned Claude Code 2.1.318 asks for 5-minute
+   caching only: seen in nine requests of an offline run, and checked from now on by
+   the compatibility test. A first request estimated at 81,423 tokens holds 1.05 USD
+   instead of 1.29.
+
+Unchanged: the token estimate, the output bound, the budgets, the charge, and the
+halts. A usage report that does not say which kind of write it was is still charged
+at the 1-hour rate. Such a request can now exceed its reservation and halt the
+attempt. Reports recorded from real sessions say which (#198).
