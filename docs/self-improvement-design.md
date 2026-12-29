@@ -1,5 +1,8 @@
 # Self-improvement design (proposal, for the maintainer's decision)
 
+*Superseded by ADR-0053 (2026-12-29), which chose a smaller design. Kept for
+its reasoning.*
+
 *Proposed 2026-11-14. Not a decision.* ADR-0031 (amendment of 2026-11-12, §4)
 requires a reviewed ADR, before Mode 3, that decides how Ilmar can propose
 improvements to itself while safety-critical changes stay under human control.

@@ -80,7 +80,8 @@ maintainer's decision.
 
 ### C. After Gate 2: the path to self-improvement
 
-11. **The safety-kernel ADR** (`docs/self-improvement-design.md`).
+11. **The safety-kernel ADR** (`docs/self-improvement-design.md`): decided by the
+    smaller ADR-0053 instead.
 12. **#97, releases:** immutable build, human promotion, health gate and
     rollback.
 13. **#28 and #29** (maintainer): branch protection, secret scanning and
