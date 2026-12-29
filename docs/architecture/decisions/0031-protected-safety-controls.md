@@ -299,3 +299,9 @@ This records the implementation of §3; the decision is unchanged.
 - **Still to come in #92:**
   - the per-pass event with the number of blocked tasks;
   - the pre-push workflow inspection (§4).
+
+### 2026-12-29: narrowed by ADR-0053
+
+The entry for the whole of `src/ilmar/` is replaced by the code that ADR-0053 §2 lists.
+The architecture test now requires that list, that it equals the merge rule's, and that
+every entry exists.

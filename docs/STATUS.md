@@ -57,6 +57,11 @@ What stays in force:
   stops the running agent, settles its spend and records the attempt as
   interrupted. Before, the agent went on working and paying. The loop still
   finishes its pass first.
+- 2026-12-29: **The merge rule can merge, and is off (#98, ADR-0053):** it merges
+  only while the repository variable `ILMAR_MERGE` is `on`
+  (`docs/operations/merging.md`). Ilmar may now propose changes to its own code,
+  except the listed parts, and a copy of Ilmar may run unattended with
+  `self_repository = true`. Ilmar's own repository is still refused.
 - 2026-12-29: **An install script with rollback (#97, ADR-0053):**
   `deploy/ilmar_install.py` installs the new `main` on a running Ilmar and puts
   the previous version back if it does not start. Off until the maintainer

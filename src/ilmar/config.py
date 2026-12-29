@@ -252,8 +252,7 @@ def parse_config(
         source=source,
     )
     if config.autonomy.mode in LOOP_MODES:
-        self_target = _table(data, "verification", "[verification]").get("self_repository")
-        _check_supervised(config, self_target=self_target is True)
+        _check_supervised(config)
     if config.autonomy.mode == "autonomous":
         _check_autonomous(config)
     if config.supervisor.rehearsal and config.autonomy.mode != "supervised":
@@ -359,7 +358,7 @@ def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:
     return Autonomy(mode=mode, poll_interval_seconds=float(interval), repository_id=repository_id)
 
 
-def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
+def _check_supervised(config: IlmarConfig) -> None:
     """Mode 1's own rules, which Mode 2 keeps, refused here so they never reach a
     running loop."""
     where = f'[autonomy] mode = "{config.autonomy.mode}"'
@@ -386,7 +385,10 @@ def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
     repositories = {
         str(adapter.options.get("repository", "")).lower() for adapter in config.adapters.values()
     }
-    if self_target or ILMAR_REPOSITORY in repositories:
+    # self_repository is allowed: it only adds protected paths, and a disposable copy
+    # of Ilmar needs them (ADR-0053). Ilmar's own repository is refused by its ID above,
+    # by its name here, and live, with its forks, by the loop.
+    if ILMAR_REPOSITORY in repositories:
         raise ConfigError(
             f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5): "
             "Mode 1 uses a dedicated test repository"

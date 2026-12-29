@@ -85,3 +85,21 @@ On a disposable copy of Ilmar (#19), without a person acting:
 - Ilmar games the tests: add hidden checks;
 - too many changes wait: shorten the list;
 - it runs well: let Ilmar propose its own tasks.
+
+## Amendments
+
+### 2026-12-29: the switch, and what Ilmar may propose (#98)
+
+1. **Three more listed paths:** `pyproject.toml` and `scripts/`, which affect what CI
+   checks, and `docs/architecture/decisions/`. Of the 39 changes merged in December, 11
+   would now have been free to merge instead of 18. The other 7 add or edit decisions.
+2. **Merging has a switch.** The workflow merges only while the repository variable
+   `ILMAR_MERGE` is `on`. It is off by default, and is turned on first on the disposable
+   copy.
+3. **Ilmar may propose changes to its own code**, except the listed parts. ADR-0031's
+   entry for the whole of `src/ilmar/` is replaced by the code listed in §2. A change to
+   that code is still never pushed: it is kept with its evidence as a blocked task. A
+   decision may be pushed, and its pull request waits.
+4. **A copy of Ilmar may run unattended with `self_repository = true`**, which ADR-0030
+   refused. The setting only adds protected paths. Ilmar's own repository and its forks
+   are still refused, by ID and by name.

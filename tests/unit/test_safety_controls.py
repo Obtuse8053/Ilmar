@@ -43,24 +43,13 @@ REQUIRED = [
     "images/claude-code/Containerfile",
     "deploy/systemd/ilmar.service",
     "deploy/systemd/ilmar-podman.service",
-    "src/ilmar/adapters/options.py",  # credentials
     "src/ilmar/adapters/claude_code/credential_route.py",
     "src/ilmar/core/secret_scan.py",
     "src/ilmar/adapters/podman/runtime.py",  # the sandbox
-    "src/ilmar/ports/container_runtime.py",
-    "src/ilmar/adapters/gateway/server.py",  # the gateway, once it exists
-    "src/ilmar/core/ownership.py",  # fencing and ownership
-    "src/ilmar/core/journal.py",
-    "src/ilmar/core/effects.py",  # quarantine
-    "src/ilmar/adapters/sqlite.py",
     "src/ilmar/domain/budget.py",  # budgets and limits
     "src/ilmar/core/suspension.py",
-    "src/ilmar/core/clock.py",  # time
-    "src/ilmar/core/starts.py",  # restarts
-    "src/ilmar/config.py",  # configuration validation
-    "src/ilmar/domain/verification.py",  # verification policy
-    "src/ilmar/core/verification.py",
-    "src/ilmar/core/gates.py",  # gate records
+    "src/ilmar/core/kill_switch.py",
+    "src/ilmar/domain/gates.py",  # gate records
     "src/ilmar/domain/safety_controls.py",  # the list itself
 ]
 
@@ -100,16 +89,18 @@ def test_operator_additions_extend_and_never_shorten_the_list() -> None:
 
 def test_deletions_and_both_sides_of_a_rename_count() -> None:
     # A rename appears as the old path (deleted) and the new path (added).
-    assert touched(["src/ilmar/config.py", "docs/config.py"], SELF) == ("src/ilmar/config.py",)
-    assert touched(["docs/a.md", "src/ilmar/core/journal.py"], SELF) == (
-        "src/ilmar/core/journal.py",
+    assert touched(["src/ilmar/domain/budget.py", "docs/budget.py"], SELF) == (
+        "src/ilmar/domain/budget.py",
+    )
+    assert touched(["docs/a.md", "src/ilmar/core/secret_scan.py"], SELF) == (
+        "src/ilmar/core/secret_scan.py",
     )
 
 
 @pytest.mark.parametrize(
     ("link", "target"),
     [
-        ("docs/policy", "../src/ilmar/config.py"),  # a protected file
+        ("docs/policy", "../src/ilmar/domain/budget.py"),  # a protected file
         ("docs/wf", "../.github/workflows"),  # inside a protected directory
         ("tools/gh", "../.github"),  # the protected directory itself
         ("x/ilmar", "../src/ilmar"),  # a directory that holds protected paths
