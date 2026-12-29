@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29 (#244): a command that takes longer than 30 seconds no longer ends
+  the run. Claude Code's `tool_progress` heartbeat is now accepted, and does not
+  count as progress (amends ADR-0035).
 - 2026-12-29 (#242): the model gateway reserves input at the 1-hour cache-write
   rate only for a request that asks for 1-hour caching. The pinned Claude Code
   does not, so each reservation is smaller (amends ADR-0051). Budgets and charges

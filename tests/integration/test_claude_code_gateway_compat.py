@@ -219,6 +219,53 @@ def test_pinned_claude_code_reports_a_workspace_limit_as_a_provider_refusal(
     assert "spend or usage limit" in result.summary, result.summary
 
 
+# -- #244: a command that takes longer than Claude Code's 30-second heartbeat ----------------
+
+SLOW_NAME = "ilmar-it-slow-tool"
+SLOW_COMMAND = 'python3 -c "import time; [time.sleep(1) for _ in range(35)]"'
+"""Not ``sleep 35``: Claude Code refuses to run a long bare sleep."""
+
+
+def test_a_slow_command_does_not_end_the_run(tmp_path: Path) -> None:
+    pinned = version()
+    assert pinned is not None
+    remove_everything(SLOW_NAME)
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "slow")
+    helper = workspace / HERE
+    helper.mkdir()
+    (helper / "stub.py").write_text(STUB.read_text())
+    (helper / "slow-tool").write_text(SLOW_COMMAND)
+    (helper / "claude-via-gateway").write_text(WRAPPER)
+    (helper / "claude-via-gateway").chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwslow", attempt=1, token="tok-gwslow")
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=IMAGE, host_workspace=workspace, name=SLOW_NAME, owner=owner,
+                      workspace_identity=identity_of(workspace), network=NetworkPolicy.NONE,
+                      sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    seen: list[str] = []
+    try:
+        runner = ClaudeCodeRunner(
+            api_key=TOKEN,
+            settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude-via-gateway",
+                                        max_turns=5, expected_version=pinned),
+            event_observer=lambda kind, subtype, after: seen.append(kind),
+        )  # fmt: skip
+        result = runner.run(
+            runtime, handle,
+            AgentRequest(task=task("slow"), instructions="Reply with OK.",
+                         timeout_seconds=180, stall_timeout_seconds=120),
+        )  # fmt: skip
+    finally:
+        runtime.stop(handle, owner=owner)
+        remove_everything(SLOW_NAME)
+    assert "tool_progress" in seen, "the command was too quick to test anything"
+    assert result.outcome is AgentOutcome.COMPLETED, result.summary
+
+
 # -- #193: a provider outage, as the pinned Claude Code reports it -------------------------
 
 OUTAGES = ("500", "502", "503", "504", "529", "html-502", "html-503", "reset", "hang", "refused",
