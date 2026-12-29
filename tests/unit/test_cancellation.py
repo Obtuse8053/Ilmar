@@ -18,6 +18,7 @@ import multiprocessing
 import os
 import stat
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -316,9 +317,16 @@ def test_no_request_is_lost_while_submitters_race_the_applier(world: World) -> N
     thread = threading.Thread(target=submitter)
     thread.start()
     cancellations = world.cancellations()
+    deadline = time.monotonic() + 30
+    passes = 0
     try:
-        for _ in range(200):
+        # On a loaded machine 200 passes can end before the second submission: go on
+        # until there were two, or the submitter died, or the time is up.
+        while passes < 200 or (
+            len(published) < 2 and thread.is_alive() and time.monotonic() < deadline
+        ):
             cancellations.apply(world.execution(), world.lease)
+            passes += 1
     finally:
         stop.set()
         thread.join()
@@ -330,7 +338,7 @@ def test_no_request_is_lost_while_submitters_race_the_applier(world: World) -> N
     for request_id in published:
         assert request_id in recorded or any(request_id in text for text in on_disk), request_id
     assert len(published) > 1
-    assert all("kept changing" in failure for failure in failures)  # never anything else
+    assert [f for f in failures if "kept changing" not in f] == []  # never anything else
     assert [n for n in world.names() if n != fs.REJECTED] == []
     world.check_i11()
 

@@ -222,9 +222,20 @@ DEPTH = 1500  # deeper than Python's recursion limit; one descriptor per level
 
 
 @pytest.fixture
-def enough_descriptors() -> Iterator[None]:
+def files_already_open() -> Iterator[None]:
+    """More open files than the spare descriptors below, as other tests may leave."""
+    held = [os.open(os.devnull, os.O_RDONLY) for _ in range(150)]
+    try:
+        yield
+    finally:
+        for fd in held:
+            os.close(fd)
+
+
+@pytest.fixture
+def enough_descriptors(files_already_open: None) -> Iterator[None]:
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    needed = DEPTH + 100
+    needed = len(os.listdir("/dev/fd")) + DEPTH + 100
     if soft >= needed:
         yield
         return

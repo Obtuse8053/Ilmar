@@ -20,6 +20,8 @@ from typing import Any
 import pytest
 
 from ilmar.core.coordinator import Coordinator
+from ilmar.core.layout import WorkspaceLayout
+from ilmar.core.ownership import InstanceLock
 from ilmar.domain.event_history import verify
 from recovery_support import line_problems
 
@@ -61,6 +63,25 @@ def _event_log_after_every_pass(
 
     monkeypatch.setattr(Coordinator, "run_once", checked)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _instance_locks_released(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No instance lock outlives its test. Most coordinator tests never release
+    theirs, and garbage collection does not close it: the lock holds a bare
+    descriptor. Hundreds of them stayed open in one test process."""
+    acquire = InstanceLock.acquire
+    taken: list[InstanceLock] = []
+
+    def recorded(layout: WorkspaceLayout) -> InstanceLock:
+        lock = acquire(layout)
+        taken.append(lock)
+        return lock
+
+    monkeypatch.setattr(InstanceLock, "acquire", recorded)
+    yield
+    for lock in taken:
+        lock.release()
 
 
 @pytest.fixture(autouse=True)
