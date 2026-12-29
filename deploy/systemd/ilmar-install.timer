@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Looks for a new main every 15 minutes (ADR-0053 §3). Enabling this timer is what
+# turns automatic installs on; disabling it turns them off.
+
+[Unit]
+Description=Look for a new version of Ilmar
+
+[Timer]
+OnStartupSec=5min
+OnUnitInactiveSec=15min
+
+[Install]
+WantedBy=timers.target

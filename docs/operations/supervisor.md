@@ -23,6 +23,8 @@ each of its own starts. It opens rootless Podman's session, which
 runs one fixed command and holds no credential. If it fails, Ilmar still starts
 and reports that Podman is unusable.
 
+To install new versions automatically, see `install.md`.
+
 For Ilmar to run without you logged in, your user's services must keep running:
 `loginctl enable-linger`.
 
