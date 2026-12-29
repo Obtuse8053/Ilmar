@@ -1,6 +1,6 @@
 # ADR-0053: Ilmar's routine changes to itself merge without review
 
-- Status: Proposed
+- Status: Accepted (2026-12-29, maintainer approval on PR #234)
 - Date: 2026-12-29
 - Sources: [R37], [R38], [R39] · Findings: F-013
 - Issues: #98 (Gate 3), #97, #19
