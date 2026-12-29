@@ -168,10 +168,12 @@ class ClaudeCodeRunner:
                 result.exit_code,
             )
         if result.rejected or validator.rejection is not None:
-            # Only the kind and the line number: never a line of the stream. The
-            # last line of standard error, redacted, says why (ADR-0035 §4, §6).
+            # The kind, the line number and what is wrong with the line, never its
+            # content. The last line of standard error, redacted, may say more
+            # (ADR-0035 §4, §6).
             rejection = validator.rejection
             text = str(rejection) if rejection is not None else "malformed stream"
+            text = self._redact(text, env)
             detail = self._stderr_detail(result.stderr, env)
             summary = f"{text} ({detail})" if detail else text
             if rejection is not None and rejection.kind is Violation.MISSING_RESULT:
