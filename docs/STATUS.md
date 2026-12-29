@@ -55,6 +55,10 @@ What stays in force:
 
 - 2026-12-29: **A rejected agent stream says why (#232):** not JSON, not an
   object, no type, or the unknown type's name (amends ADR-0035).
+- 2026-12-29: **A run ended early keeps its spend record (#231):** a timeout,
+  stop, stall or rejected stream removed the model gateway with the agent, so
+  the spend could not be read and new work was suspended. The gateway now stays
+  until the spend is settled (amends ADR-0039).
 - 2026-12-27: **Gate 2 evidence collected (#96):** `docs/evidence/gate2/`, from
   four rehearsals and the long soak, with its gaps listed. The maintainer
   approved the gate the same day; `ilmar gate record` follows this entry's merge.

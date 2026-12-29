@@ -357,6 +357,8 @@ These are shared by every adapter and tested in the contract suites:
 
 ### 2026-12-29: a rejected line says why (#232)
 
+Approved by the maintainer on 2026-12-29 (#235).
+
 §4 keeps "a kind and a line number", and §6 lets error texts quote only those.
 That left a rejected run with nothing to act on: the line is gone, so nobody can
 tell what Claude Code sent. A `malformed-event` now also says what is wrong with
