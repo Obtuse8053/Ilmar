@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29 (#238): stopping `ilmar run --once` (SIGTERM, SIGINT, SIGHUP) now
+  stops the running agent, settles its spend and records the attempt as
+  interrupted. Before, the agent went on working and paying. The loop still
+  finishes its pass first.
 - 2026-12-29: **The merge rule can merge, and is off (#98, ADR-0053):** it merges
   only while the repository variable `ILMAR_MERGE` is `on`
   (`docs/operations/merging.md`). Ilmar may now propose changes to its own code,
