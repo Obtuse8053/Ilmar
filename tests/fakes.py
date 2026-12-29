@@ -438,6 +438,8 @@ class FakeContainerRuntime:
         self.started_specs: list[ContainerSpec] = []  # every spec start() accepted, in order
         self.model_routes: dict[str, ModelAccess] = {}  # GATEWAY sandboxes, by id
         self.model_spends: dict[str, ModelSpend | Exception] = {}
+        # Gateways that outlived their ended sandbox, by name, until removed.
+        self.kept_gateways: dict[str, ResourceOwner | None] = {}
         """What ``model_spend`` reports for a GATEWAY sandbox, by name; by default
         nothing was spent. An exception is raised instead (an unreadable record)."""
         self.spend_reads: list[str] = []
@@ -568,7 +570,9 @@ class FakeContainerRuntime:
                 container_id=handle.id,
                 name=handle.name,
             )
-        del self._containers[handle.id]
+        spec = self._containers.pop(handle.id).spec
+        if spec.network is NetworkPolicy.GATEWAY:  # its record is not read yet
+            self.kept_gateways[handle.name] = spec.owner
 
     def _interpret(
         self,
@@ -615,22 +619,30 @@ class FakeContainerRuntime:
         if isinstance(failure := self.close_failures.get(name), Exception):
             raise failure
         container = self._by_name(name)
-        if container is None or container.spec.network is not NetworkPolicy.GATEWAY:
+        if container is None and name in self.kept_gateways:
+            if self.kept_gateways[name] != owner:
+                raise OwnershipConflictError(f"the gateway of {name} is owned by someone else")
+        elif container is None or container.spec.network is not NetworkPolicy.GATEWAY:
             return False
-        if container.spec.owner != owner:
-            raise OwnershipConflictError(f"container {name} is owned by someone else")
-        container.running = False
+        else:
+            if container.spec.owner != owner:
+                raise OwnershipConflictError(f"container {name} is owned by someone else")
+            container.running = False
         self.closed_gateways.add(name)
         return True
 
     def model_spend(self, name: str, *, owner: ResourceOwner) -> ModelSpend:
         self.spend_reads.append(name)
         container = self._by_name(name)
-        if container is None or container.spec.network is not NetworkPolicy.GATEWAY:
+        if container is None and name in self.kept_gateways:
+            found_owner, running = self.kept_gateways[name], False
+        elif container is None or container.spec.network is not NetworkPolicy.GATEWAY:
             raise ProviderError(f"no model gateway of this sandbox to read: {name}")
-        if container.spec.owner != owner:
+        else:
+            found_owner, running = container.spec.owner, container.running
+        if found_owner != owner:
             raise ProviderError("the gateway belongs to another owner")
-        if container.running or name not in self.closed_gateways:
+        if running or name not in self.closed_gateways:
             raise ProviderError("the gateway wrote no final record: it may be incomplete")
         found = self.model_spends.get(name, ModelSpend(requests=0, charged_micros=0))
         if isinstance(found, Exception):
@@ -648,7 +660,12 @@ class FakeContainerRuntime:
     def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:
         found = self._by_name(name)
         if found is None:
-            return False
+            if name not in self.kept_gateways:
+                return False
+            if self.kept_gateways[name] != owner:
+                raise OwnershipConflictError(f"{name} is not owned by the recorded execution")
+            del self.kept_gateways[name]
+            return True
         if found.owner != owner:
             raise OwnershipConflictError(f"{name} is not owned by the recorded execution")
         del self._containers[found.handle.id]

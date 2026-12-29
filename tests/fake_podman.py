@@ -160,6 +160,13 @@ class FakePodman:
             if container is None:
                 return Completed(125, "", "Error: no such container\n")
             return Completed(0, "", container.logs)
+        if command == "kill":
+            target = self.containers.get(rest[-1])
+            if target is None:
+                return Completed(125, "", "Error: no such container\n")
+            if rest[:-1] != ["--signal", "USR1"]:  # USR1 asks a gateway to close
+                target.running = False
+            return Completed(0, rest[-1] + "\n", "")
         if command == "rm":
             target = self.containers.get(rest[-1])
             if target is not None and target.name in self.fail_rm_names:
