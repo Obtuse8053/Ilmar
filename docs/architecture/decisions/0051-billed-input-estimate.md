@@ -163,3 +163,5 @@ Unchanged: the token estimate, the output bound, the budgets, the charge, and th
 halts. A usage report that does not say which kind of write it was is still charged
 at the 1-hour rate. Such a request can now exceed its reservation and halt the
 attempt. Reports recorded from real sessions say which (#198).
+
+Approved by the maintainer on 2026-12-29 (#243).
