@@ -51,6 +51,21 @@ CAP_REFUSAL = json.dumps(
 SERVER_TOOL_PREFIXES = ("web_search", "web_fetch", "code_execution", "bash_2", "text_editor_2")
 
 
+def _cache_markers(value: Any) -> list[str]:
+    """Every ``cache_control`` in the request, as JSON: what caching it asks for."""
+    found: list[str] = []
+    todo = [value]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, dict):
+            if "cache_control" in item:
+                found.append(json.dumps(item["cache_control"], sort_keys=True))
+            todo.extend(item.values())
+        elif isinstance(item, list):
+            todo.extend(item)
+    return sorted(found)
+
+
 def _shape(path: str, headers: Any, body: bytes) -> dict[str, Any]:
     """What the request is, without its content."""
     try:
@@ -88,6 +103,7 @@ def _shape(path: str, headers: Any, body: bytes) -> dict[str, Any]:
         ),
         "content_blocks": sorted(blocks),
         "messages": len(data.get("messages") or []),
+        "cache_markers": _cache_markers(data),
     }
 
 
