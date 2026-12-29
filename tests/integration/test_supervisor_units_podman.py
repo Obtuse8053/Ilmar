@@ -27,6 +27,8 @@ from pathlib import Path
 
 import pytest
 
+import ilmar_install
+from ilmar_install import Installer, InstallError, Unit
 from integration.podman_support import PODMAN, require
 
 pytestmark = pytest.mark.integration
@@ -150,3 +152,87 @@ def test_an_automatic_restart_opens_the_session_again(units: Units) -> None:
     lines = units.start(runs=2)
     assert lines == ["NoNewPrivs:\t1", "rootless=true", "exit 0"] * 2, units.journal()
     assert systemctl("show", ILMAR, "-p", "NRestarts", "--value") == "1"
+
+
+# -- the install script with a real unit (ADR-0053 §3, #97) ------------------------
+
+INSTALLED = f"ilmar-it-{os.getpid()}-installed.service"
+STAND_IN = """
+import signal, sys, time
+
+def main():
+    if "run" in sys.argv:
+        if BROKEN:
+            return 1
+        stopping = []
+        signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
+        while not stopping:
+            time.sleep(0.05)
+        time.sleep(1)  # finishes its work first
+    return 0
+"""
+
+
+def _merge(origin: Path, *, broken: bool) -> None:
+    package = origin / "src" / "ilmar"
+    (package / "adapters").mkdir(parents=True, exist_ok=True)
+    (package / "__init__.py").write_text("")
+    (package / "cli.py").write_text(STAND_IN.replace("BROKEN", str(broken)))
+    (package / "adapters" / "sqlite.py").write_text("SCHEMA_VERSION = 1\n")
+    git = ["git", "-C", str(origin), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "add", "-A"], check=True)
+    subprocess.run([*git, "commit", "--quiet", "--allow-empty", "-m", "new"], check=True)
+
+
+@pytest.fixture
+def installer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Installer]:
+    """An installed stand-in for Ilmar, running under a unit of its own."""
+    ready = os.environ.get("ILMAR_TEST_SYSTEMD_USER") and shutil.which("systemctl")
+    require(("ILMAR_TEST_SYSTEMD_USER and systemctl", ready))
+    for name, value in (("MIN_UPTIME", 0.0), ("WATCH", 3.0), ("POLL", 0.2)):
+        monkeypatch.setattr(ilmar_install, name, value)
+    origin, root, config = tmp_path / "origin", tmp_path / "root", tmp_path / "ilmar.toml"
+    root.mkdir()
+    config.write_text("")
+    subprocess.run(["git", "init", "--quiet", "--initial-branch=main", str(origin)], check=True)
+    _merge(origin, broken=False)
+    unit = Path(os.environ["XDG_RUNTIME_DIR"]) / "systemd" / "user" / INSTALLED
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text(
+        f"[Service]\nType=exec\nExecStart={root}/current/ilmar run\nRestart=on-failure\n"
+        "RestartSec=1\n"
+    )
+    systemctl("daemon-reload")
+    made = Installer(root, str(origin), config, Unit(INSTALLED))
+    try:
+        made.by_hand()
+        systemctl("start", INSTALLED)
+        yield made
+    finally:
+        systemctl("stop", INSTALLED)
+        unit.unlink()
+        systemctl("daemon-reload")
+        systemctl("reset-failed", INSTALLED)
+
+
+def test_a_new_version_replaces_the_running_one(installer: Installer) -> None:
+    before = installer.unit.state()
+    _merge(Path(installer.repository), broken=False)
+    assert installer.automatic().startswith("installed ")
+    after = installer.unit.state()
+    assert (before.active, after.active) == ("active", "active")
+    assert after.pid not in (0, before.pid)
+    assert after.uptime < 60
+
+
+def test_a_version_that_crashes_is_rolled_back_and_ilmar_stays_stopped(
+    installer: Installer,
+) -> None:
+    first = installer.current.readlink()
+    _merge(Path(installer.repository), broken=True)
+    with pytest.raises(InstallError, match="did not stay up"):
+        installer.automatic()
+    assert installer.current.readlink() == first
+    time.sleep(2)  # longer than RestartSec: systemd's own restart was cancelled
+    assert installer.unit.state().active in ("inactive", "failed")
+    assert "not running" in installer.automatic()

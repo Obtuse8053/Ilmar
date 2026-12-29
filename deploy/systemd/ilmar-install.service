@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Installs Ilmar's new main and undoes it if it does not start (ADR-0053 §3).
+# Shipped and documented only, like ilmar.service: the maintainer installs it, and
+# ilmar-install.timer starts it (docs/operations/install.md). It does nothing unless
+# ilmar.service is running.
+
+[Unit]
+Description=Install Ilmar's new main
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# No start timeout: it waits for Ilmar to finish its current work.
+Type=oneshot
+ExecStart=/usr/bin/python3 -I %h/.local/bin/ilmar_install.py --repository https://github.com/Obtuse8053/Ilmar --config %h/.config/ilmar/ilmar.toml
+NoNewPrivileges=yes

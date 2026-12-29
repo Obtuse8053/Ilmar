@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29: **An install script with rollback (#97, ADR-0053):**
+  `deploy/ilmar_install.py` installs the new `main` on a running Ilmar and puts
+  the previous version back if it does not start. Off until the maintainer
+  enables its timer (`docs/operations/install.md`). ADR-0034 is not needed.
 - 2026-12-29: **The merge rule reports what it would merge (#98, ADR-0053):**
   `.github/merge_rule.py`, run every hour by `merge-rule.yml` with read-only
   permissions. It merges nothing. Turning merging on is a separate change.

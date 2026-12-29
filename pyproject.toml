@@ -49,7 +49,7 @@ ilmar = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "tests", "scripts", ".github"]
+pythonpath = ["src", "tests", "scripts", ".github", "deploy"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not integration"]
 markers = [
     "integration: needs real external services or credentials; opt in with `pytest -m integration`",
@@ -60,7 +60,7 @@ filterwarnings = ["error"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "scripts", ".github"]
+src = ["src", "tests", "scripts", ".github", "deploy"]
 
 [tool.ruff.lint]
 select = [
@@ -73,7 +73,7 @@ ignore = []
 
 [tool.ruff.lint.isort]
 known-first-party = ["ilmar"]
-known-local-folder = ["claude_code_support", "contracts", "fake_github", "fake_podman", "fakes", "git_support", "helpers", "integration", "license_inventory", "merge_rule"]
+known-local-folder = ["claude_code_support", "contracts", "fake_github", "fake_podman", "fakes", "git_support", "helpers", "ilmar_install", "integration", "license_inventory", "merge_rule"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -81,8 +81,8 @@ ban-relative-imports = "all"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-mypy_path = ["src", "tests", "scripts", ".github"]
-files = ["src", "tests", "scripts", ".github/merge_rule.py"]
+mypy_path = ["src", "tests", "scripts", ".github", "deploy"]
+files = ["src", "tests", "scripts", ".github/merge_rule.py", "deploy/ilmar_install.py"]
 warn_unreachable = true
 explicit_package_bases = true
 
