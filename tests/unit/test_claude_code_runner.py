@@ -379,7 +379,8 @@ def test_a_rejected_stream_never_quotes_its_lines(tmp_path: Path) -> None:
     runtime, handle, _ = setup(tmp_path, ok(stream(SUCCESS_RESULT, before=(secret_line,))))
     result = ClaudeCodeRunner(api_key=KEY).run(runtime, handle, request())
     assert result.outcome is AgentOutcome.FAILED
-    assert result.summary == "malformed stream: malformed-event at line 1"
+    assert result.summary == "malformed stream: malformed-event at line 1: unknown type unknown"
+    assert KEY not in result.summary
     assert "private" not in result.summary
 
 

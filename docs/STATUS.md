@@ -53,6 +53,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29: **A rejected agent stream says why (#232):** not JSON, not an
+  object, no type, or the unknown type's name (amends ADR-0035).
 - 2026-12-27: **Gate 2 evidence collected (#96):** `docs/evidence/gate2/`, from
   four rehearsals and the long soak, with its gaps listed. The maintainer
   approved the gate the same day; `ilmar gate record` follows this entry's merge.

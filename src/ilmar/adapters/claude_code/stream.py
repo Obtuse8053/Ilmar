@@ -27,8 +27,9 @@ from __future__ import annotations
 
 import enum
 import json
+import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, NoReturn
 
 from ilmar.domain.workspace import StreamVerdict
@@ -41,6 +42,10 @@ MAX_TRAILING_TELEMETRY = 32
 
 ACTIVITY_TYPES = frozenset({"assistant", "user", "system"})
 RESULT_TYPE = "result"
+
+_PLAIN_NAME = re.compile(r"[a-z][a-z_]{0,39}")
+"""An unknown event type is named only if it looks like one: a short word of lower
+case letters and underscores. Anything else is the line's content (ADR-0035 §6)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -100,24 +105,32 @@ class Rejection:
     kind: Violation
     line: int
     """1-based number of the offending line (for ``missing-result``: lines seen)."""
+    why: str = field(default="", compare=False)
+    """For ``malformed-event``: what is wrong with the line, never its content."""
 
     def __str__(self) -> str:
-        return f"malformed stream: {self.kind.value} at line {self.line}"
+        said = f"malformed stream: {self.kind.value} at line {self.line}"
+        return f"{said}: {self.why}" if self.why else said
 
 
 class _Rejected(Exception):  # noqa: N818 - internal control flow, never escapes
-    def __init__(self, kind: Violation) -> None:
+    def __init__(self, kind: Violation, why: str = "") -> None:
         super().__init__(kind.value)
         self.kind = kind
+        self.why = why
 
 
-def _reject(kind: Violation) -> NoReturn:
-    raise _Rejected(kind)
+def _reject(kind: Violation, why: str = "") -> NoReturn:
+    raise _Rejected(kind, why)
+
+
+def _malformed(why: str) -> NoReturn:
+    _reject(Violation.MALFORMED_EVENT, why)
 
 
 def _no_constants(name: str) -> NoReturn:
     """JSON has no NaN or Infinity; Python's parser would accept them."""
-    _reject(Violation.MALFORMED_EVENT)
+    _malformed("not UTF-8 JSON")
 
 
 class StreamValidator:
@@ -172,7 +185,7 @@ class StreamValidator:
                 progress |= self._complete_line()
                 start = end + 1
         except _Rejected as rejected:
-            self._fail(rejected.kind, self.lines)
+            self._fail(rejected.kind, self.lines, rejected.why)
             return StreamVerdict.VIOLATION
         return StreamVerdict.PROGRESS if progress else StreamVerdict.NONE
 
@@ -233,19 +246,21 @@ class StreamValidator:
                 _reject(Violation.DATA_AFTER_RESULT)
             self.events += 1
             return True
-        _reject(Violation.MALFORMED_EVENT)
+        _malformed(f"unknown type {kind}" if _PLAIN_NAME.fullmatch(kind) else "unknown type")
 
     def _parse(self, line: bytes) -> dict[str, Any]:
         try:
             text = line.decode("utf-8")
             data = json.loads(text, parse_constant=_no_constants)
         except (UnicodeDecodeError, ValueError, RecursionError):
-            _reject(Violation.MALFORMED_EVENT)
-        if not isinstance(data, dict) or not isinstance(data.get("type"), str):
-            _reject(Violation.MALFORMED_EVENT)
+            _malformed("not UTF-8 JSON")
+        if not isinstance(data, dict):
+            _malformed("not an object")
+        if not isinstance(data.get("type"), str):
+            _malformed("no type")
         subtype = data.get("subtype")
         if subtype is not None and not isinstance(subtype, str):
-            _reject(Violation.MALFORMED_EVENT)
+            _malformed("subtype is not a string")
         return data
 
     def _observe(self, kind: str, subtype: object) -> None:
@@ -262,7 +277,7 @@ class StreamValidator:
                 return entry
         return None
 
-    def _fail(self, kind: Violation, line: int) -> None:
-        self.rejection = Rejection(kind, line)
+    def _fail(self, kind: Violation, line: int, why: str = "") -> None:
+        self.rejection = Rejection(kind, line, why)
         self._partial = bytearray()  # nothing of the stream is kept after a violation
         self.result = None
