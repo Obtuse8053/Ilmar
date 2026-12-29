@@ -30,17 +30,15 @@ exhausted budget always ends in a suspended state.
 - **Humans merge every pull request and promote every release.** No
   configuration setting can change this. The one exception is ADR-0053: in
   Mode 3, routine changes to Ilmar's own repository merge and install by rule.
-  It is not in force yet: the merge rule only reports, and merges nothing.
+  Merging is off until the maintainer turns it on (`operations/merging.md`).
 - **Ilmar never pushes a change to a safety control** (#92, ADR-0031). A
   candidate that touches a protected path is frozen with its evidence and left
   for the maintainer. The protected list and the verification policy come from
   the running release and the operator's configuration, never from a
   candidate.
-  - **Interim, for Modes 1 and 2:** in Ilmar's own repository the whole of
-    `src/ilmar/` is protected (ADR-0031 amendment, 2026-11-12).
-  - **For Mode 3:** ADR-0053 lists the paths that always wait for the
-    maintainer. The running release still protects all of `src/ilmar/`;
-    narrowing that is a separate change.
+  - **In Ilmar's own code**, ADR-0053 lists the protected parts. Ilmar may
+    propose changes to the rest. Its loop still refuses Ilmar's own repository
+    until Gate 3.
 - **Reservations are accounting, not cost limits.** In Mode 1 each execution
   is charged a fixed, conservative reservation before it starts, and the
   charge is never reduced. A reservation decides only whether new work may

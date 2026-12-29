@@ -46,8 +46,8 @@ ATTENDED_EXECUTIONS = 5
 ILMAR_REPOSITORY_ID = 1441625109
 """Ilmar's own repository on GitHub (Obtuse8053/Ilmar), by its immutable ID.
 No gate record, trial or Mode 1 configuration may name it, and the loop refuses
-it, or any fork of it, as the live target (ADR-0030 §5, ADR-0041). Names and the
-``self_repository`` flag remain as defence in depth."""
+it, or any fork of it, as the live target (ADR-0030 §5, ADR-0041). Its name is
+refused too, as defence in depth."""
 
 _VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")

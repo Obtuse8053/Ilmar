@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ADR-0053 §1: which open pull requests may merge without review. Report only.
+"""ADR-0053 §1: which open pull requests may merge without review.
 
 The scheduled workflow ``merge-rule.yml`` runs this from ``main``. It reads each
-open pull request through ``gh api``, says whether the rule would merge it, and
-why not. It merges nothing, and the workflow's token can only read.
+open pull request through ``gh api`` and says whether the rule would merge it, and
+why not. Only with ``--merge`` does it merge. The workflow passes that in a job of its
+own, which runs only while the repository variable ``ILMAR_MERGE`` is ``on``; the
+reporting job's token can only read (docs/operations/merging.md).
 
 It never checks out or runs code from a pull request. It imports nothing from
 ``src/ilmar``, and it is in ``.github/``, a listed path, so a change to this rule
@@ -12,6 +14,7 @@ always waits for the maintainer. Whatever it cannot tell counts as a reason to w
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -29,6 +32,10 @@ LISTED_PATHS = (
     "LICENSE",
     "NOTICE",
     "THIRD_PARTY_NOTICES.md",
+    # What CI checks, and the decisions themselves.
+    "pyproject.toml",
+    "scripts/",
+    "docs/architecture/decisions/",
     # Sandbox, gateway and credentials.
     "src/ilmar/adapters/podman/",
     "src/ilmar/adapters/credentials.py",
@@ -162,19 +169,24 @@ def reasons_to_wait(api: Api, repository: str, number: int, login: str) -> list[
     return reasons
 
 
-def report(verdicts: Mapping[int, Sequence[str]]) -> str:
+def report(verdicts: Mapping[int, Sequence[str]], *, merging: bool) -> str:
+    what = "merging is on" if merging else "report only, nothing was merged"
     lines = [
-        "## Merge rule (ADR-0053): report only, nothing was merged",
+        f"## Merge rule (ADR-0053): {what}",
         "",
         "| Pull request | Verdict | Why |",
         "| --- | --- | --- |",
     ]
     for number, reasons in sorted(verdicts.items()):
-        verdict = "waits" if reasons else "would merge"
+        verdict = "waits" if reasons else "merged" if merging else "would merge"
         lines.append(f"| #{number} | {verdict} | {'; '.join(reasons) or 'every condition holds'} |")
     if not verdicts:
         lines.append("| none open | | |")
     return "\n".join(lines) + "\n"
+
+
+def _number(pull: Mapping[str, Any]) -> int:
+    return int(pull["number"])
 
 
 def _head(pull: Mapping[str, Any]) -> str:
@@ -205,9 +217,10 @@ def _pages(api: Api, path: str, key: str | None = None) -> list[Any]:
     raise RuleError(f"too many pages for {path}")
 
 
-def gh(path: str) -> Any:
-    done = subprocess.run(  # noqa: S603 - fixed program, a GET, no shell
-        ["gh", "api", "--method", "GET", path],  # noqa: S607 - the runner's gh
+def gh(path: str, *arguments: str) -> Any:
+    """A GET, unless ``arguments`` say otherwise."""
+    done = subprocess.run(  # noqa: S603 - fixed program, no shell
+        ["gh", "api", "--method", "GET", path, *arguments],  # noqa: S607 - the runner's gh
         capture_output=True,
         text=True,
         check=False,
@@ -218,18 +231,47 @@ def gh(path: str) -> Any:
     return json.loads(done.stdout)
 
 
-def main(api: Api = gh, env: Mapping[str, str] = os.environ) -> int:
+def merge(repository: str, number: int, sha: str) -> None:
+    """Merge exactly ``sha``: GitHub refuses if the branch has moved."""
+    fields = ("--method", "PUT", "-f", f"sha={sha}", "-f", "merge_method=merge")
+    done = gh(f"repos/{repository}/pulls/{number}/merge", *fields)
+    if done.get("merged") is not True:
+        raise RuleError(f"#{number} was not merged")
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    api: Api = gh,
+    env: Mapping[str, str] = os.environ,
+    merge: Callable[[str, int, str], None] = merge,
+) -> int:
+    parser = argparse.ArgumentParser(description="The merge rule (ADR-0053).")
+    parser.add_argument("--merge", action="store_true", help="merge, not only report")
+    merging = parser.parse_args(argv).merge
     repository, login = env["GITHUB_REPOSITORY"], env["ILMAR_LOGIN"]
+    verdicts: dict[int, list[str]] = {}
+    failure = None
     try:
-        numbers = [int(p["number"]) for p in _pages(api, f"repos/{repository}/pulls")]
-        text = report({n: reasons_to_wait(api, repository, n, login) for n in numbers})
+        # One at a time: after a merge, the others are no longer up to date with main.
+        for pull in sorted(_pages(api, f"repos/{repository}/pulls"), key=_number):
+            number = _number(pull)
+            reasons = reasons_to_wait(api, repository, number, login)
+            if merging and not reasons:
+                merge(repository, number, _head(pull))
+            verdicts[number] = reasons
     except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
-        print(f"the merge rule could not decide: {error}", file=sys.stderr)
+        failure = error
+    if failure is not None and not merging:
+        print(f"the merge rule could not decide: {failure}", file=sys.stderr)
         return 1
+    text = report(verdicts, merging=merging)
     print(text)
     if summary := env.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text)
+    if failure is not None:  # what was merged before it is in the report
+        print(f"the merge rule stopped: {failure}", file=sys.stderr)
+        return 1
     return 0
 
 

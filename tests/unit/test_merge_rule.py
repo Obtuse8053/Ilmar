@@ -281,8 +281,16 @@ def environment(tmp_path: Path) -> dict[str, str]:
     }
 
 
+def must_not_merge(*_: object) -> None:
+    raise AssertionError("merged")
+
+
+def run(api: merge_rule.Api, tmp_path: Path, *argv: str, merge: Any = must_not_merge) -> int:
+    return merge_rule.main(argv, api, environment(tmp_path), merge)
+
+
 def test_the_report_names_each_open_pull_request(github: GitHub, tmp_path: Path) -> None:
-    assert merge_rule.main(github, environment(tmp_path)) == 0
+    assert run(github, tmp_path) == 0
     text = (tmp_path / "summary.md").read_text()
     assert "nothing was merged" in text
     assert "| #7 | would merge | every condition holds |" in text
@@ -291,7 +299,7 @@ def test_the_report_names_each_open_pull_request(github: GitHub, tmp_path: Path)
 def test_an_unreadable_answer_fails_the_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert merge_rule.main(lambda _path: {"message": "?"}, environment(tmp_path)) == 1
+    assert run(lambda _path: {"message": "?"}, tmp_path) == 1
     assert "could not decide" in capsys.readouterr().err
     assert not (tmp_path / "summary.md").exists()
 
@@ -303,18 +311,75 @@ def test_the_rule_does_not_depend_on_code_that_can_merge_without_review() -> Non
     assert {name.split(".")[0] for name in imported} <= sys.stdlib_module_names
 
 
-def test_the_workflow_can_only_read() -> None:
+def job(name: str) -> str:
+    return re.split(r"^  \w+:\n", WORKFLOW.split("\njobs:\n", 1)[1], flags=re.M)[
+        ["report", "merge"].index(name) + 1
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "when", "writes", "command"),
+    [
+        ("report", "!=", set(), "python3 -I .github/merge_rule.py"),
+        ("merge", "==", {"contents", "pull-requests"}, "python3 -I .github/merge_rule.py --merge"),
+    ],
+)
+def test_only_the_job_that_must_be_turned_on_can_write(
+    name: str, when: str, writes: set[str], command: str
+) -> None:
+    text = job(name)
+    assert f"if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE {when} 'on'\n" in text
+    granted = dict(re.findall(r"^      ([\w-]+): (read|write)$", text, re.M))
+    assert set(granted) == {"contents", "pull-requests", "checks", "statuses"}
+    assert {scope for scope, level in granted.items() if level == "write"} == writes
+    assert re.findall(r"run: (.+)", text) == [command]
+
+
+def test_the_workflow_has_these_two_jobs_and_never_takes_a_pull_requests_code() -> None:
+    assert re.findall(r"^  (\w+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.M) == ["report", "merge"]
     assert "permissions: {}" in WORKFLOW
-    granted = re.findall(r"^      ([\w-]+): (read|write)$", WORKFLOW, re.M)
-    assert {name for name, _ in granted} == {"contents", "pull-requests", "checks", "statuses"}
-    assert {level for _, level in granted} == {"read"}
-    assert "write" not in WORKFLOW
     assert "secrets." not in WORKFLOW
-
-
-def test_the_workflow_runs_the_rule_from_main_only() -> None:
     triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
     assert re.findall(r"^  (\w+):", triggers, re.M) == ["schedule", "workflow_dispatch"]
-    assert "if: github.ref == 'refs/heads/main'" in WORKFLOW
-    assert "ref:" not in WORKFLOW  # the checkout takes main, never a pull request
-    assert re.findall(r"run: (.+)", WORKFLOW) == ["python3 -I .github/merge_rule.py"]
+    assert "ref:" not in WORKFLOW  # the checkout takes main
+
+
+# -- merging ---------------------------------------------------------------------
+
+
+def test_it_merges_the_exact_commit_it_judged(github: GitHub, tmp_path: Path) -> None:
+    merged: list[tuple[str, int, str]] = []
+    assert run(github, tmp_path, "--merge", merge=lambda *a: merged.append(a)) == 0
+    assert merged == [(REPO, 7, SHA)]
+    text = (tmp_path / "summary.md").read_text()
+    assert "merging is on" in text
+    assert "| #7 | merged |" in text
+
+
+def test_it_merges_nothing_that_waits(github: GitHub, tmp_path: Path) -> None:
+    github.behind = 1
+    assert run(github, tmp_path, "--merge") == 0  # the default merge fails the test
+    assert "| #7 | waits | not up to date with main |" in (tmp_path / "summary.md").read_text()
+
+
+def test_a_refused_merge_is_not_reported_as_merged(github: GitHub, tmp_path: Path) -> None:
+    def refuse(*_: object) -> None:
+        raise merge_rule.RuleError("the branch moved")
+
+    assert run(github, tmp_path, "--merge", merge=refuse) == 1
+    assert "| merged |" not in (tmp_path / "summary.md").read_text()
+
+
+def test_the_merge_request_names_the_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, ...]] = []
+
+    def answer(*arguments: str) -> dict[str, bool]:
+        sent.append(arguments)
+        return {"merged": len(sent) == 1}
+
+    monkeypatch.setattr(merge_rule, "gh", answer)
+    merge_rule.merge(REPO, 7, SHA)
+    assert sent[0][:3] == (f"repos/{REPO}/pulls/7/merge", "--method", "PUT")
+    assert f"sha={SHA}" in sent[0]
+    with pytest.raises(merge_rule.RuleError, match="not merged"):
+        merge_rule.merge(REPO, 7, SHA)
