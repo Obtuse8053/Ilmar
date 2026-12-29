@@ -24,16 +24,22 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_support import Setup, make_setup
+from coordinator_support import ScriptedAgent, Setup, make_setup
 from ilmar.core.components import AgentSandbox
 from ilmar.core.state_machine import RetryBackoff
 from ilmar.core.worker import Outcome
-from ilmar.domain.agent import AgentOutcome
+from ilmar.domain.agent import AgentOutcome, AgentRequest, AgentResult
 from ilmar.domain.budget import BudgetLimits, ChargeKind, ModelSpend, SuspensionReason
 from ilmar.domain.errors import ContainmentError, ProviderError
 from ilmar.domain.events import EventType
 from ilmar.domain.ledger import OperationKind as K
-from ilmar.domain.workspace import NetworkPolicy
+from ilmar.domain.workspace import (
+    ContainerHandle,
+    NetworkPolicy,
+    StopSignal,
+    StreamVerdict,
+)
+from ilmar.ports.container_runtime import ContainerRuntime
 from recovery_support import Crash
 
 LIMITS = BudgetLimits(daily_micros=10_000_000, monthly_micros=50_000_000, reserve_micros=1_000_000)
@@ -285,3 +291,60 @@ def test_a_provider_limit_behind_the_gateway_suspends_as_a_provider_cap(setup: S
     assert held is not None
     assert held.reason is SuspensionReason.PROVIDER_CAP
     assert [spend["reason"] for spend in spends(setup)] == ["model-spend-settled"]
+
+
+class Rejecting:
+    """A stream consumer that refuses the first output it is given."""
+
+    def feed(self, chunk: bytes) -> StreamVerdict:
+        return StreamVerdict.VIOLATION
+
+    def close(self) -> StreamVerdict:
+        return StreamVerdict.VIOLATION
+
+
+class Set:
+    def is_set(self) -> bool:
+        return True
+
+
+class EndedEarly(ScriptedAgent):
+    """An agent whose command the runtime ends, as for a timeout or a bad stream."""
+
+    def __init__(self, how: str) -> None:
+        super().__init__()
+        self.how = how
+
+    def run(
+        self,
+        runtime: ContainerRuntime,
+        container: ContainerHandle,
+        request: AgentRequest,
+        *,
+        stop: StopSignal | None = None,
+    ) -> AgentResult:
+        if self.how == "timeout":
+            done = runtime.run(container, ["sleep", "60"], timeout_seconds=1)
+        elif self.how == "stop":
+            done = runtime.run(container, ["sleep", "60"], timeout_seconds=300, stop=Set())
+        else:
+            done = runtime.run(
+                container, ["echo", "?"], timeout_seconds=10, stdout_consumer=Rejecting()
+            )
+        assert done.ended_early
+        return AgentResult(AgentOutcome.FAILED, "ended early", done.exit_code)
+
+
+@pytest.mark.parametrize("how", ["timeout", "stop", "rejected-stream"])
+def test_a_run_the_runtime_ends_early_is_still_settled(tmp_path: Path, how: str) -> None:
+    """The sandbox goes at once, but not the record of what it spent (#231)."""
+    setup = make_setup(tmp_path, agent_sandbox=GATEWAY)
+    object.__setattr__(setup.components, "agent_runner", EndedEarly(how))
+    setup.runtime.model_spends[name(setup)] = ModelSpend(requests=5, charged_micros=400_000)
+    setup.coordinator(budget=LIMITS).run_once()
+    (spend,) = spends(setup)
+    assert (spend["reason"], spend["requests"], spend["charged_micros"]) == (
+        "model-spend-settled", 5, 400_000,
+    )  # fmt: skip
+    assert setup.store.suspension() is None
+    assert setup.runtime.kept_gateways == {}  # removed after it was read

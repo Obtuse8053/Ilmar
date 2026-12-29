@@ -63,6 +63,12 @@ class ContainerRuntime(Protocol):
       has ``cancelled=True``. An unconfirmed removal raises ``ContainmentError``
       and quarantines the workspace, as on a timeout. A signal set before the
       command starts runs nothing. A signal that is never set changes nothing.
+    * One exception to "the whole sandbox": when ``run`` ends a ``GATEWAY``
+      sandbox early (timeout, stop, stall or rejected stream), only the
+      sandbox's own container goes. Its gateway and private network stay, so
+      that the spend can still be read (ADR-0039): ``close_model_gateway`` and
+      ``model_spend`` work as after a normal run, and ``remove_owned`` removes
+      what is left.
     * ``NetworkPolicy.UNRESTRICTED`` is refused with ``PolicyViolationError``
       unless the runtime was explicitly configured to permit it (a trusted or
       development deployment). A ``ContainerSpec`` alone never grants it.

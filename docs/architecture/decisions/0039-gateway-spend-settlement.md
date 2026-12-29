@@ -202,3 +202,25 @@ the attempt is settled as uncertain.
 - Provider usage reports carry a signed or otherwise verifiable total.
 - ADR-0037 is accepted with a different token hand-over (§4's zero settlement
   rests on it).
+
+## Amendments
+
+### 2026-12-29: a run the runtime ends early keeps its gateway (#231)
+
+§4 names the worker's removal paths. It missed one in the runtime: `run` itself
+removes a sandbox whose command timed out, was stopped, stalled or had its
+output rejected (ADR-0014, ADR-0025 §2, ADR-0035). It removed the gateway too,
+so the record was gone before it could be read, and every such run ended as
+`spend-uncertain`.
+
+For a `GATEWAY` sandbox, `run` now removes only the sandbox's own container. The
+gateway and its private network stay until the worker has settled the spend and
+removes them with `remove_owned`. This amends, by addition, the port's rule
+that the whole sandbox goes.
+
+- Nothing of the agent keeps running, and nothing else mounts the workspace, so
+  the purpose of the old rule is kept.
+- The gateway holds the model key a little longer, as it does after a normal
+  run. Its lifetime limit still stops it if the coordinator dies.
+- A request still in flight when the agent goes is settled or left unsettled as
+  §3 and §5 already describe.

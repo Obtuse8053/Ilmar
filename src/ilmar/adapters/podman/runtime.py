@@ -821,7 +821,7 @@ class PodmanRuntime:
             raise ProviderError(f"container is not running: {handle.name}")
         if stop is not None and stop.is_set():
             # Stopped before it started: nothing runs, the sandbox goes as on a stop.
-            self._remove_sandbox(container_id, handle.name)
+            self._remove_ended_sandbox(container_id, handle.name)
             return CommandResult(TIMED_OUT_EXIT_CODE, "", "", 0.0, cancelled=True)
 
         began = self._clock()
@@ -861,7 +861,7 @@ class PodmanRuntime:
             # A stop, a stall and a rejected stream are handled exactly as a
             # timeout (ADR-0025 §2, ADR-0035). If removal cannot be confirmed,
             # ContainmentError propagates.
-            self._remove_sandbox(container_id, handle.name)
+            self._remove_ended_sandbox(container_id, handle.name)
             return CommandResult(
                 TIMED_OUT_EXIT_CODE,
                 done.stdout,
@@ -1144,6 +1144,17 @@ class PodmanRuntime:
             container_id=container_id,
             name=name,
         )
+
+    def _remove_ended_sandbox(self, container_id: str, name: str) -> None:
+        """Remove what a timeout, stop, stall or rejected stream leaves (ADR-0014):
+        nothing may keep running in the sandbox. A ``GATEWAY`` sandbox keeps its
+        gateway and network, because the gateway's log is the only record of its
+        spend. ``remove_owned`` takes them once the spend is settled (ADR-0039)."""
+        if container_id not in self._routes:
+            self._remove_sandbox(container_id, name)
+            return
+        agent = _Cleanup("container", container_id, name)
+        self._discharge(self._mounted.get(container_id), [agent], name)
 
     def _remove_sandbox(self, container_id: str, name: str) -> None:
         """Remove a sandbox and its egress sidecar; quarantine the workspace until all are gone."""
