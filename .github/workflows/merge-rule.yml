@@ -1,0 +1,41 @@
+name: Merge rule (report only)
+
+# ADR-0053 §1 (#98): says which open pull requests the rule would merge, and why
+# the others wait. It merges nothing: every permission below is read-only. Turning
+# merging on is a separate change that the maintainer approves.
+#
+# It runs the rule from main and reads pull requests through the API only. No code
+# from a pull request is checked out or run. The report is in the run's summary.
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-rule
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report what the merge rule would do
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Judge the open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account Ilmar opens pull requests with.
+          ILMAR_LOGIN: ${{ vars.ILMAR_LOGIN || github.repository_owner }}
+        run: python3 -I .github/merge_rule.py

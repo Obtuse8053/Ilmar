@@ -33,9 +33,9 @@ on `main`; closing them is the maintainer's decision.
    soak run on the disposable repository.
 4. Gate 2's evidence and its gate record (#96); the mode itself is built (ADR-0050).
 
-Then the path to self-improvement (`self-improvement-design.md`): the
-safety-kernel ADR, releases (#97), repository protection (#28) and self-hosting
-on a disposable copy of Ilmar (#19, Gate 3 #98).
+Then the path to self-improvement (ADR-0053): the merge rule, first reporting
+only; the install script with rollback (#97); repository protection (#28); and
+self-hosting on a disposable copy of Ilmar (#19, Gate 3 #98).
 
 ## Recommended next task
 
@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-29: **The merge rule reports what it would merge (#98, ADR-0053):**
+  `.github/merge_rule.py`, run every hour by `merge-rule.yml` with read-only
+  permissions. It merges nothing. Turning merging on is a separate change.
 - 2026-12-29: **A run ended early keeps its spend record (#231):** a timeout,
   stop, stall or rejected stream removed the model gateway with the agent, so
   the spend could not be read and new work was suspended. The gateway now stays
