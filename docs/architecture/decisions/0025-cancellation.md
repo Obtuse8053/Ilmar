@@ -675,4 +675,4 @@ without this it outlives Ilmar and goes on making paid requests.
 - **A service manager** must allow the cleanup to finish: systemd's default of
   90 seconds before SIGKILL is left as it is.
 
-Approved by the maintainer on 2026-12-29 (#PRNUMBER).
+Approved by the maintainer on 2026-12-29 (#239).
