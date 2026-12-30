@@ -187,3 +187,18 @@ Option 3 with credential option C.
   explicit human approval.
 - GitHub App installation tokens replace personal tokens. The header
   mechanism stays the same.
+
+## Amendments
+
+### 2026-12-30: ignored files are not frozen (#98)
+
+The freeze took every file in the workspace. A cache that a tool left there was
+published although the project's `.gitignore` named it.
+
+- **A path that the base revision's `.gitignore` files ignore is left out**, unless the
+  base revision already contains it. What is verified is still what is published.
+- **A `.gitignore` in the workspace decides nothing.** The agent can write it, so it is
+  only content.
+- **Git still never runs in the workspace.** The base revision's `.gitignore` files are
+  written into a new scratch directory, and `git check-ignore` gets only the paths.
+- **What the freeze rejects is still rejected,** also inside an ignored directory.
