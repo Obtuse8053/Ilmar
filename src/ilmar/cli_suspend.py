@@ -13,7 +13,8 @@ Exit codes:
 ======  =============================================================
 0       done, or requested from the running loop (or, for ``budget``,
         nothing suspended)
-3       configuration problem, or (``resume``) the instance is in use
+3       configuration problem, an execution store that exists but cannot be
+        read, or (``resume``) the instance is in use
 78      ``resume`` refused: the cause is not gone; ``budget``: suspended
 ======  =============================================================
 """
@@ -119,7 +120,10 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
         print(f"error: {exc}", file=err)
         return CONFIGURATION
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    store = cast(ExecutionStore, open_store())  # the execution_store port, checked by plan
+    try:
+        store = cast(ExecutionStore, open_store())  # the execution_store port, checked by plan
+    except (OSError, sqlite3.Error) as exc:
+        return _unreadable(exc, err=err)
     try:
         try:
             ownership = Ownership.take(
@@ -134,12 +138,17 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
         except (FencingError, OSError) as exc:
             print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
             return CONFIGURATION
+        except sqlite3.Error as exc:
+            return _unreadable(exc, err=err)
         with ownership:
             at = now()
             context = EventContext(
                 at=at, instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
             )
-            current = store.suspension()
+            try:
+                current = store.suspension()
+            except (OSError, sqlite3.Error) as exc:
+                return _unreadable(exc, err=err)
             if args.command == "suspend":
                 if current is not None:
                     print(
@@ -168,13 +177,18 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
                     )
                 except StartLogError as exc:
                     restart_breach = f"an unusable start log ({exc})"
-            pending = unreviewed_spend(store.events(types=SPEND_EVENTS))
+            try:
+                pending = unreviewed_spend(store.events(types=SPEND_EVENTS))
+                totals = store.budget_totals(at)
+                latest = store.latest_update()
+            except (OSError, sqlite3.Error) as exc:
+                return _unreadable(exc, err=err)
             blocker = resume_blocker(
                 current,
                 now=at,
-                totals=store.budget_totals(at),
+                totals=totals,
                 limits=limits,
-                latest_update=store.latest_update(),
+                latest_update=latest,
                 provider_cap_raised=args.provider_cap_resolved,
                 check_fault_resolved=args.check_fault_resolved,
                 kill_switch_present=kill_switch.checker(
@@ -207,6 +221,12 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
             close()
 
 
+def _unreadable(exc: BaseException, *, err: TextIO) -> int:
+    """The store exists (or was asked for) but cannot be opened or read: exit 3."""
+    print(f"error: the execution store cannot be read: {exc}", file=err)
+    return CONFIGURATION
+
+
 def _request_suspend(
     config: IlmarConfig,
     layout: WorkspaceLayout,
@@ -228,7 +248,10 @@ def _request_suspend(
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     try:
-        current = reader.suspension()  # type: ignore[attr-defined]
+        try:
+            current = reader.suspension()  # type: ignore[attr-defined]
+        except (OSError, sqlite3.Error) as exc:
+            return _unreadable(exc, err=err)
     finally:
         reader.close()  # type: ignore[attr-defined]
     if current is not None:
@@ -266,14 +289,20 @@ def _status(config: IlmarConfig, *, out: TextIO, err: TextIO, now: datetime) -> 
         return CONFIGURATION
     try:
         store = opener()
-    except (OSError, sqlite3.Error):
+    except FileNotFoundError:  # nothing was ever written here
         print("no execution store yet: nothing has been charged, and nothing is suspended",
               file=out)  # fmt: skip
         return OK
+    except (OSError, sqlite3.Error) as exc:  # it exists, but cannot be opened: say so
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
     try:
         suspension = store.suspension()  # type: ignore[attr-defined]
         totals = store.budget_totals(now)  # type: ignore[attr-defined]
         pending = unreviewed_spend(store.events(types=SPEND_EVENTS))  # type: ignore[attr-defined]
+    except (OSError, sqlite3.Error) as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
     finally:
         store.close()  # type: ignore[attr-defined]
     if config.budget is None:

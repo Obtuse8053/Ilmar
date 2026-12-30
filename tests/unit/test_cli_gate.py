@@ -492,3 +492,30 @@ def test_a_person_records_reviews_and_revokes_the_autonomous_gate(
     shown = gate(approved, checkout, "show")[1]
     assert "#1 supervised active" in shown  # Gate 1 stays
     assert "#2 autonomous revoked" in shown
+
+
+@pytest.mark.parametrize(
+    ("spend", "shown"),
+    [("8", "8 USD"), ("2.5", "2.50 USD"), ("2.123456", "2.123456 USD"), ("10.05", "10.05 USD")],
+)
+def test_show_gives_the_spending_limit_in_dollars(
+    supervised: Path, checkout: Path, spend: str, shown: str
+) -> None:
+    argv = list(TRIAL)
+    argv[argv.index("--max-spend-usd") + 1] = spend
+    code, _, err = ilmar("gate", "trial", "--config", str(supervised), "--as", "alice", *argv,
+                         checkout=checkout)  # fmt: skip
+    assert (code, err) == (0, ""), err
+    code, out, _ = ilmar("gate", "show", "--config", str(supervised), checkout=checkout)
+    assert code == 0
+    assert f"3 execution(s), {shown}, 2026-03-01" in out
+    assert "micro-USD" not in out
+
+
+@pytest.mark.parametrize(
+    ("micros", "shown"),
+    [(8_000_000, "8"), (2_500_000, "2.50"), (2_123_456, "2.123456"), (1, "0.000001"),
+     (100_000_000, "100"), (2_010_000, "2.01")],
+)  # fmt: skip
+def test_amounts_are_whole_dollars_or_every_decimal(micros: int, shown: str) -> None:
+    assert cli_gate._usd(micros) == shown

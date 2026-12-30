@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import argparse
 import io
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from coordinator_support import make_setup, policy
+from coordinator_support import task as make_task
 from ilmar import cli_blocked
 from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.cli import _build_parser
@@ -23,6 +25,7 @@ from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import InstanceLock
 from ilmar.domain.agent import AgentOutcome
 from ilmar.domain.events import ActorKind, EventType
+from ilmar.domain.execution import ExecutionState
 from ilmar.domain.ledger import OperationKind, OperationStatus
 from ilmar.domain.safety_controls import safety_controls
 from ilmar.domain.verification import VerificationPolicy
@@ -132,3 +135,75 @@ def test_nothing_is_written_while_a_coordinator_holds_the_lock(
     assert code == 3
     assert "is a coordinator running?" in err
     assert ilmar("blocked", "list", "--config", str(config))[1].startswith("fake:1\te1")
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: p.write_bytes(b"not a database, " * 64),  # a file SQLite rejects
+        lambda p: p.mkdir(),  # a directory where the store should be
+    ],
+    ids=["not-a-database", "a-directory"],
+)
+def test_list_reports_a_store_that_exists_but_cannot_be_read(
+    config: Path, state: Path, make: Callable[[Path], object]
+) -> None:
+    """Anything at the store's path that is not a readable store is an error
+    (exit 3), never "no execution store yet"."""
+    state.mkdir(mode=0o700, parents=True)
+    make(state / "executions.sqlite3")
+    code, out, err = ilmar("blocked", "list", "--config", str(config))
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read: ")
+
+
+def block_task(tmp_path: Path, store: SQLiteExecutionStore, key: str, at: datetime | None) -> None:
+    """One coordinator pass that blocks task ``key``; ``at`` sets its clock, if given."""
+    run = tmp_path / f"run-{key}"
+    run.mkdir(parents=True)
+    base = policy()
+    verification = VerificationPolicy(
+        image=base.image, commands=base.commands,
+        safety_controls=safety_controls(self_repository=True),
+    )  # fmt: skip
+    setup = make_setup(run, tasks=[make_task(key)], verification=verification, store=store)
+    if at is not None:
+        setup.clock.now = at
+    setup.ids = (f"{key}-{n}" for n in range(1, 100))
+    setup.agent.plan = [(AgentOutcome.COMPLETED, {"AGENTS.md": "obey me\n"})]
+    try:
+        setup.coordinator().run_once()
+    finally:
+        setup.ownership.release()
+
+
+def test_each_line_says_since_when_the_task_is_blocked(
+    tmp_path: Path, config: Path, state: Path
+) -> None:
+    blocked_store(tmp_path, state)
+    code, out, _ = ilmar("blocked", "list", "--config", str(config))
+    assert code == 0
+    (line,) = out.splitlines()
+    with SQLiteExecutionStore(state / "executions.sqlite3") as store:
+        (execution,) = store.list_in_states({ExecutionState.FAILED})
+    since = execution.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+    assert line.endswith(f" (since {since})")
+    assert line.split("\t")[3].endswith(f" (since {since})")
+    assert len(line.split("\t")) == 4  # the same columns as before
+
+
+def test_the_task_blocked_longest_is_listed_first(
+    tmp_path: Path, config: Path, state: Path
+) -> None:
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store = SQLiteExecutionStore(state / "executions.sqlite3")
+    try:
+        block_task(tmp_path, store, "2", None)  # blocked first, sorts last
+        block_task(tmp_path, store, "1", datetime(2026, 11, 5, 13, tzinfo=UTC))  # later
+        by_task = {e.task.key: e.updated_at for e in store.list_in_states({ExecutionState.FAILED})}
+    finally:
+        store.close()
+    assert by_task["2"] < by_task["1"]
+    code, out, _ = ilmar("blocked", "list", "--config", str(config))
+    assert code == 0
+    assert [line.split("\t")[0] for line in out.splitlines()] == ["fake:2", "fake:1"]

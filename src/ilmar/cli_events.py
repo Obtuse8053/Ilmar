@@ -33,6 +33,7 @@ import json
 import sqlite3
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,6 +111,12 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     listing.add_argument(
         "--limit", type=_positive, metavar="N", help="stop after N matching events"
+    )
+    listing.add_argument(
+        "--last",
+        type=_positive,
+        metavar="N",
+        help="only the last N matching events; with --follow, new events follow them",
     )
     listing.add_argument(
         "--execution",
@@ -204,6 +211,9 @@ def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out
         print("error: no event coverage: this store has no event log yet. It starts when a "
               "coordinator next claims the store; nothing was changed.", file=err)  # fmt: skip
         return NO_COVERAGE
+    # --last keeps only the newest N matches while the log is read to its end, then
+    # prints them; it is None once they have been printed and the export streams.
+    tail: deque[str] | None = deque(maxlen=args.last) if args.last is not None else None
     try:
         while True:
             batch = store.event_lines(after_seq=cursor, limit=_BATCH)
@@ -211,6 +221,8 @@ def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out
                 try:
                     event = _decode(seq, line)
                 except CorruptEventError as exc:
+                    if tail is not None:  # the matches before the corrupt event
+                        out.write("".join(text + "\n" for text in tail))
                     out.flush()
                     print(f"error: the event at seq {seq} is corrupt ({exc}); events after "
                           "it are not printed. Run `ilmar events verify`.", file=err)  # fmt: skip
@@ -218,13 +230,20 @@ def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out
                 cursor = seq
                 if not wanted.matches(event):
                     continue
-                out.write((_text(event) if args.format == "text" else line) + "\n")
+                text = _text(event) if args.format == "text" else line
+                if tail is not None:
+                    tail.append(text)
+                    continue
+                out.write(text + "\n")
                 printed += 1
                 if args.limit is not None and printed >= args.limit:
                     out.flush()
                     return OK
             if len(batch) == _BATCH:
                 continue
+            if tail is not None:
+                out.write("".join(text + "\n" for text in tail))
+                tail = None
             out.flush()
             if not args.follow:
                 return OK
@@ -313,6 +332,7 @@ def _check_combination(args: argparse.Namespace) -> None:
     if args.action == "verify":
         listing = [name for name, given in (
             ("--after", args.after != 0), ("--limit", args.limit is not None),
+            ("--last", args.last is not None),
             ("--execution", bool(args.execution)), ("--type", bool(args.types)),
             ("--reason", bool(args.reason)), ("--follow", args.follow),
         ) if given]  # fmt: skip
@@ -327,6 +347,8 @@ def _check_combination(args: argparse.Namespace) -> None:
             raise ConfigError("events prints jsonl or text")
         if args.failures_only:
             raise ConfigError("--failures-only is for verify")
+        if args.last is not None and args.limit is not None:
+            raise ConfigError("--last and --limit cannot be combined")
         args.format = args.format or "jsonl"
 
 
