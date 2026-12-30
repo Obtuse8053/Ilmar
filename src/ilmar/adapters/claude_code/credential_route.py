@@ -147,46 +147,39 @@ class ProbeReport:
     nonempty: tuple[str, ...] = ()
 
 
-def parse_probe(stdout: str) -> ProbeReport | None:  # noqa: C901 - older than the size limit
+def parse_probe(stdout: str) -> ProbeReport | None:
     """``None`` unless every step of the probe finished and reported."""
-    variables: set[str] = set()
-    files: list[str] = []
-    settings: list[str] = []
-    mounts: list[tuple[str, frozenset[str]]] = []
-    nonempty: list[str] = []
-    home = workdir = None
-    seen: set[str] = set()
+    found: dict[str, list[str]] = {}
     for line in stdout.splitlines():
         kind, _, rest = line.partition(" ")
-        if kind in {PROBE_ERROR, PROBE_END, "ENV-DONE", "MOUNTS-DONE"}:
-            seen.add(kind)
-        elif kind == "ENV" and rest:
-            variables.add(rest)
-        elif kind == "FILE" and rest:
-            files.append(rest)
-        elif kind == "SETTING" and rest:
-            settings.append(rest)
-        elif kind == "HOME-DIR" and rest.startswith("/"):
-            home = PurePosixPath(rest)
-        elif kind == "WORKDIR" and rest.startswith("/"):
-            workdir = PurePosixPath(rest)
-        elif kind == "MOUNT":
-            point, _, options = rest.partition(" ")
-            mounts.append((point, frozenset(options.split(","))))
-        elif kind == "NONEMPTY" and rest:
-            nonempty.append(rest)
-    complete = {PROBE_END, "ENV-DONE", "MOUNTS-DONE"} <= seen and PROBE_ERROR not in seen
+        found.setdefault(kind, []).append(rest)
+
+    def named(kind: str) -> list[str]:
+        return [rest for rest in found.get(kind, []) if rest]
+
+    def path(kind: str) -> PurePosixPath | None:
+        """The last absolute path reported."""
+        paths = [rest for rest in found.get(kind, []) if rest.startswith("/")]
+        return PurePosixPath(paths[-1]) if paths else None
+
+    complete = {PROBE_END, "ENV-DONE", "MOUNTS-DONE"} <= found.keys() and PROBE_ERROR not in found
+    home, workdir = path("HOME-DIR"), path("WORKDIR")
     if not complete or home is None or workdir is None:
         return None
     return ProbeReport(
-        frozenset(variables),
-        tuple(files),
-        tuple(settings),
+        frozenset(named("ENV")),
+        tuple(named("FILE")),
+        tuple(named("SETTING")),
         home,
         workdir,
-        tuple(mounts),
-        tuple(nonempty),
+        tuple(_mount(rest) for rest in found.get("MOUNT", [])),
+        tuple(named("NONEMPTY")),
     )
+
+
+def _mount(rest: str) -> tuple[str, frozenset[str]]:
+    point, _, options = rest.partition(" ")
+    return point, frozenset(options.split(","))
 
 
 def forbidden_variables(names: Iterable[str], *, gateway_configured: bool) -> list[str]:

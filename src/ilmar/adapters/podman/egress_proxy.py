@@ -72,7 +72,7 @@ def hostname(value: str) -> str | None:
     return None
 
 
-def decide(head: bytes, allowed: frozenset[str]) -> Decision:  # noqa: C901 - older than the size limit
+def decide(head: bytes, allowed: frozenset[str]) -> Decision:
     """Apply the policy to a complete request head (without the blank line)."""
     try:
         text = head.decode("ascii")
@@ -82,7 +82,17 @@ def decide(head: bytes, allowed: frozenset[str]) -> Decision:  # noqa: C901 - ol
     parts = lines[0].split(" ")
     if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
         return Decision(False, "", "malformed request line", 400)
-    method, target, _ = parts
+    host = _target_host(parts[0], parts[1])
+    if isinstance(host, Decision):
+        return host
+    if host not in allowed:
+        return Decision(False, host, "host not listed")
+    refused = _refused_headers(lines[1:], host)
+    return Decision(True, host, "allowed", 200) if refused is None else refused
+
+
+def _target_host(method: str, target: str) -> str | Decision:
+    """The host that a ``CONNECT host:443`` names, or the refusal."""
     if method != "CONNECT":
         return Decision(False, "", f"method {method[:16]} refused")
     if target.startswith("[") or target.count(":") != 1:
@@ -91,12 +101,13 @@ def decide(head: bytes, allowed: frozenset[str]) -> Decision:  # noqa: C901 - ol
     if port != str(ALLOWED_PORT):
         return Decision(False, "", "port refused")
     host = hostname(raw_host)
-    if host is None:
-        return Decision(False, "", "target is not a hostname")
-    if host not in allowed:
-        return Decision(False, host, "host not listed")
+    return Decision(False, "", "target is not a hostname") if host is None else host
+
+
+def _refused_headers(lines: list[str], host: str) -> Decision | None:
+    """At most one ``Host`` header, and it names the target."""
     hosts_seen = []
-    for line in lines[1:]:
+    for line in lines:
         name, sep, value = line.partition(":")
         if not sep:
             return Decision(False, host, "malformed header", 400)
@@ -110,7 +121,7 @@ def decide(head: bytes, allowed: frozenset[str]) -> Decision:  # noqa: C901 - ol
             header_host = hosts_seen[0]
         if hostname(header_host) != host:
             return Decision(False, host, "Host header does not match the target")
-    return Decision(True, host, "allowed", 200)
+    return None
 
 
 def resolve_with_dns(host: str, port: int) -> Sequence[str]:
@@ -250,7 +261,7 @@ def _read_head(client: socket.socket) -> tuple[bytes | None, bytes]:
     return head, rest
 
 
-def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:  # noqa: C901 - older than the size limit
+def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:
     a.setblocking(False)
     b.setblocking(False)
     peers = {a: b, b: a}
@@ -260,26 +271,29 @@ def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:  # 
         if not readable:
             return  # idle
         for source in readable:
-            try:
-                data = source.recv(65536)
-            except BlockingIOError:
-                continue
-            except OSError:
+            if not _pass_on(source, peers[source], open_ends):
                 return
-            target = peers[source]
-            if not data:
-                open_ends.discard(source)
-                try:
-                    target.shutdown(socket.SHUT_WR)
-                except OSError:
-                    return
-                continue
-            try:
-                target.setblocking(True)
-                target.sendall(data)
-                target.setblocking(False)
-            except OSError:
-                return
+
+
+def _pass_on(source: socket.socket, target: socket.socket, open_ends: set[socket.socket]) -> bool:
+    """Send on what one end has ready; ``False`` when the connection is over."""
+    try:
+        data = source.recv(65536)
+    except BlockingIOError:
+        return True
+    except OSError:
+        return False
+    try:
+        if data:
+            target.setblocking(True)
+            target.sendall(data)
+            target.setblocking(False)
+        else:
+            open_ends.discard(source)
+            target.shutdown(socket.SHUT_WR)
+    except OSError:
+        return False
+    return True
 
 
 def _reply(client: socket.socket, status: int, text: str) -> None:

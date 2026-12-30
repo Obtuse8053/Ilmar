@@ -53,6 +53,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-30 (#256): the 22 older functions in the sandbox, the gateway, the other listed
+  code and the merge rule are within the size limits. Their behaviour is the same.
 - 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
   statements), no unexplained catch-all handlers, no unused parameters, and more. The 130
   functions that were already larger are marked. The merge rule holds a change that

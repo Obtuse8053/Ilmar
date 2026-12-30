@@ -239,7 +239,22 @@ class TrialTerms:
     rehearsal: RehearsalTerms | None = None
     """Set for a Gate 2 rehearsal (ADR-0046), ``None`` for an ordinary trial."""
 
-    def __post_init__(self) -> None:  # noqa: C901 - older than the size limit
+    def __post_init__(self) -> None:
+        self._check_repository()
+        if not isinstance(self.agent_version, str) or not _VERSION.match(self.agent_version):
+            raise ValueError("agent_version must be an exact x.y.z")
+        self._check_limits()
+        if not isinstance(self.purpose, str) or not GATE1_URL.match(self.purpose):
+            raise ValueError("purpose must be the Gate 1 issue, pull request or comment URL")
+        if self.rehearsal is None:
+            return
+        if not REHEARSAL_AUTHORIZATION.match(self.purpose):
+            raise ValueError("a rehearsal's authorization must be the URL of a comment on "
+                             "https://github.com/Obtuse8053/Ilmar/issues/96")  # fmt: skip
+        if self.max_spend_micros > self.rehearsal.workspace_cap_micros:
+            raise ValueError("max_spend_micros may not exceed the attested workspace cap")
+
+    def _check_repository(self) -> None:
         if type(self.repository_id) is not int or not 0 < self.repository_id < 2**53:
             raise ValueError("repository_id must be a positive integer")
         if self.repository_id == ILMAR_REPOSITORY_ID:
@@ -248,8 +263,8 @@ class TrialTerms:
             raise ValueError("repository must be owner/name")
         if self.repository.lower() == "obtuse8053/ilmar":
             raise ValueError("a trial never runs on Ilmar's own repository")
-        if not isinstance(self.agent_version, str) or not _VERSION.match(self.agent_version):
-            raise ValueError("agent_version must be an exact x.y.z")
+
+    def _check_limits(self) -> None:
         if type(self.max_executions) is not int or not 0 < self.max_executions <= (
             TRIAL_MAX_EXECUTIONS
         ):
@@ -260,15 +275,6 @@ class TrialTerms:
             raise ValueError("trial times must be timezone-aware")
         if not timedelta(0) < self.expires_at - self.starts_at <= TRIAL_MAX_DURATION:
             raise ValueError("a trial lasts more than nothing and at most 72 hours")
-        if not isinstance(self.purpose, str) or not GATE1_URL.match(self.purpose):
-            raise ValueError("purpose must be the Gate 1 issue, pull request or comment URL")
-        if self.rehearsal is None:
-            return
-        if not REHEARSAL_AUTHORIZATION.match(self.purpose):
-            raise ValueError("a rehearsal's authorization must be the URL of a comment on "
-                             "https://github.com/Obtuse8053/Ilmar/issues/96")  # fmt: skip
-        if self.max_spend_micros > self.rehearsal.workspace_cap_micros:
-            raise ValueError("max_spend_micros may not exceed the attested workspace cap")
 
     def to_json(self) -> str:
         """An ordinary trial's JSON has no rehearsal key at all, so records written
