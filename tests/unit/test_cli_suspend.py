@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import io
 import os
+import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -19,6 +21,7 @@ import pytest
 from ilmar import cli_suspend
 from ilmar.adapters.sqlite import SQLiteExecutionStore
 from ilmar.cli import _build_parser
+from ilmar.config import load_config
 from ilmar.core import operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import InstanceLock, Ownership
@@ -303,3 +306,76 @@ def test_another_suspension_cannot_hide_uncertain_spend(config: Path, state: Pat
     code, _, _ = ilmar("resume", "--config", str(config), "--as", "bob",
                        "--provider-spend-reviewed")  # fmt: skip
     assert code == 0
+
+
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda p: p.write_bytes(b"not a database, " * 64),  # a file SQLite rejects
+        lambda p: p.mkdir(),  # a directory where the store should be
+    ],
+    ids=["not-a-database", "a-directory"],
+)
+def test_budget_reports_a_store_that_exists_but_cannot_be_read(
+    config: Path, state: Path, make: Callable[[Path], object]
+) -> None:
+    """Only a missing store is "no execution store yet"; anything else at its
+    path that cannot be read is an error (exit 3), as for ``ilmar gate show``."""
+    state.mkdir()
+    make(state / "executions.sqlite3")
+    code, out, err = ilmar("budget", "--config", str(config))
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read: ")
+
+
+NOT_A_DATABASE = b"not a database, " * 64
+
+
+@pytest.mark.parametrize("command", ["suspend", "resume"])
+def test_suspend_and_resume_report_a_store_that_is_not_a_database(
+    config: Path, state: Path, command: str
+) -> None:
+    state.mkdir()
+    (state / "executions.sqlite3").write_bytes(NOT_A_DATABASE)
+    code, out, err = ilmar(command, "--config", str(config), "--as", "alice")
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read: ")
+    assert "file is not a database" in err
+
+
+def test_request_suspend_reports_a_store_that_is_not_a_database(config: Path, state: Path) -> None:
+    state.mkdir()
+    (state / "executions.sqlite3").write_bytes(NOT_A_DATABASE)
+    args = _build_parser().parse_args(["suspend", "--config", str(config), "--as", "alice"])
+    out, err = io.StringIO(), io.StringIO()
+    code = cli_suspend._request_suspend(
+        load_config(config), WorkspaceLayout.under(state), args, NOW, out=out, err=err
+    )
+    assert (code, out.getvalue()) == (3, "")
+    assert err.getvalue().startswith("error: the execution store cannot be read: ")
+    assert not (state / "coordinator" / "requests" / "operator" / "suspend.json").exists()
+
+
+def test_request_suspend_reports_a_store_whose_read_fails(
+    config: Path, state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store opens, but reading its suspension fails: still exit 3, and the store
+    is closed."""
+    closed: list[bool] = []
+
+    class Unreadable:
+        def suspension(self) -> None:
+            raise sqlite3.DatabaseError("file is not a database")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(cli_suspend, "event_reader", lambda _config: Unreadable)
+    args = _build_parser().parse_args(["suspend", "--config", str(config), "--as", "alice"])
+    out, err = io.StringIO(), io.StringIO()
+    code = cli_suspend._request_suspend(
+        load_config(config), WorkspaceLayout.under(state), args, NOW, out=out, err=err
+    )
+    assert (code, out.getvalue()) == (3, "")
+    assert err.getvalue() == "error: the execution store cannot be read: file is not a database\n"
+    assert closed == [True]

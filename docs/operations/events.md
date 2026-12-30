@@ -15,6 +15,7 @@ nothing else is planned, created or needs to be installed) or with
 ```sh
 ilmar events --config ilmar.toml                       # every event, JSON lines
 ilmar events --config ilmar.toml --after 1200          # after a consumer's cursor
+ilmar events --config ilmar.toml --last 20 --format text   # the latest 20 events
 ilmar events --config ilmar.toml --follow              # keep printing new events
 ilmar events --db executions.sqlite3 --format text --execution x18b2c4d6e8f0
 ilmar events --db executions.sqlite3 --type operation.failed --reason push-rejected
@@ -27,7 +28,10 @@ ilmar events --db executions.sqlite3 --type operation.failed --reason push-rejec
   - `--type` with an exact type (`operation.reconciled`) or a family
     (`operation`);
   - `--reason CODE`;
-  - `--after SEQ` and `--limit N`.
+  - `--after SEQ` and `--limit N`;
+  - `--last N` prints only the last N matching events, in the usual order. It
+    cannot be combined with `--limit`. With `--follow`, the new events come
+    after them.
 - **Export is at-least-once.** A consumer keeps its own cursor (the last `seq`
   it processed) and deduplicates by `(instance, seq)`. The exporter changes
   nothing, so a crashed export is simply run again with `--after`.

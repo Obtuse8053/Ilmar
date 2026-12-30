@@ -4,7 +4,8 @@
 A task whose candidate touched a protected safety control keeps Ilmar's claim
 and is *blocked*. Only a maintainer resolves it:
 
-* ``list`` shows every blocked task with what its failure recorded (read only);
+* ``list`` shows every blocked task with what its failure recorded and since
+  when it has waited (UTC), the longest-waiting first (read only);
 * ``release TASK --as NAME`` releases the claim and lets the task be picked
   again, as a new execution;
 * ``abandon TASK --as NAME`` releases the claim and keeps the task out of
@@ -22,7 +23,7 @@ Exit codes:
 ======  =============================================================
 0       done
 1       nothing blocked matches the task, or it is already resolved
-3       configuration problem, or the instance is in use
+3       configuration problem, the instance is in use, or the store cannot be read
 ======  =============================================================
 """
 
@@ -153,19 +154,31 @@ def _list(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
         return CONFIGURATION
     try:
         store = cast(ExecutionStore, opener())
-    except (OSError, sqlite3.Error):
+    except FileNotFoundError:  # nothing was ever written here
         print("no execution store yet: nothing is blocked", file=out)
         return OK
+    except (OSError, sqlite3.Error) as exc:  # it exists, but cannot be opened: say so
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
     try:
-        found = blocked.blocked(store)
-        if not found:
+        try:
+            found = blocked.blocked(store)
+            rows = [
+                (execution, blocked.protected_paths(execution)[:_ERROR_LIMIT])
+                for execution in found
+            ]
+        except (OSError, sqlite3.Error) as exc:
+            print(f"error: the execution store cannot be read: {exc}", file=err)
+            return CONFIGURATION
+        if not rows:
             print("nothing is blocked", file=out)
             return OK
-        for execution in found:
-            error = blocked.protected_paths(execution)[:_ERROR_LIMIT]
+        rows.sort(key=lambda row: row[0].updated_at)  # longest-waiting first; stable
+        for execution, error in rows:
+            since = execution.updated_at.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
             print(
                 f"{execution.task.provider}:{execution.task.key}\t{execution.id}\t"
-                f"attempt {execution.attempt}\t{error}",
+                f"attempt {execution.attempt}\t{error} (since {since})",
                 file=out,
             )
         return OK

@@ -27,6 +27,7 @@ from ilmar.cli_loop import make_coordinator
 from ilmar.config import load_config
 from ilmar.core.coordinator import ExitCode
 from ilmar.core.ownership import Ownership
+from ilmar.domain.budget import micros_to_usd
 from ilmar.domain.errors import ConfigError, FencingError, OwnershipConflictError
 
 RUN_MODE_REQUIRED = (
@@ -36,15 +37,32 @@ RUN_MODE_REQUIRED = (
 )
 
 
+# Commands that document exit 3 for a usage or configuration problem. argparse exits 2
+# for every usage error, so for these commands a usage error is mapped to 3 here.
+# `run`, `config`, no command and an unknown command keep argparse's 2.
+USAGE_IS_CONFIGURATION = frozenset(
+    {
+        "events",
+        "cancel",
+        "suspend",
+        "resume",
+        "budget",
+        "blocked",
+        "gate",
+        "project",
+        "quarantine",
+    }
+)
+
+
 def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901 - older than the size limit
     parser = _build_parser()
     words = list(sys.argv[1:] if argv is None else argv)
     try:
         args = parser.parse_args(words)
     except SystemExit as stop:
-        # `ilmar events` uses exit 2 for "no event coverage": a usage error there is 3.
-        if words[:1] in (["events"], ["cancel"]) and stop.code == 2:
-            return cli_events.CONFIGURATION
+        if stop.code == 2 and words[:1] and words[0] in USAGE_IS_CONFIGURATION:
+            return int(ExitCode.CONFIGURATION)
         raise
     if args.command == "events":
         return cli_events.run(args)
@@ -144,6 +162,16 @@ def _config_validate(path: Path, *, check_environment: bool = False) -> int:  # 
     policy = blueprint.context.verification
     names = ", ".join(c.name for c in policy.commands)
     print(f"  verification: {names} ({policy.digest()})")
+    print(f"  mode: {config.autonomy.mode}")
+    if config.budget is None:
+        print("  budget: none")
+    else:
+        limits = config.budget.limits
+        print(
+            f"  budget: {micros_to_usd(limits.daily_micros)} USD a day, "
+            f"{micros_to_usd(limits.monthly_micros)} USD a month, "
+            f"{micros_to_usd(limits.reserve_micros)} USD reserved per attempt"
+        )
     systemd = config.credentials_from == "systemd-credentials"
     origin = "systemd credentials" if systemd else "environment"
     if not check_environment:

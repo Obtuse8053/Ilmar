@@ -48,6 +48,7 @@ from ilmar.config import IlmarConfig, load_config
 from ilmar.core import gate_review, operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
+from ilmar.domain.budget import micros_to_usd
 from ilmar.domain.errors import (
     ConfigError,
     FencingError,
@@ -452,6 +453,14 @@ def _rehearsal_text(terms: TrialTerms) -> str:
             f"{r.workspace_cap_micros / 1_000_000:.2f} USD, ")  # fmt: skip
 
 
+def _usd(micros: int) -> str:
+    """``8``, ``2.50`` or ``2.123456``: whole dollars bare, otherwise at least two
+    decimals, and never rounded (``micros_to_usd``, as ``ilmar budget`` shows)."""
+    text = micros_to_usd(micros)
+    whole, _, cents = text.partition(".")
+    return text if not cents or len(cents) >= 2 else f"{whole}.{cents}0"
+
+
 def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
     try:
         opener = event_reader(config)
@@ -480,7 +489,7 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
         kind = "" if t.terms.rehearsal is None else f" ({REHEARSAL_KIND})"
         print(f"trial #{t.seq}{kind} {state}: repository {t.terms.repository_id} "
               f"({t.terms.repository}), agent {t.terms.agent_version}, "
-              f"{t.terms.max_executions} execution(s), {t.terms.max_spend_micros} micro-USD, "
+              f"{t.terms.max_executions} execution(s), {_usd(t.terms.max_spend_micros)} USD, "
               f"{t.terms.starts_at.isoformat()} to {t.terms.expires_at.isoformat()}, "
               f"{_rehearsal_text(t.terms)}by {t.authorized_by}; for {t.terms.purpose}",
               file=out)  # fmt: skip
