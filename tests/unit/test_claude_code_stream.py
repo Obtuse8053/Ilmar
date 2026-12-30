@@ -198,6 +198,30 @@ def test_rate_limit_events_are_accepted_before_between_and_after_the_result() ->
     assert validator.telemetry_after_result == 1
 
 
+def recorded_tool_progress() -> list[str]:
+    fixture = json.loads((FIXTURES / "2.1.318-tool-progress.json").read_text())
+    return [json.dumps(sample) for sample in fixture["samples"]]
+
+
+def test_tool_progress_is_accepted_and_is_not_progress() -> None:
+    """Claude Code sends it on a timer, also while a command hangs (#244)."""
+    beats = recorded_tool_progress()
+    assert len(beats) == 2
+    validator = StreamValidator()
+    assert validator.feed(lines(INIT, ASSISTANT)) is V.PROGRESS
+    for beat in beats:
+        assert validator.feed(lines(beat)) is V.NONE
+    assert validator.feed(lines(TOOL_RESULT)) is V.PROGRESS
+    validator.feed(lines(SUCCESS_RESULT))
+    assert validator.close() is not V.VIOLATION
+    assert validator.result is not None
+
+
+def test_tool_progress_after_the_result_is_a_violation() -> None:
+    data = lines(INIT, SUCCESS_RESULT, recorded_tool_progress()[0])
+    assert rejection(data) == Rejection(Violation.DATA_AFTER_RESULT, 3)
+
+
 def test_trailing_telemetry_is_bounded() -> None:
     within = lines(INIT, SUCCESS_RESULT, *[RATE_LIMIT] * MAX_TRAILING_TELEMETRY)
     assert rejection(within) is None
@@ -210,9 +234,14 @@ def test_the_verified_list_is_closed_and_recorded() -> None:
     the result. Changing this list needs a recorded sample, the live test and
     maintainer review (ADR-0035 §2)."""
     entries = {(e.type, e.subtype): e for e in VERIFIED_TELEMETRY}
-    assert set(entries) == {("rate_limit_event", None), ("system", "api_retry")}
+    assert set(entries) == {
+        ("rate_limit_event", None),
+        ("system", "api_retry"),
+        ("tool_progress", None),
+    }
     assert entries["rate_limit_event", None].after_result
     assert not entries["system", "api_retry"].after_result
+    assert not entries["tool_progress", None].after_result
     assert all(e.observed_on and e.basis for e in VERIFIED_TELEMETRY)
 
 
@@ -359,7 +388,7 @@ SECRET = "sk-ant-api03-AbC123_must-never-appear"
         (f'["{SECRET}"]', "not an object"),
         (f'{{"text": "{SECRET}"}}', "no type"),
         (f'{{"type": "assistant", "subtype": ["{SECRET}"]}}', "subtype is not a string"),
-        (f'{{"type": "tool_progress", "text": "{SECRET}"}}', "unknown type tool_progress"),
+        (f'{{"type": "tool_summary", "text": "{SECRET}"}}', "unknown type tool_summary"),
         (f'{{"type": "{SECRET}"}}', "unknown type"),
         ('{"type": "Has Spaces"}', "unknown type"),
         ('{"type": "digits9"}', "unknown type"),

@@ -18,6 +18,9 @@ If a file named ``outage`` is there, every model request meets the outage it
 names (#193): an HTTP status, ``html-<status>`` (a proxy's page, not the API's
 JSON), ``halted`` (the gateway's own refusal of a stopped attempt), ``reset``
 (the connection closes without an answer) or ``hang`` (no answer at all).
+
+If a file named ``slow-tool`` is there, the first answer is a call of the Bash
+tool with the command in that file, so a test can make a tool take a while.
 Standard library only.
 """
 
@@ -34,6 +37,7 @@ PORT, LOG, TOKEN = int(sys.argv[1]), sys.argv[2], sys.argv[3]
 BIND = sys.argv[4] if len(sys.argv) > 4 else "127.0.0.1"
 REFUSE_CAP = os.path.join(os.path.dirname(os.path.abspath(LOG)), "refuse-cap")
 OUTAGE = os.path.join(os.path.dirname(os.path.abspath(LOG)), "outage")
+SLOW_TOOL = os.path.join(os.path.dirname(os.path.abspath(LOG)), "slow-tool")
 OUTAGE_ERRORS = {
     500: ("api_error", "Internal server error"),
     529: ("overloaded_error", "Overloaded"),
@@ -111,8 +115,17 @@ REAL_USAGE = {"service_tier": "standard", "inference_geo": "global", "speed": "s
 """What the real API reports besides the counts (#198)."""
 
 
-def _sse(model: str) -> bytes:
+def _sse(model: str, command: str | None = None) -> bytes:
+    """A streamed "OK", or a call of the Bash tool with ``command``."""
     usage = {**REAL_USAGE, "input_tokens": 10, "output_tokens": 1}
+    block: dict[str, Any] = {"type": "text", "text": ""}
+    delta = {"type": "text_delta", "text": "OK"}
+    if command is not None:
+        block = {"type": "tool_use", "id": "toolu_stub", "name": "Bash", "input": {}}
+        delta = {
+            "type": "input_json_delta",
+            "partial_json": json.dumps({"command": command, "description": "Wait"}),
+        }
     events = [
         (
             "message_start",
@@ -135,7 +148,7 @@ def _sse(model: str) -> bytes:
             {
                 "type": "content_block_start",
                 "index": 0,
-                "content_block": {"type": "text", "text": ""},
+                "content_block": block,
             },
         ),
         (
@@ -143,7 +156,7 @@ def _sse(model: str) -> bytes:
             {
                 "type": "content_block_delta",
                 "index": 0,
-                "delta": {"type": "text_delta", "text": "OK"},
+                "delta": delta,
             },
         ),
         ("content_block_stop", {"type": "content_block_stop", "index": 0}),
@@ -151,7 +164,10 @@ def _sse(model: str) -> bytes:
             "message_delta",
             {
                 "type": "message_delta",
-                "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+                "delta": {
+                    "stop_reason": "end_turn" if command is None else "tool_use",
+                    "stop_sequence": None,
+                },
                 "usage": {
                     "input_tokens": 10,
                     "output_tokens": 1,
@@ -242,7 +258,11 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, b'{"input_tokens": 10}', "application/json")
         elif path.endswith("/v1/messages"):
             if shape["stream"]:
-                self._send(200, _sse(model), "text/event-stream")
+                command = None
+                if os.path.exists(SLOW_TOOL) and "tool_result" not in shape["content_blocks"]:
+                    with open(SLOW_TOOL, encoding="utf-8") as slow:
+                        command = slow.read().strip()
+                self._send(200, _sse(model, command), "text/event-stream")
             else:
                 self._send(200, _message(model), "application/json")
         else:

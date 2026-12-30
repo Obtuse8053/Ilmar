@@ -82,6 +82,16 @@ VERIFIED_TELEMETRY: tuple[TelemetryEntry, ...] = (
         observed_on="documented",
         basis="Claude Code headless documentation [R15]",
     ),
+    # Sent every 30 seconds while a tool call runs, on a timer: also when the
+    # command hangs. So it must never count as progress (#244).
+    TelemetryEntry(
+        "tool_progress",
+        None,
+        after_result=False,
+        observed_on="2.1.318",
+        basis="recorded offline from the pinned version: "
+        "tests/fixtures/claude_code_streams/2.1.318-tool-progress.json",
+    ),
 )
 
 
