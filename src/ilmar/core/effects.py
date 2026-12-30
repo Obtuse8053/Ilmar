@@ -384,7 +384,9 @@ class Effects:
 
         A note that contains a configured secret (an agent's summary in a failure
         reason, say) is replaced by a fixed text that names only the variables
-        (#110, ADR-0038)."""
+        (#110, ADR-0038). A note can quote an agent, so an HTML comment in it is
+        defused: a tracker may keep Ilmar's own claims in such comments (#251)."""
+        message = message.replace("<!--", "&lt;!--")
         found = self._c.secret_scanner.scan_text(message, where="a tracker note")
         if found:
             names = ", ".join(sorted({f.name for f in found}))

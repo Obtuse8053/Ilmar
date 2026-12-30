@@ -1428,7 +1428,7 @@ class _Run:
             self.note(
                 execution,
                 "failed",
-                f"Ilmar could not complete this: {reason}\n\n"
+                f"Ilmar could not complete this: {reason}\n\n{self.why_nothing_changed(execution)}"
                 f"To have it tried again, add the label `{label}`.",
             )
             effects.release(self.current(), self.lease, step="failed")  # repeatable
@@ -1446,6 +1446,18 @@ class _Run:
         code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.CANCELLED)
         detail = self.recorded_reason(S.CANCELLED) or execution.last_error or ""
         return WorkerResult(self.id, Outcome.CANCELLED, detail, code=code)
+
+    def why_nothing_changed(self, execution: Execution) -> str:
+        """The agent's own words when it left no change (#251): it may have stopped
+        because the task needs a file that is held back, and nothing else shows that."""
+        if self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED) != "no-changes":
+            return ""
+        run = self.op(execution, K.RUN_AGENT)
+        summary = "" if run is None else run.result.get("summary", "").strip()
+        if not summary:
+            return ""
+        quoted = "\n".join(f"> {line}" for line in summary.splitlines())
+        return f"Reported by the agent (not verified):\n\n{quoted}\n\n"
 
     def quarantine_remains(self) -> WorkerResult:
         code = self.recorded_code(EventType.RESOURCE_QUARANTINED)
@@ -1511,12 +1523,16 @@ def _never(what: str, name: str) -> _Deterministic:
 
 def instructions(task: Task, held_back: Iterable[str] = ()) -> str:
     """What the agent is told. ``held_back`` are the patterns that stop a change
-    (#246). Naming them only spares the agent a wasted run: the checks decide."""
+    (#246). Naming them only spares the agent a wasted run: the checks decide. They
+    compare paths, not meaning, so the agent is also told not to work around them
+    (#251); that is a request, and review is what catches it."""
     listed = ", ".join(f"`{pattern}`" for pattern in dict.fromkeys(held_back))
     files = (
         "- Leave these files as they are: do not add, change, move or delete any of them. "
         "One such change, however small, and none of your work is used. If the task needs "
-        "one changed, do the rest and say in your summary which file needs what. In this "
+        "one changed, do the rest and say in your summary which file needs what. Do not get "
+        "the same effect another way, such as in another file, a copy or an override. If "
+        "the task cannot be done without changing one, stop and say so. In this "
         "list, a name ending in `/` means everything in that directory, `*` any part of a "
         f"name, and `**/` any directory or none: {listed}\n"
         if listed
