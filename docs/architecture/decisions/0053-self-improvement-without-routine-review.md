@@ -103,3 +103,19 @@ On a disposable copy of Ilmar (#19), without a person acting:
 4. **A copy of Ilmar may run unattended with `self_repository = true`**, which ADR-0030
    refused. The setting only adds protected paths. Ilmar's own repository and its forks
    are still refused, by ID and by name.
+
+### 2026-12-30: no waiting between changes (#98)
+
+In the first trial, five changes merged one after another only because a script started
+the rule and gave Ilmar one task at a time.
+
+1. **The rule runs each time CI finishes.** The hourly run stays, in case one is missed.
+2. **It brings a change up to date.** When being behind `main` is all that a change waits
+   for, the workflow merges `main` into its branch and starts CI on the result. It does so
+   for one change per run, and only while merging is on. It then waits until CI has finished
+   and starts the rule again, because GitHub does not. That new run merges the change if CI
+   is green on the new commit, and only if merging is still on. The merging job may therefore
+   also start workflows (`actions: write`).
+   It still never checks out or runs code from a pull request.
+3. **It closes the finished task** (`issues: write`). GitHub closes no linked issue when a
+   workflow's own token does the merge.

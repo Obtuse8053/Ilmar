@@ -285,8 +285,28 @@ def must_not_merge(*_: object) -> None:
     raise AssertionError("merged")
 
 
-def run(api: merge_rule.Api, tmp_path: Path, *argv: str, merge: Any = must_not_merge) -> int:
-    return merge_rule.main(argv, api, environment(tmp_path), merge)
+def must_not_update(*_: object) -> None:
+    raise AssertionError("updated")
+
+
+def must_not_rerun(*_: object) -> None:
+    raise AssertionError("started again")
+
+
+def must_not_close(*_: object) -> None:
+    raise AssertionError("closed")
+
+
+def run(
+    api: merge_rule.Api,
+    tmp_path: Path,
+    *argv: str,
+    merge: Any = must_not_merge,
+    update: Any = must_not_update,
+    close: Any = must_not_close,
+    rerun: Any = must_not_rerun,
+) -> int:
+    return merge_rule.main(argv, api, environment(tmp_path), merge, update, close, rerun)
 
 
 def test_the_report_names_each_open_pull_request(github: GitHub, tmp_path: Path) -> None:
@@ -321,7 +341,12 @@ def job(name: str) -> str:
     ("name", "when", "writes", "command"),
     [
         ("report", "!=", set(), "python3 -I .github/merge_rule.py"),
-        ("merge", "==", {"contents", "pull-requests"}, "python3 -I .github/merge_rule.py --merge"),
+        (
+            "merge",
+            "==",
+            {"contents", "pull-requests", "actions", "issues"},
+            "python3 -I .github/merge_rule.py --merge",
+        ),
     ],
 )
 def test_only_the_job_that_must_be_turned_on_can_write(
@@ -329,8 +354,8 @@ def test_only_the_job_that_must_be_turned_on_can_write(
 ) -> None:
     text = job(name)
     assert f"if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE {when} 'on'\n" in text
-    granted = dict(re.findall(r"^      ([\w-]+): (read|write)$", text, re.M))
-    assert set(granted) == {"contents", "pull-requests", "checks", "statuses"}
+    granted = dict(re.findall(r"^      ([\w-]+): (read|write)\b", text, re.M))
+    assert set(granted) == {"contents", "pull-requests", "checks", "statuses"} | writes
     assert {scope for scope, level in granted.items() if level == "write"} == writes
     assert re.findall(r"run: (.+)", text) == [command]
 
@@ -340,7 +365,12 @@ def test_the_workflow_has_these_two_jobs_and_never_takes_a_pull_requests_code() 
     assert "permissions: {}" in WORKFLOW
     assert "secrets." not in WORKFLOW
     triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert re.findall(r"^  (\w+):", triggers, re.M) == ["schedule", "workflow_dispatch"]
+    assert re.findall(r"^  (\w+):", triggers, re.M) == [
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch",
+    ]
+    assert f"workflows: [{re.findall('^name: (.+)$', CI, re.M)[0]}]" in triggers
     assert "ref:" not in WORKFLOW  # the checkout takes main
 
 
@@ -357,9 +387,9 @@ def test_it_merges_the_exact_commit_it_judged(github: GitHub, tmp_path: Path) ->
 
 
 def test_it_merges_nothing_that_waits(github: GitHub, tmp_path: Path) -> None:
-    github.behind = 1
+    github.pull["draft"] = True
     assert run(github, tmp_path, "--merge") == 0  # the default merge fails the test
-    assert "| #7 | waits | not up to date with main |" in (tmp_path / "summary.md").read_text()
+    assert "| #7 | waits | closed or a draft |" in (tmp_path / "summary.md").read_text()
 
 
 def test_a_refused_merge_is_not_reported_as_merged(github: GitHub, tmp_path: Path) -> None:
@@ -383,3 +413,231 @@ def test_the_merge_request_names_the_commit(monkeypatch: pytest.MonkeyPatch) -> 
     assert f"sha={SHA}" in sent[0]
     with pytest.raises(merge_rule.RuleError, match="not merged"):
         merge_rule.merge(REPO, 7, SHA)
+
+
+# -- bringing a change up to date ------------------------------------------------
+
+
+def test_a_change_that_is_only_behind_is_updated(github: GitHub, tmp_path: Path) -> None:
+    github.behind = 1
+    done: list[tuple[object, ...]] = []
+    code = run(
+        github,
+        tmp_path,
+        "--merge",
+        update=lambda *a: done.append(("update", *a)),
+        rerun=lambda *a: done.append(("rerun", *a)),
+    )
+    assert code == 0
+    assert done == [("update", REPO, 7, SHA, "ilmar/task-7"), ("rerun", REPO, 7)]
+    assert (
+        "| #7 | waits | not up to date with main: updated" in (tmp_path / "summary.md").read_text()
+    )
+
+
+def test_the_report_alone_updates_nothing(github: GitHub, tmp_path: Path) -> None:
+    github.behind = 1
+    assert run(github, tmp_path) == 0  # the default update fails the test
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"draft": True}, {"user": {"login": "someone"}}, {"base": {"ref": "other"}}],
+)
+def test_a_change_that_would_wait_anyway_is_not_updated(
+    github: GitHub, tmp_path: Path, change: dict[str, Any]
+) -> None:
+    github.behind = 1
+    github.pull |= change
+    assert run(github, tmp_path, "--merge") == 0
+
+
+def test_a_change_with_red_checks_or_listed_files_is_not_updated(
+    github: GitHub, tmp_path: Path
+) -> None:
+    github.behind = 1
+    github.runs[0]["conclusion"] = "failure"
+    assert run(github, tmp_path, "--merge") == 0
+    github.runs[0]["conclusion"] = "success"
+    github.files = [changed("deploy/x")]
+    assert run(github, tmp_path, "--merge") == 0
+
+
+def test_one_update_a_run(github: GitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pulls = [{**github.pull, "number": n} for n in (7, 8)]
+    monkeypatch.setattr(merge_rule, "reasons_to_wait", lambda *_: [merge_rule.BEHIND])
+    updated: list[int] = []
+
+    def rerun(_repository: str, number: int) -> None:
+        assert updated == [number] == [7]
+        raise merge_rule.RuleError("CI did not finish")  # the hourly run goes on with it
+
+    def update(*a: Any) -> None:
+        updated.append(a[1])
+
+    assert run(lambda _: pulls, tmp_path, "--merge", update=update, rerun=rerun) == 0
+    assert updated == [7]
+
+
+def test_a_failed_update_does_not_stop_the_others(
+    github: GitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pulls = [{**github.pull, "number": n} for n in (7, 8)]
+    monkeypatch.setattr(merge_rule, "reasons_to_wait", lambda *_: [merge_rule.BEHIND])
+
+    def update(_repository: str, number: int, *_: object) -> None:
+        if number == 7:
+            raise merge_rule.RuleError("merge conflict")
+
+    again: list[int] = []
+    code = run(
+        lambda _: pulls, tmp_path, "--merge", update=update, rerun=lambda *a: again.append(a[1])
+    )
+    assert code == 0
+    assert again == [8]
+    text = (tmp_path / "summary.md").read_text()
+    assert "| #7 | waits | not up to date with main, and it could not be updated |" in text
+    assert "| #8 | waits | not up to date with main: updated, CI runs again |" in text
+
+
+def test_ci_starts_only_after_the_branch_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, ...]] = []
+    heads = [SHA, SHA, "b" * 40]
+
+    def answer(*arguments: str) -> Any:
+        sent.append(arguments)
+        return {"head": {"sha": heads.pop(0)}} if len(arguments) == 1 else None
+
+    monkeypatch.setattr(merge_rule, "gh", answer)
+    merge_rule.update(REPO, 7, SHA, "ilmar/task-7", lambda _: None)
+    pull = f"repos/{REPO}/pulls/7"
+    assert [a[0] for a in sent] == [
+        f"{pull}/update-branch",
+        *[pull] * 3,
+        f"repos/{REPO}/actions/workflows/ci.yml/dispatches",
+    ]
+    assert f"expected_head_sha={SHA}" in sent[0]
+    assert "ref=ilmar/task-7" in sent[-1]
+
+
+def test_a_branch_that_never_moves_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[tuple[str, ...]] = []
+
+    def answer(*arguments: str) -> Any:
+        sent.append(arguments)
+        return {"head": {"sha": SHA}}
+
+    monkeypatch.setattr(merge_rule, "gh", answer)
+    with pytest.raises(merge_rule.RuleError, match="did not move"):
+        merge_rule.update(REPO, 7, SHA, "ilmar/task-7", lambda _: None)
+    assert not any("dispatches" in a[0] for a in sent)
+
+
+def ci_answers(
+    monkeypatch: pytest.MonkeyPatch, polls: list[list[dict[str, Any]] | None]
+) -> list[tuple[str, ...]]:
+    """``polls``: the check runs at each look, or None when GitHub gives no answer."""
+    sent: list[tuple[str, ...]] = []
+
+    def answer(*arguments: str) -> Any:
+        sent.append(arguments)
+        if "/check-runs" in arguments[0]:
+            if (runs := polls.pop(0) if len(polls) > 1 else polls[0]) is None:
+                raise merge_rule.RuleError("no answer")
+            return {"check_runs": runs}
+        return {"head": {"sha": SHA}} if len(arguments) == 1 else None
+
+    monkeypatch.setattr(merge_rule, "gh", answer)
+    return sent
+
+
+def test_the_rule_starts_again_when_ci_has_finished(monkeypatch: pytest.MonkeyPatch) -> None:
+    done = [{"name": n, "status": "completed"} for n in CI_CHECKS]
+    running = [*done[1:], {"name": CI_CHECKS[0], "status": "in_progress"}]
+    sent = ci_answers(monkeypatch, [[], None, done[1:], running, done])
+    waited: list[float] = []
+    merge_rule.rerun(REPO, 7, waited.append)
+    assert len(waited) == 5
+    started = [a for a in sent if len(a) > 1]
+    assert [a[0] for a in started] == [
+        f"repos/{REPO}/actions/workflows/merge-rule.yml/dispatches",
+    ]
+    assert "ref=main" in started[0]
+    assert "workflow_dispatch:" in WORKFLOW
+
+
+def test_ci_that_never_finishes_starts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = ci_answers(monkeypatch, [[]])
+    waited: list[float] = []
+    with pytest.raises(merge_rule.RuleError, match="did not finish"):
+        merge_rule.rerun(REPO, 7, waited.append)
+    assert not any(len(a) > 1 for a in sent)
+    (minutes,) = re.findall(r"timeout-minutes: (\d+)", job("merge"))
+    assert sum(waited) + 300 < int(minutes) * 60  # the job outlives its longest wait
+
+
+def test_ci_can_be_started_by_the_rule() -> None:
+    triggers = CI.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+    assert "workflow_dispatch" in re.findall(r"^  (\w+):", triggers, re.M)
+
+
+# -- closing the finished task ---------------------------------------------------
+
+
+def ilmars_text(task: str = f"{REPO}#5", closes: str = "Closes #5\n", before: str = "Text") -> str:
+    """As ``source_control.upsert_change_request`` writes it."""
+    return f"{before}\n\n---\nTask: `{task}`\n{closes}\n{merge_rule.MARKER}\n"
+
+
+def test_a_merge_closes_the_finished_task(github: GitHub, tmp_path: Path) -> None:
+    github.pull["body"] = ilmars_text()
+    done: list[tuple[object, ...]] = []
+    code = run(
+        github,
+        tmp_path,
+        "--merge",
+        merge=lambda *a: done.append(("merge", *a)),
+        close=lambda *a: done.append(("close", *a)),
+    )
+    assert code == 0
+    assert done == [("merge", REPO, 7, SHA), ("close", REPO, 5)]
+
+
+def test_nothing_is_closed_without_a_merge(github: GitHub, tmp_path: Path) -> None:
+    github.pull |= {"body": ilmars_text(), "draft": True}
+    assert run(github, tmp_path, "--merge") == 0  # the default close fails the test
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        f"Text\n\n{merge_rule.MARKER}\n",
+        ilmars_text(task="someone/other#5"),
+        ilmars_text(closes=""),
+        ilmars_text(closes="Closes #6\n"),  # not the task that it names
+        ilmars_text(closes="", before=f"Task: `{REPO}#9`\nCloses #9"),  # the agent wrote it
+        ilmars_text() + "more",
+    ],
+)
+def test_only_ilmars_own_last_lines_name_the_task(body: str) -> None:
+    assert merge_rule.finished_task({"body": body}, REPO) is None
+
+
+def test_the_agents_text_cannot_name_another_task() -> None:
+    before = ilmars_text(task=f"{REPO}#9", closes="Closes #9\n")
+    assert merge_rule.finished_task({"body": ilmars_text(before=before)}, REPO) == 5
+    windows = ilmars_text().replace("\n", "\r\n")  # GitHub may answer with these
+    assert merge_rule.finished_task({"body": windows}, REPO) == 5
+
+
+def test_a_task_that_cannot_be_closed_does_not_undo_the_merge(
+    github: GitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    github.pull["body"] = ilmars_text()
+
+    def refuse(*_: object) -> None:
+        raise merge_rule.RuleError("no access")
+
+    assert run(github, tmp_path, "--merge", merge=lambda *_: None, close=refuse) == 0
+    assert "| #7 | merged |" in (tmp_path / "summary.md").read_text()
+    assert "task #5 is still open" in capsys.readouterr().err
