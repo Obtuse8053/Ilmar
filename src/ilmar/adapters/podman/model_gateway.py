@@ -456,7 +456,7 @@ class Gateway:
         self._slots.release()
 
 
-class _Refused(Exception):  # noqa: N818 - a refusal, answered to the client
+class _RefusalError(Exception):
     """Not forwarded: what the client is told instead."""
 
     def __init__(self, status: int, kind: str, message: str) -> None:
@@ -517,7 +517,7 @@ class _Handler(BaseHTTPRequestHandler):
             path, query = self._checked_target()
             body = self._checked_body()
             ticket, admitted = self._admitted(path, body)
-        except _Refused as refused:
+        except _RefusalError as refused:
             return self._refuse(refused.status, refused.kind, str(refused))
         self._settled = self._charged_in_budget = False
         try:  # from here on it may reach the provider: on record
@@ -543,31 +543,31 @@ class _Handler(BaseHTTPRequestHandler):
     def _checked_target(self) -> tuple[str, str]:
         """The path and query of a request that may be served at all."""
         if not self.owner.client_allowed(self.client_address[0]):
-            raise _Refused(403, "permission_error", "client not allowed")
+            raise _RefusalError(403, "permission_error", "client not allowed")
         path, _, query = self.path.partition("?")
         if path not in PATHS or query not in QUERIES:
-            raise _Refused(404, "not_found_error", "not served by this gateway")
+            raise _RefusalError(404, "not_found_error", "not served by this gateway")
         if not self.owner.authenticated(self.headers):
-            raise _Refused(401, "authentication_error", "invalid x-api-key")
+            raise _RefusalError(401, "authentication_error", "invalid x-api-key")
         return path, query
 
     def _checked_body(self) -> bytes:
         if self.headers.get("transfer-encoding") is not None:
-            raise _Refused(400, "invalid_request_error", "chunked bodies are refused")
+            raise _RefusalError(400, "invalid_request_error", "chunked bodies are refused")
         try:
             length = int(self.headers.get("content-length", ""))
         except ValueError:
-            raise _Refused(411, "invalid_request_error", "content-length required") from None
+            raise _RefusalError(411, "invalid_request_error", "content-length required") from None
         if length < 0 or len(self.headers.get_all("content-length") or []) != 1:
-            raise _Refused(400, "invalid_request_error", "bad content-length")
+            raise _RefusalError(400, "invalid_request_error", "bad content-length")
         if length > self.owner.config.max_request_bytes:
-            raise _Refused(413, "request_too_large", "request body too large")
+            raise _RefusalError(413, "request_too_large", "request body too large")
         try:
             body = self._body(length)
         except TimeoutError:
-            raise _Refused(408, "timeout_error", "the request body took too long") from None
+            raise _RefusalError(408, "timeout_error", "the request body took too long") from None
         if len(body) != length:
-            raise _Refused(400, "invalid_request_error", "incomplete body")
+            raise _RefusalError(400, "invalid_request_error", "incomplete body")
         return body
 
     def _admitted(self, path: str, body: bytes) -> tuple[int | None, ga.Admitted]:
@@ -575,9 +575,9 @@ class _Handler(BaseHTTPRequestHandler):
         refused, neither is kept."""
         gateway = self.owner
         if gateway.closing:
-            raise _Refused(503, "overloaded_error", "the gateway is closed")
+            raise _RefusalError(503, "overloaded_error", "the gateway is closed")
         if gateway.failed is not None:  # checked apart from the budget: see fail()
-            raise _Refused(429, "budget_exceeded", "the attempt is halted")
+            raise _RefusalError(429, "budget_exceeded", "the attempt is halted")
         betas = self.headers.get_all("anthropic-beta") or []
         ticket: int | None = None
         try:
@@ -586,11 +586,11 @@ class _Handler(BaseHTTPRequestHandler):
             else:  # counting tokens: checked the same way, not billed, nothing reserved
                 admitted = gateway.budget.check(body, betas)
         except gateway.admission.RequestRefused as refused:
-            raise _Refused(refused.status, refused.kind, str(refused)) from None
+            raise _RefusalError(refused.status, refused.kind, str(refused)) from None
         if not gateway.try_acquire():
             if ticket is not None:
                 gateway.budget.release(ticket)
-            raise _Refused(429, "rate_limit_error", "too many requests in flight")
+            raise _RefusalError(429, "rate_limit_error", "too many requests in flight")
         self._put_on_record(ticket, admitted.reservation)
         return ticket, admitted
 
@@ -614,8 +614,8 @@ class _Handler(BaseHTTPRequestHandler):
             gateway.budget.release(ticket)
         gateway.release()
         if stopped == "failed":
-            raise _Refused(429, "budget_exceeded", "the attempt is halted")
-        raise _Refused(503, "overloaded_error", "the gateway is closed")
+            raise _RefusalError(429, "budget_exceeded", "the attempt is halted")
+        raise _RefusalError(503, "overloaded_error", "the gateway is closed")
 
     def _body(self, length: int) -> bytes:
         """The request body, within ``CLIENT_TIMEOUT`` in all: a client that sends
