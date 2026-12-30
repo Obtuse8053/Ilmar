@@ -389,3 +389,5 @@ task with one slow command ended as `malformed-event`, without a retry.
    paid live test, which has no slow command, a test runs the real pinned Claude Code
    against the stand-in provider with a command of 35 seconds. The provider plays no
    part in this event.
+
+Approved by the maintainer on 2026-12-30 (#245).
