@@ -211,7 +211,7 @@ def _parse(raw: bytes, kind: str) -> tuple[dict[str, str] | None, str | None]:
 # -- submission: the first request of a kind wins ------------------------------------------
 
 
-def submit(
+def submit(  # noqa: C901 - older than the size limit
     inbox: int,
     kind: str,
     actor: str,

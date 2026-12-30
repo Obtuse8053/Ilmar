@@ -268,7 +268,7 @@ class Coordinator:
     def _store(self) -> ExecutionStore:
         return self._c.execution_store
 
-    def run_once(self) -> PassReport:
+    def run_once(self) -> PassReport:  # noqa: C901 - older than the size limit
         self._events.begin_pass()  # every event this pass writes carries its id
         results = list(self.recover())
         released = self.release_orphaned_claims(results)
@@ -440,7 +440,7 @@ class Coordinator:
             raise  # this process no longer owns the instance: stop, never skip
         except ConflictError:
             return None  # another worker holds this execution's lease
-        except Exception as error:  # the per-execution boundary
+        except Exception as error:  # noqa: BLE001 - the per-execution boundary
             _LOG.exception("execution %s stopped by an unexpected error", execution_id)
             detail = f"unexpected {type(error).__name__}: {error}"
             return WorkerResult(
@@ -453,7 +453,7 @@ class Coordinator:
 
     # -- orphaned claims (ADR-0026 §5) -----------------------------------------------
 
-    def release_orphaned_claims(self, problems: list[WorkerResult]) -> int:
+    def release_orphaned_claims(self, problems: list[WorkerResult]) -> int:  # noqa: C901 - older than the size limit
         """Release this instance's authentic claims that nothing in the store backs.
 
         After recovery, before the change-request follow-up and before picking
@@ -506,7 +506,7 @@ class Coordinator:
 
     # -- stray claim labels (ADR-0027 §1) -----------------------------------------------
 
-    def clear_stray_labels(self, problems: list[WorkerResult]) -> frozenset[TaskRef]:
+    def clear_stray_labels(self, problems: list[WorkerResult]) -> frozenset[TaskRef]:  # noqa: C901 - older than the size limit
         """Two passes per removal: resume intents recorded in an **earlier** pass
         (revalidate, then a fresh ``clear_label``), then record new intents for the
         stray labels listed now. Returns the tasks whose label went in this pass;

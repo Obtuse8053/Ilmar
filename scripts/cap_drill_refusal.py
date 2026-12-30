@@ -153,7 +153,7 @@ def check_capped_attestation(
     return problems
 
 
-def authorized(
+def authorized(  # noqa: C901 - older than the size limit
     get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
 ) -> tuple[list[str], dict[str, Any] | None]:
     """This test's own authorization (with its attestation), and its problems."""
@@ -175,7 +175,7 @@ def authorized(
     if comment.get("updated_at") != comment.get("created_at"):
         problems.append("the authorization was edited")
     try:
-        written = datetime.fromisoformat(str(comment.get("created_at")).replace("Z", "+00:00"))
+        written = datetime.fromisoformat(str(comment.get("created_at")))
     except ValueError:
         return [*problems, "the authorization has no time"], None
     if not timedelta(0) <= now - written <= cap_drill.AUTHORIZATION_MAX_AGE:
@@ -218,7 +218,7 @@ def check_first_drill(get: Callable[[str, str], Any], token: str) -> list[str]:
     return []
 
 
-def check_once(
+def check_once(  # noqa: C901 - older than the size limit
     get: Callable[[str, str], Any],
     token: str,
     env: Mapping[str, str],
@@ -479,7 +479,7 @@ def record(
 # -- the command line ------------------------------------------------------------------------
 
 
-def main(
+def main(  # noqa: C901, PLR0915 - older than the size limit
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -651,7 +651,7 @@ def main(
     except (cap_drill.DrillError, RunError) as error:
         print(f"error: {cap_drill.redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
-    except Exception as error:  # the process boundary: recorded, never silenced
+    except Exception as error:  # noqa: BLE001 - the process boundary: recorded, never silenced
         cap_drill.record_crash(state_path, args.stage, error, secrets)
         return 1
     raise AssertionError(args.stage)  # pragma: no cover

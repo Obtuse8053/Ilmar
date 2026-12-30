@@ -754,7 +754,7 @@ class Event:
     flags: frozenset[str] = frozenset()
 
     @classmethod
-    def create(
+    def create(  # noqa: C901 - older than the size limit
         cls,
         kind: EventType,
         *,
@@ -873,7 +873,7 @@ class Event:
         return json.dumps(self.encode(), sort_keys=True, separators=(",", ":"))
 
     @classmethod
-    def from_json(cls, text: str) -> Event:
+    def from_json(cls, text: str) -> Event:  # noqa: C901, PLR0915 - older than the size limit
         """Read a persisted event back, strictly.
 
         The same guarantees as :meth:`create`, checked rather than applied:
@@ -935,7 +935,7 @@ class Event:
         if not isinstance(at, str) or not _AT_FORMAT.match(at):
             bad("at is not an RFC 3339 UTC time with microseconds")
         try:
-            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")
+            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007 - only checked, not kept
         except ValueError:
             bad("at is not a valid time")
         for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
@@ -1017,7 +1017,7 @@ _TOP_LEVEL = frozenset(
 _AT_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
 
-def _check_envelope(
+def _check_envelope(  # noqa: C901 - older than the size limit
     kind: EventType,
     *,
     instance: str,
@@ -1177,10 +1177,8 @@ def derive_events(commit: Commit, context: EventContext) -> tuple[Event, ...]:
             data={"from": source.value, "to": transition.to_state.value,
                   "version": execution.version},
         ))  # fmt: skip
-    for operation in commit.operations:
-        events.append(_operation_event(operation, context, new))
-    for resource in commit.resources:
-        events.append(_resource_event(resource, context, new))
+    events += [_operation_event(operation, context, new) for operation in commit.operations]
+    events += [_resource_event(resource, context, new) for resource in commit.resources]
     return tuple(events)
 
 
@@ -1214,7 +1212,7 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
     return tuple(events)
 
 
-def gate_events(
+def gate_events(  # noqa: C901 - older than the size limit
     commit: Commit, context: EventContext, *, revoked_seq: int | None
 ) -> tuple[Event, ...]:
     """The event of a gate record written, reviewed or revoked (ADR-0040, ADR-0050).
@@ -1344,13 +1342,17 @@ def baseline_events(
                   "transitions_before": item.transitions_before,
                   "evidence_before": item.evidence_before},
         ))  # fmt: skip
-    for o in operations:
-        events.append(new(
+    events += [
+        new(
             EventType.OPERATION_BASELINE, execution=o.execution_id, attempt=o.attempt,
             operation=o.key,
             data={"kind": o.kind.value, "status": o.status.value, "version": o.version},
-        ))  # fmt: skip
-    for r in resources:
-        events.append(new(EventType.RESOURCE_BASELINE, execution=r.execution_id,
-                          attempt=r.attempt, data=_resource_data(r)))  # fmt: skip
+        )
+        for o in operations
+    ]  # fmt: skip
+    events += [
+        new(EventType.RESOURCE_BASELINE, execution=r.execution_id, attempt=r.attempt,
+            data=_resource_data(r))
+        for r in resources
+    ]  # fmt: skip
     return tuple(events)

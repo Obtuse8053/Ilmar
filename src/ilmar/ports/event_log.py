@@ -96,7 +96,7 @@ def default_context(fence: Fence, changes: Commit) -> EventContext:
     return EventContext(at=max(times), instance=fence.instance_id, epoch=fence.epoch)
 
 
-def commit_events(
+def commit_events(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     context: EventContext | None,
@@ -157,7 +157,7 @@ def commit_events(
     return events + accounting + extras
 
 
-def check_extra_events(
+def check_extra_events(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     *,
@@ -214,7 +214,7 @@ def _check_context(fence: Fence, context: EventContext) -> None:
         raise LedgerIntegrityError("only the migration writes migration events")
 
 
-def check_pairing(
+def check_pairing(  # noqa: C901 - older than the size limit
     changes: Commit,
     events: Sequence[Event],
     *,
@@ -385,7 +385,7 @@ def stored_state(
     )
 
 
-def check_gate_change(
+def check_gate_change(  # noqa: C901 - older than the size limit
     changes: Commit, context: EventContext | None, active: GateRecord | TrialRecord | None
 ) -> None:
     """ADR-0040 and ADR-0041, enforced by the store: only a person records or

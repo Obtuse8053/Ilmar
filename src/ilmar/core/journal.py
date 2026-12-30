@@ -128,7 +128,7 @@ class Journal:
     def fence(self) -> Fence:
         return self._ownership.fence
 
-    def perform(
+    def perform(  # noqa: C901, PLR0915 - older than the size limit
         self,
         kind: OperationKind,
         execution: Execution,
@@ -263,7 +263,7 @@ class Journal:
             ) from error
         return result
 
-    def reconcile(
+    def reconcile(  # noqa: C901 - older than the size limit
         self,
         key: str,
         status: OperationStatus,
@@ -357,7 +357,7 @@ class Journal:
         )
         return operation
 
-    def perform_instance(
+    def perform_instance(  # noqa: C901 - older than the size limit
         self,
         kind: OperationKind,
         effect: Callable[[], Result],
@@ -479,7 +479,7 @@ class Journal:
                 Commit(operations=(moved,)),
                 context=self._outcome(fence, moved, error, duration, seen),
             )
-        except Exception as failure:  # then it stays intended, which is also safe
+        except Exception as failure:  # noqa: BLE001 - it stays intended, which is also safe
             error.add_note(f"{operation.key}: could not keep the result ({type(failure).__name__})")
 
     def _outcome(
@@ -521,7 +521,7 @@ class Journal:
                 Commit(operations=(moved,)),
                 context=self._outcome(fence, moved, error, duration, seen),
             )
-        except Exception as failure:  # the effect's error is the one to raise
+        except Exception as failure:  # noqa: BLE001 - the effect's error is the one to raise
             error.add_note(
                 f"{operation.key}: the outcome could not be recorded "
                 f"({type(failure).__name__}); it stays intended"

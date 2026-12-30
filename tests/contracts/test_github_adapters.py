@@ -59,7 +59,7 @@ class TestGitHubTaskProvider(TaskProviderContract):
         api, number = self._api(provider), int(task.ref.key.rpartition("#")[2])
         api.issues[number].labels.add("ilmar:retry")
 
-    def change(self, provider: TaskProvider, task: Task, what: str) -> None:
+    def change(self, provider: TaskProvider, task: Task, what: str) -> None:  # noqa: C901 - older than the size limit
         api, number = self._api(provider), int(task.ref.key.rpartition("#")[2])
         issue = api.issues[number]
         if what == "close":

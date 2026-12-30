@@ -95,7 +95,7 @@ class TrialUse:
     when the loop started (ADR-0046 §1)."""
 
 
-def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
+def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:  # noqa: C901 - older than the size limit
     """``(repository_id, agent_version)`` of what authorizes this loop, or a refusal
     ``(code, reason, "")``."""
     use = facts.trial
@@ -160,7 +160,7 @@ def _rehearsal(facts: LoopFacts, trial: TrialRecord, starts: int) -> str | None:
     return None
 
 
-def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:
+def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:  # noqa: C901 - older than the size limit
     """Why the loop may not run a pass now, or ``None`` if it may."""
     if facts.configuration != facts.started_with:
         return NOT_ENABLED, (

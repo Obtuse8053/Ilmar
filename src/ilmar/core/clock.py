@@ -39,4 +39,4 @@ class NonDecreasingClock:
 
 def not_before(now: datetime, floor: datetime) -> datetime:
     """``now``, or ``floor`` if the wall clock is behind a persisted timestamp."""
-    return floor if now < floor else now
+    return max(now, floor)

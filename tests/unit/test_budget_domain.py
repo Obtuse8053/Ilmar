@@ -78,7 +78,7 @@ def test_a_charge_belongs_to_the_utc_day_and_month() -> None:
         {"attempt": 0},
         {"amount_micros": 0},
         {"amount_micros": 1.5},
-        {"at": datetime(2026, 1, 1)},
+        {"at": datetime(2026, 1, 1)},  # noqa: DTZ001 - refused for this
     ],
 )
 def test_a_charge_refuses_invalid_fields(fields: dict[str, object]) -> None:

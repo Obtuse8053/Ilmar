@@ -610,7 +610,7 @@ def test_every_window_and_concurrent_change(
     world.check_i11()
 
 
-def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Path) -> None:
+def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Path) -> None:  # noqa: C901, PLR0915 - older than the size limit
     """A writer creates entries of every kind at the final name as fast as it can
     while the worker applies and cleans up. Every entry is accounted for: valid
     requests recorded once (and only then deleted), everything else preserved;

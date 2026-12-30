@@ -168,7 +168,7 @@ def coordinator_process(
     return inner, owner, coordinator
 
 
-def test_a_coordinator_killed_mid_agent_run_recovers_on_real_podman(tmp_path: Path) -> None:
+def test_a_coordinator_killed_mid_agent_run_recovers_on_real_podman(tmp_path: Path) -> None:  # noqa: PLR0915 - older than the size limit
     tmp = tmp_path.resolve()
     state = tmp / "state"
     state.mkdir()

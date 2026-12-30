@@ -103,7 +103,7 @@ _CLOSED = re.compile(
 )
 
 
-def parse_spend(lines: list[str]) -> dict[str, Any]:
+def parse_spend(lines: list[str]) -> dict[str, Any]:  # noqa: C901, PLR0915 - older than the size limit
     """What this gateway's own log says an attempt's model requests cost.
 
     Read by the runtime from the sidecar's log (ADR-0039). ``READY``,
@@ -379,7 +379,7 @@ class Gateway:
                     raise
             return None
 
-    def record_charge(self, ticket: int, charged: int, line: str) -> None:
+    def record_charge(self, charged: int, line: str) -> None:
         """Put a settlement on record. The totals move only once the line is
         written, so ``CLOSED`` never claims a ``CHARGE`` the log does not hold:
         a line that could not be written leaves the request admitted but never
@@ -439,7 +439,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "ilmar-gateway"
     sys_version = ""
 
-    def log_message(self, format: str, *args: object) -> None:
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class's name
         """Replaced by one line per request in ``_finish``."""
 
     def do_GET(self) -> None:
@@ -447,7 +447,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET  # noqa: N815
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: C901, PLR0915 - older than the size limit
         gateway = self.owner
         config = gateway.config
         if not gateway.client_allowed(self.client_address[0]):
@@ -551,7 +551,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- forwarding -------------------------------------------------------------------
 
-    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:
+    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:  # noqa: C901, PLR0915 - older than the size limit
         upstream = self.owner.config.upstream
         body = admitted.body
         headers = {
@@ -683,7 +683,7 @@ class _Handler(BaseHTTPRequestHandler):
                 f"from={'bill' if admitted.from_bill else 'bytes'}"
             )
         gateway.record_charge(
-            ticket, settled.charged,
+            settled.charged,
             f"CHARGE ticket={ticket} charged={settled.charged} reservation={reservation} "
             f"overrun={settled.overrun} reason={reason} "
             f"spent={gateway.budget.spent()} halted={str(gateway.budget.halted).lower()}",
@@ -783,7 +783,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     closer: list[Gateway] = []
     asked = threading.Event()
 
-    def on_close(signum: int, frame: object) -> None:
+    def on_close(_signum: int, _frame: object) -> None:
         asked.set()
         for gateway in closer:
             threading.Thread(target=gateway.close, args=(args.drain_seconds,), daemon=True).start()

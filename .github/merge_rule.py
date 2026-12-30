@@ -50,8 +50,22 @@ LISTED_PATHS = (
     "src/ilmar/domain/gates.py",
     "src/ilmar/domain/safety_controls.py",
 )
-# These steer an agent session from any directory, so they are listed at any depth.
-LISTED_NAMES = ("AGENTS.md", "CLAUDE.md", ".claude", ".mcp.json")
+# These work from any directory, so they are listed at any depth.
+LISTED_NAMES = (
+    # They steer an agent session.
+    "AGENTS.md",
+    "CLAUDE.md",
+    ".claude",
+    ".mcp.json",
+    # They change what ruff, mypy or pytest checks, and win over the root pyproject.toml.
+    "pyproject.toml",
+    "ruff.toml",
+    ".ruff.toml",
+    "mypy.ini",
+    ".mypy.ini",
+    "pytest.ini",
+    ".pytest.ini",
+)
 
 # The jobs of ci.yml. Without this list, a pull request whose CI never started
 # would have no failed check. tests/unit/test_merge_rule.py compares it with ci.yml.
@@ -74,6 +88,10 @@ _TASK = re.compile(
     r"\nTask: `(?P<slug>[^`\s]+)#(?P<number>[1-9]\d*)`\nCloses #(?P=number)\n\n"
     + re.escape(MARKER)
     + r"\s*\Z"
+)
+# What turns off a rule of ruff or mypy. "fmt: skip" only keeps a layout.
+_SILENCER = re.compile(
+    r"#\s*(?:noqa\b|type:\s*ignore|(?:ruff|flake8|mypy)\s*:)|\bno_type_check\b", re.IGNORECASE
 )
 _PER_PAGE = 100
 _MAX_PAGES = 30
@@ -117,6 +135,16 @@ def edits_a_test(file: Mapping[str, Any]) -> bool:
     )
 
 
+def silences_a_check(file: Mapping[str, Any]) -> bool:
+    """Whether a Python file gains a line that turns off a rule, or may have."""
+    if not str(file.get("filename")).endswith((".py", ".pyi")):
+        return False
+    lines = str(file.get("patch") or "").split("\n")
+    added = [line for line in lines if line.startswith("+")]
+    # GitHub leaves out the patch of a large file: then nobody has seen the lines.
+    return len(added) != file.get("additions") or any(map(_SILENCER.search, added))
+
+
 def not_from_ilmar(pull: Mapping[str, Any], repository: str, login: str) -> list[str]:
     head = pull.get("head") or {}
     same_repository = (head.get("repo") or {}).get("full_name") == repository
@@ -157,6 +185,8 @@ def held_files(files: Sequence[Mapping[str, Any]], expected: object) -> list[str
         reasons.append(f"listed paths: {_some(listed)}")
     if tests := {str(file.get("filename")) for file in files if edits_a_test(file)}:
         reasons.append(f"changes existing tests: {_some(tests)}")
+    if silenced := {str(file.get("filename")) for file in files if silences_a_check(file)}:
+        reasons.append(f"may silence a check: {_some(silenced)}")
     return reasons
 
 
@@ -309,7 +339,7 @@ def rerun(repository: str, number: int, sleep: Callable[[float], None] = time.sl
     raise RuleError(f"CI did not finish on #{number}")
 
 
-def main(
+def main(  # noqa: C901 - older than the size limit
     argv: Sequence[str] | None = None,
     api: Api = gh,
     env: Mapping[str, str] = os.environ,

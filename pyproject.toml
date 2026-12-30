@@ -65,11 +65,20 @@ src = ["src", "tests", "scripts", ".github", "deploy"]
 [tool.ruff.lint]
 select = [
     "E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "N", "S", "C4", "PIE", "RET", "TID",
+    "A", "ARG", "BLE", "DTZ", "ERA", "FURB", "PERF", "PGH", "PLE", "PLW", "RSE", "SLF", "T10",
+    "C901", "PLR0915",  # small functions; the limits are below
 ]
 ignore = []
 
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S108"]  # asserts; fake credentials; container paths
+# Asserts, fake credentials, container paths; fakes keep a real signature; private parts are tested.
+"tests/**" = ["S101", "S105", "S106", "S108", "ARG", "SLF", "PERF"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ilmar"]

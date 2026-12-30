@@ -118,7 +118,7 @@ class ClaudeCodeRunner:
     def name(self) -> str:
         return self._name
 
-    def run(
+    def run(  # noqa: C901 - older than the size limit
         self,
         runtime: ContainerRuntime,
         container: ContainerHandle,

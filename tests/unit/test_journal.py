@@ -554,7 +554,7 @@ def test_executions_run_in_parallel_under_one_coordinator(coordinator: Coordinat
                     return {"ok": execution_id}
 
                 coordinator.journal.perform(K.CLAIM_TASK, execution, effect, lease=lease)
-        except BaseException as error:  # reported below
+        except BaseException as error:  # noqa: BLE001 - reported below
             errors.append(error)
 
     threads = [threading.Thread(target=work, args=(i,)) for i in ids]

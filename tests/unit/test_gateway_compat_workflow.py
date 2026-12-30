@@ -16,7 +16,7 @@ WORKFLOW = (ROOT / ".github" / "workflows" / "gateway-compat.yml").read_text()
 
 
 def test_it_runs_only_when_started_by_hand_on_main() -> None:
-    assert re.search(r"^on:\n  workflow_dispatch:\n", WORKFLOW, re.M)
+    assert re.search(r"^on:\n  workflow_dispatch:\n", WORKFLOW, re.MULTILINE)
     for trigger in ("push:", "pull_request", "schedule:", "workflow_run"):
         assert trigger not in WORKFLOW
     assert "if: github.ref == 'refs/heads/main'" in WORKFLOW
@@ -26,7 +26,7 @@ def test_it_holds_no_secret_and_only_reads() -> None:
     assert "secrets." not in WORKFLOW
     assert "environment:" not in WORKFLOW
     assert "permissions: {}" in WORKFLOW
-    granted = re.findall(r"^      (\w[\w-]*): (\w+)$", WORKFLOW, re.M)
+    granted = re.findall(r"^      (\w[\w-]*): (\w+)$", WORKFLOW, re.MULTILINE)
     assert ("contents", "read") in granted
     assert not any(level == "write" for _, level in granted)
 

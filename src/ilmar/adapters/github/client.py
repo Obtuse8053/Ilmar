@@ -86,15 +86,7 @@ class _SameOriginRedirects(urllib.request.HTTPRedirectHandler):
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
     """Never follow a redirect: the 3xx is returned to the caller as it is."""
 
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: Any,
-        code: int,
-        msg: str,
-        headers: Any,
-        newurl: str,
-    ) -> urllib.request.Request | None:
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> urllib.request.Request | None:
         return None
 
 

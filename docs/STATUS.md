@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
+  statements), no unexplained catch-all handlers, no unused parameters, and more. The 130
+  functions that were already larger are marked. The merge rule holds a change that
+  silences a check.
 - 2026-12-30 (#251): the agent is also told not to get the effect of a change to
   such a file another way, and to stop when a task needs one. This enforces
   nothing: review stays the protection against it. If it leaves no change, its

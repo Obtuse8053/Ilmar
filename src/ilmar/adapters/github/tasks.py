@@ -263,7 +263,7 @@ class GitHubTaskProvider:
         except GitHubNotFoundError as exc:
             raise ProviderError(f"unknown task {ref}") from exc
 
-    def standing(self, ref: TaskRef) -> TaskStanding:
+    def standing(self, ref: TaskRef) -> TaskStanding:  # noqa: C901 - older than the size limit
         self._own_login()  # an unknown identity fails closed, before any read
         number = self._number(ref)
         if number is None:

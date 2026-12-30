@@ -94,7 +94,7 @@ def add_parsers(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -
     budget.add_argument("--config", required=True, help="the configuration file")
 
 
-def run(
+def run(  # noqa: C901, PLR0915 - older than the size limit
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,

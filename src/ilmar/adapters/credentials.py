@@ -71,7 +71,7 @@ def _directory(environ: Mapping[str, str]) -> Path:
     return directory
 
 
-def _read(directory: Path, name: str) -> str:
+def _read(directory: Path, name: str) -> str:  # noqa: C901 - older than the size limit
     if not _NAME.match(name) or name in (".", ".."):
         raise ConfigError(f"{name!r} is not a valid systemd credential name")
     where = f"systemd credential {name}"

@@ -182,7 +182,7 @@ def _hours(text: str) -> float:
     return float(text[:-1])
 
 
-def run(
+def run(  # noqa: C901, PLR0915 - older than the size limit
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,
@@ -403,7 +403,7 @@ def _evidence(args: argparse.Namespace, *, root: Path) -> GateEvidence:
     )  # fmt: skip
 
 
-def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> TrialTerms:
+def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> TrialTerms:  # noqa: C901 - older than the size limit
     """The trial's terms, checked against the configuration (ADR-0041)."""
     if config.autonomy.mode != "supervised":
         raise ValueError('a trial needs [autonomy] mode = "supervised" (all of Mode 1\'s rules)')

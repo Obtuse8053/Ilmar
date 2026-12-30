@@ -101,7 +101,7 @@ class Verifier:
         self._events = events
         self._scanner = SecretScanner.empty() if scanner is None else scanner
 
-    def verify(
+    def verify(  # noqa: C901, PLR0915 - older than the size limit
         self,
         *,
         execution: Execution,
@@ -292,7 +292,7 @@ class Verifier:
             results += self._run_job(execution, repository, candidate, owner, run, job, commands)
         return results
 
-    def _run_job(
+    def _run_job(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         repository: RepositoryRef,

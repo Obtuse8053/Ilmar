@@ -239,7 +239,7 @@ class TrialTerms:
     rehearsal: RehearsalTerms | None = None
     """Set for a Gate 2 rehearsal (ADR-0046), ``None`` for an ordinary trial."""
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901 - older than the size limit
         if type(self.repository_id) is not int or not 0 < self.repository_id < 2**53:
             raise ValueError("repository_id must be a positive integer")
         if self.repository_id == ILMAR_REPOSITORY_ID:

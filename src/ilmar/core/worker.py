@@ -262,7 +262,7 @@ def failed_release(store: ExecutionStore, execution: Execution) -> Operation | N
     return store.operation(operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed"))
 
 
-def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
+def needs_attention(store: ExecutionStore, execution: Execution) -> bool:  # noqa: C901 - older than the size limit
     """Whether a terminal execution still has work: unsettled operations or live sandboxes."""
     if any(o.status in _UNFINISHED for o in store.operations(execution.id)):
         return True
@@ -571,7 +571,7 @@ class _Run:
                     uncertain = spend.uncertain
             except (ProviderError, ContainmentError, OwnershipConflictError) as error:
                 uncertain = f"{type(error).__name__}: {error}"
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - raised again once the spend is recorded
                 uncertain, unexpected = f"an unexpected {type(error).__name__}", error
         self.record_spend(attempt, spend or ModelSpend(requests=0, charged_micros=0), uncertain)
         if unexpected is not None:
@@ -629,7 +629,7 @@ class _Run:
         detail = f"{result.detail} (inbox: {notices})" if result.detail else f"inbox: {notices}"
         return WorkerResult(result.execution_id, result.outcome, detail, code=result.code)
 
-    def _drive(self) -> WorkerResult:
+    def _drive(self) -> WorkerResult:  # noqa: C901 - older than the size limit
         while True:
             execution = self.current()
             try:
@@ -781,7 +781,7 @@ class _Run:
 
     # -- RUNNING_AGENT --------------------------------------------------------------
 
-    def run_agent(self, execution: Execution) -> None:
+    def run_agent(self, execution: Execution) -> None:  # noqa: C901, PLR0915 - older than the size limit
         c, effects = self.w.components, self.w.effects
         name = container_name(c.instance_id, self.id, execution.attempt)
         start = self.op(execution, K.START_CONTAINER, name)
@@ -954,7 +954,7 @@ class _Run:
 
     # -- VERIFYING ------------------------------------------------------------------
 
-    def verify(self, execution: Execution) -> None:
+    def verify(self, execution: Execution) -> None:  # noqa: C901 - older than the size limit
         effects = self.w.effects
         candidate = effects.load_candidate(execution)  # rebuilt and checked, never remembered
         run_op = self.op(execution, K.RUN_AGENT)
@@ -1011,7 +1011,7 @@ class _Run:
 
     # -- PUBLISHING -----------------------------------------------------------------
 
-    def publish(self, execution: Execution) -> None:
+    def publish(self, execution: Execution) -> None:  # noqa: C901 - older than the size limit
         c, effects = self.w.components, self.w.effects
         candidate = effects.load_candidate(execution)
         evidence = self.latest_evidence(execution)
@@ -1316,7 +1316,7 @@ class _Run:
     def context(self) -> EventContext:
         return self.w.effects.events.context(self.w.effects.fence)
 
-    def end_cancelled(self) -> None:
+    def end_cancelled(self) -> None:  # noqa: C901 - older than the size limit
         """Undo what the current state started (ADR-0025 §3), then CANCELLED."""
         execution = self.current()
         if execution.state.is_terminal:
@@ -1375,7 +1375,7 @@ class _Run:
     def cancel_reason(self) -> str:
         return tracker.accepted_reason(cancel_requests(self.store, self.id)) or "cancel-requested"
 
-    def finish(self, execution: Execution) -> WorkerResult:
+    def finish(self, execution: Execution) -> WorkerResult:  # noqa: C901 - older than the size limit
         effects = self.w.effects
         self.settle_restores()  # an interrupted label restore is finished, never left open
         execution = self.current()

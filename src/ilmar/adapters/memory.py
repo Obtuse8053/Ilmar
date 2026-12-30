@@ -169,7 +169,7 @@ class InMemoryExecutionStore:
         with self._lock:
             return self._owner
 
-    def commit(self, fence: Fence, changes: Commit, *, context: EventContext | None = None) -> None:
+    def commit(self, fence: Fence, changes: Commit, *, context: EventContext | None = None) -> None:  # noqa: C901 - older than the size limit
         with self._lock:
             check_fence(self._owner, fence)
             check_commit(

@@ -119,3 +119,13 @@ the rule and gave Ilmar one task at a time.
    It still never checks out or runs code from a pull request.
 3. **It closes the finished task** (`issues: write`). GitHub closes no linked issue when a
    workflow's own token does the merge.
+
+### 2026-12-30: a change that silences a check waits (#98)
+
+With stricter ruff rules, the easy way past a rule is a comment that turns it off.
+
+1. **A change waits if it adds one** to a Python file: `# noqa`, `# type: ignore`, a
+   `# ruff:`, `# flake8:` or `# mypy:` comment, or `no_type_check`. It also waits when
+   GitHub does not show every added line, as with a very large file.
+2. **More files are listed, at any depth:** `pyproject.toml` and the files of ruff, mypy
+   and pytest that win over it, such as `ruff.toml` and `mypy.ini`.

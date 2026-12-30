@@ -25,8 +25,16 @@ REPO = "owner/ilmar"
 SHA = "a" * 40
 
 
+PATCH = "@@ -1,2 +1,4 @@\n import re\n-old = 1\n+new = 1\n+more = 2\n+most = 3"
+
+
 def changed(name: str, status: str = "modified", **more: Any) -> dict[str, Any]:
-    return {"filename": name, "status": status, "additions": 3, "deletions": 1, **more}
+    counts = {"additions": 3, "deletions": 1, "patch": PATCH}
+    return {"filename": name, "status": status, **counts, **more}
+
+
+def adding(line: str, name: str = "src/ilmar/core/worker.py") -> dict[str, Any]:
+    return changed(name, additions=1, patch=f"@@ -1 +1,2 @@\n import re\n+{line}")
 
 
 class GitHub:
@@ -180,8 +188,8 @@ def test_a_failure_on_a_later_page_is_seen(github: GitHub) -> None:
 
 def test_the_expected_checks_are_the_jobs_of_ci() -> None:
     versions = re.findall(r'"([\d.]+)"', re.findall(r"python-version: \[(.*)\]", CI)[0])
-    parts = re.findall(r"^ +- part: (\w+)$", CI, re.M)
-    names = re.findall(r"^    name: (.+)$", CI, re.M)
+    parts = re.findall(r"^ +- part: (\w+)$", CI, re.MULTILINE)
+    names = re.findall(r"^    name: (.+)$", CI, re.MULTILINE)
     expected = [
         name.replace(slot, value)
         for name in names
@@ -193,7 +201,7 @@ def test_the_expected_checks_are_the_jobs_of_ci() -> None:
         if (slot and slot in name) or (not slot and "${{" not in name)
         for value in values
     ]
-    assert len(names) == len(re.findall(r"^  [\w-]+:$", CI.split("\njobs:\n", 1)[1], re.M))
+    assert len(names) == len(re.findall(r"^  [\w-]+:$", CI.split("\njobs:\n", 1)[1], re.MULTILINE))
     assert sorted(CI_CHECKS) == sorted(expected)
 
 
@@ -213,6 +221,13 @@ def test_every_listed_path_exists_and_waits(github: GitHub, entry: str) -> None:
     "path", ["AGENTS.md", "docs/CLAUDE.md", "src/.claude/settings.json", "tests/.mcp.json"]
 )
 def test_agent_instructions_are_listed_at_any_depth(path: str) -> None:
+    assert is_listed(path)
+
+
+@pytest.mark.parametrize(
+    "path", ["ruff.toml", "tests/.ruff.toml", "mypy.ini", "src/pyproject.toml"]
+)
+def test_the_settings_of_the_checks_are_listed_at_any_depth(path: str) -> None:
     assert is_listed(path)
 
 
@@ -252,6 +267,51 @@ def test_existing_tests(file: dict[str, Any], edits: bool) -> None:
 def test_a_changed_test_waits(github: GitHub) -> None:
     github.files.append(changed("tests/unit/test_worker.py"))
     assert github.reasons() == ["changes existing tests: `tests/unit/test_worker.py`"]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "x = f()  # noqa",
+        "x = f()  #NOQA: S603 - a reason",
+        "x = f()  # why # noqa: E501",
+        "x = f()  # type: ignore[arg-type]",
+        "x = f()  #type:ignore",
+        "# ruff: noqa: F401",
+        "# ruff: disable[E501]",
+        "# flake8: noqa",
+        "# mypy: ignore-errors",
+        "@no_type_check",
+    ],
+)
+@pytest.mark.parametrize("name", ["src/ilmar/core/worker.py", "tests/unit/test_new.py", "a.pyi"])
+def test_a_change_that_silences_a_check_waits(github: GitHub, line: str, name: str) -> None:
+    github.files = [{**adding(line, name), "deletions": 0}]
+    assert github.reasons() == [f"may silence a check: `{name}`"]
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        adding("x = f()  # fmt: skip"),
+        adding("x = f()  # the type: ignored here"),
+        adding("Do not write # noqa.", "docs/a.md"),
+        # A silencer that was there before, or that is removed.
+        changed("src/a.py", additions=1, patch="@@ -1,2 +1,2 @@\n f()  # noqa\n-g()  # noqa\n+g()"),
+        # Moved without a changed line: GitHub then sends no patch.
+        {"filename": "src/b.py", "status": "renamed", "previous_filename": "src/a.py",
+         "additions": 0, "deletions": 0},
+    ],
+)  # fmt: skip
+def test_a_change_that_silences_nothing_would_merge(github: GitHub, file: dict[str, Any]) -> None:
+    github.files = [file]
+    assert github.reasons() == []
+
+
+@pytest.mark.parametrize("patch", [None, "", "@@ -1 +1,2 @@\n+only = 1"])
+def test_lines_that_github_does_not_show_wait(github: GitHub, patch: str | None) -> None:
+    github.files = [changed("src/ilmar/core/worker.py", patch=patch)]
+    assert github.reasons() == ["may silence a check: `src/ilmar/core/worker.py`"]
 
 
 def test_a_listed_file_on_a_later_page_is_seen(github: GitHub) -> None:
@@ -332,7 +392,7 @@ def test_the_rule_does_not_depend_on_code_that_can_merge_without_review() -> Non
 
 
 def job(name: str) -> str:
-    return re.split(r"^  \w+:\n", WORKFLOW.split("\njobs:\n", 1)[1], flags=re.M)[
+    return re.split(r"^  \w+:\n", WORKFLOW.split("\njobs:\n", 1)[1], flags=re.MULTILINE)[
         ["report", "merge"].index(name) + 1
     ]
 
@@ -354,23 +414,26 @@ def test_only_the_job_that_must_be_turned_on_can_write(
 ) -> None:
     text = job(name)
     assert f"if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE {when} 'on'\n" in text
-    granted = dict(re.findall(r"^      ([\w-]+): (read|write)\b", text, re.M))
+    granted = dict(re.findall(r"^      ([\w-]+): (read|write)\b", text, re.MULTILINE))
     assert set(granted) == {"contents", "pull-requests", "checks", "statuses"} | writes
     assert {scope for scope, level in granted.items() if level == "write"} == writes
     assert re.findall(r"run: (.+)", text) == [command]
 
 
 def test_the_workflow_has_these_two_jobs_and_never_takes_a_pull_requests_code() -> None:
-    assert re.findall(r"^  (\w+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.M) == ["report", "merge"]
+    assert re.findall(r"^  (\w+):$", WORKFLOW.split("\njobs:\n", 1)[1], re.MULTILINE) == [
+        "report",
+        "merge",
+    ]
     assert "permissions: {}" in WORKFLOW
     assert "secrets." not in WORKFLOW
     triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert re.findall(r"^  (\w+):", triggers, re.M) == [
+    assert re.findall(r"^  (\w+):", triggers, re.MULTILINE) == [
         "workflow_run",
         "schedule",
         "workflow_dispatch",
     ]
-    assert f"workflows: [{re.findall('^name: (.+)$', CI, re.M)[0]}]" in triggers
+    assert f"workflows: [{re.findall('^name: (.+)$', CI, re.MULTILINE)[0]}]" in triggers
     assert "ref:" not in WORKFLOW  # the checkout takes main
 
 
@@ -578,7 +641,7 @@ def test_ci_that_never_finishes_starts_nothing(monkeypatch: pytest.MonkeyPatch) 
 
 def test_ci_can_be_started_by_the_rule() -> None:
     triggers = CI.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-    assert "workflow_dispatch" in re.findall(r"^  (\w+):", triggers, re.M)
+    assert "workflow_dispatch" in re.findall(r"^  (\w+):", triggers, re.MULTILINE)
 
 
 # -- closing the finished task ---------------------------------------------------
