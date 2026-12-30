@@ -153,7 +153,19 @@ def check_capped_attestation(
     return problems
 
 
-def authorized(  # noqa: C901 - older than the size limit
+def _terms_problems(said: re.Match[str], allowance: Decimal) -> list[str]:
+    problems = []
+    if not Decimal(0) < allowance <= ALLOWANCE_MAX_CENTS:
+        problems.append(f"the allowance must be above 0 and at most "
+                        f"{cap_drill.usd(ALLOWANCE_MAX_CENTS)}")  # fmt: skip
+    if said["run"] != FIRST_DRILL_RUN:
+        problems.append(f"the authorization must name the first drill, run {FIRST_DRILL_RUN}")
+    if said["retry"] is not None and said["retry"] != LATEST.run:
+        problems.append(f"only the latest attempt, run {LATEST.run}, may be retried")
+    return problems
+
+
+def authorized(
     get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
 ) -> tuple[list[str], dict[str, Any] | None]:
     """This test's own authorization (with its attestation), and its problems."""
@@ -163,17 +175,7 @@ def authorized(  # noqa: C901 - older than the size limit
     comment = get(f"/repos/{cap_drill.UPSTREAM}/issues/comments/{match['id']}", token)
     if not isinstance(comment, dict):
         return ["the authorization comment could not be read"], None
-    problems = []
-    if not str(comment.get("issue_url", "")).endswith(
-        f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}"
-    ):
-        problems.append("the authorization is not on #93")
-    if (comment.get("user") or {}).get("login") != cap_drill.MAINTAINER or comment.get(
-        "author_association"
-    ) != "OWNER":
-        problems.append("the authorization is not the maintainer's")
-    if comment.get("updated_at") != comment.get("created_at"):
-        problems.append("the authorization was edited")
+    problems = cap_drill.comment_problems(comment)
     try:
         written = datetime.fromisoformat(str(comment.get("created_at")))
     except ValueError:
@@ -190,13 +192,7 @@ def authorized(  # noqa: C901 - older than the size limit
                         f"after={FIRST_DRILL_RUN}'")  # fmt: skip
         return problems, None
     allowance = Decimal(said["usd"]) * 100
-    if not Decimal(0) < allowance <= ALLOWANCE_MAX_CENTS:
-        problems.append(f"the allowance must be above 0 and at most "
-                        f"{cap_drill.usd(ALLOWANCE_MAX_CENTS)}")  # fmt: skip
-    if said["run"] != FIRST_DRILL_RUN:
-        problems.append(f"the authorization must name the first drill, run {FIRST_DRILL_RUN}")
-    if said["retry"] is not None and said["retry"] != LATEST.run:
-        problems.append(f"only the latest attempt, run {LATEST.run}, may be retried")
+    problems += _terms_problems(said, allowance)
     try:
         attestation = cap_drill.parse_attestation(body)
     except cap_drill.DrillError as error:
@@ -218,7 +214,19 @@ def check_first_drill(get: Callable[[str, str], Any], token: str) -> list[str]:
     return []
 
 
-def check_once(  # noqa: C901 - older than the size limit
+def _paid_steps(get: Callable[[str, str], Any], token: str, run_id: object) -> list[str]:
+    """One problem for each paid step that this run started."""
+    jobs = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run_id}/jobs?per_page=100", token)
+    return [
+        f"run {run_id} already started a paid step"
+        for job in (jobs or {}).get("jobs") or []
+        for step in job.get("steps") or []
+        if str(step.get("name", "")).startswith(PAID_STEPS)
+        and step.get("conclusion") not in (None, "skipped")
+    ]
+
+
+def check_once(
     get: Callable[[str, str], Any],
     token: str,
     env: Mapping[str, str],
@@ -247,14 +255,7 @@ def check_once(  # noqa: C901 - older than the size limit
     for run in (runs or {}).get("workflow_runs") or []:
         if str(run.get("id")) == env.get("GITHUB_RUN_ID") or str(run.get("id")) in excused:
             continue
-        jobs = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run.get('id')}/jobs?per_page=100",
-                   token)  # fmt: skip
-        for job in (jobs or {}).get("jobs") or []:
-            for step in job.get("steps") or []:
-                if str(step.get("name", "")).startswith(PAID_STEPS) and step.get(
-                    "conclusion"
-                ) not in (None, "skipped"):
-                    problems.append(f"run {run.get('id')} already started a paid step")
+        problems += _paid_steps(get, token, run.get("id"))
     return problems
 
 
@@ -479,7 +480,196 @@ def record(
 # -- the command line ------------------------------------------------------------------------
 
 
-def main(  # noqa: C901, PLR0915 - older than the size limit
+@dataclass(frozen=True)
+class Job(cap_drill.Job):
+    classify: Callable[[str], str | None] = cap_drill.ilmar_classify
+
+
+def _guard(job: Job) -> int:
+    if problems := guard(job.env, job.get, job.now()):
+        return cap_drill.refuse(problems)
+    print("Authorized separately, once, for this commit; the first drill is untouched.")
+    return 0
+
+
+def _pinned(job: Job) -> dict[str, str]:
+    return {**job.env, "ILMAR_TEST_CLAUDE_VERSION": cap_drill.CLAUDE_VERSION}
+
+
+def _prepare(job: Job) -> int:
+    live_ci.write_outputs(job.env, live_ci.prepare(Path(str(job.path)), _pinned(job), job.run))
+    return 0
+
+
+def _load_images(job: Job) -> int:
+    live_ci.load_images(Path(str(job.path)), _pinned(job), job.run)
+    return 0
+
+
+def _secrets_present(job: Job) -> int:
+    if problems := cap_drill.secrets_present(job.env):
+        raise cap_drill.DrillError("; ".join(problems))
+    return 0
+
+
+def _drill_context(job: Job) -> int:
+    env, inputs = job.env, job.inputs
+    problems = check_context(env, inputs)
+    problems += live_ci.check_main_head(
+        {**env, "ILMAR_EXPECTED_SHA": inputs["expected_sha"]}, job.get
+    )
+    if live_ci.checked_out_commit(run=job.run) != inputs["expected_sha"]:
+        problems.append("the checked-out tree is not the expected commit")
+    found, authorization = authorized(job.get, env.get("GH_TOKEN", ""), inputs, job.now())
+    problems += found
+    if problems or authorization is None:
+        raise cap_drill.DrillError("; ".join(problems) or "no authorization")
+    job.state["authorization"] = authorization
+    job.save()
+    print("Running the authorized commit; the attestation is fresh.")
+    return 0
+
+
+def _precheck(job: Job) -> int:
+    state = job.state
+    key = cap_drill.secret(job.env, cap_drill.KEY_ENV)
+    admin = cap_drill.Admin(cap_drill.secret(job.env, cap_drill.ADMIN_ENV), job.http)
+    try:
+        state["precheck"] = precheck(admin, cap_drill.Model(key, job.http), key,
+                                     state["authorization"], job.now(), job.classify)  # fmt: skip
+    except cap_drill.StopError as stop:
+        state["stop"] = {"result": stop.result,
+                         "message": cap_drill.redact(str(stop), job.secrets)}  # fmt: skip
+        job.save()
+        print(f"stopped, nothing paid ({stop.result}): {stop}", file=sys.stderr)
+        return 1
+    job.save()
+    print(f"The provider refuses the key now: {state['precheck']['refusal']['message']}")
+    return 0
+
+
+def _disposable(job: Job) -> int:
+    if "precheck" not in job.state or "stop" in job.state:
+        raise cap_drill.DrillError("refused: the precheck did not pass")
+    token = cap_drill.secret(job.env, cap_drill.GITHUB_ENV)
+    issue = int(job.inputs["issue"])
+    problems = cap_drill.check_disposable(job.http, token, issue)
+    job.state["disposable"] = {"ok": not problems, "issue": issue}
+    job.save()
+    if problems:
+        raise cap_drill.DrillError("; ".join(problems))
+    return 0
+
+
+def _mark(job: Job) -> int:
+    state, token = job.state, job.env.get("GH_TOKEN", "")
+    if "precheck" not in state or "stop" in state or not (state.get("disposable") or {}).get("ok"):
+        raise cap_drill.DrillError("refused: the free checks did not pass; the "
+                                   "authorization stays unused")  # fmt: skip
+    authorization = state.get("authorization") or {}
+    if problems := check_once(job.get, token, job.env, authorization) + check_first_drill(
+        job.get, token
+    ):
+        raise cap_drill.DrillError("; ".join(problems))
+    retry = authorization.get("retry_of") is not None
+    prefix = LATEST.retry_marker if retry else MARKER
+    mine = f"{prefix} {cap_drill.run_url(job.env)}"
+    cap_drill.github(job.http, token, "POST",
+                     f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
+                     {"body": mine})  # fmt: skip
+    seen = [c for c in cap_drill.comments(job.get, token) if isinstance(c, dict)]
+    bodies = [str(c.get("body", "")) for c in seen]
+    ours = [body for body in bodies if body.startswith(prefix)]
+    problems = [] if ours == [mine] else ["another marker of this test is on #93"]
+    if retry:  # every earlier attempt's marker and record are unchanged
+        problems += check_attempts(seen, authorization)
+    if problems:
+        raise cap_drill.DrillError("; ".join(problems))
+    state["marked"] = cap_drill.run_url(job.env)
+    job.save()
+    return 0
+
+
+def _through_ilmar(job: Job) -> int:
+    state = job.state
+    if state.get("marked") != cap_drill.run_url(job.env) or "stop" in state:
+        raise cap_drill.DrillError("refused: this run does not hold the marker")
+    key = cap_drill.secret(job.env, cap_drill.KEY_ENV)
+    work = job.state_path.parent / "ilmar"
+    work.mkdir(parents=True, exist_ok=True)
+
+    def again() -> None:
+        found = refusal(cap_drill.Model(key, job.http), job.classify)
+        state["refusal_again"] = found
+        if not found["refused"]:
+            raise cap_drill.DrillError("the refusal lifted before Ilmar ran: Ilmar did "
+                                       "not run")  # fmt: skip
+
+    try:
+        state["ilmar"] = cap_drill.through_ilmar(
+            run=job.run, http=job.http, env=job.env, inputs=job.inputs,
+            state={"preflight": {"limit_cents": str(ILMAR_BUDGET_CENTS)}},
+            work=work, refused=True, ilmar_limit_cents=ILMAR_BUDGET_CENTS,
+            before_run=again,
+        )  # fmt: skip
+    except (cap_drill.DrillError, RunError) as error:
+        cap_drill.record_stop(state, "Ilmar's coordinator", error, job.secrets)
+        raise
+    finally:
+        job.save()
+    return cap_drill.failed_checks(state)
+
+
+def _cost(job: Job) -> int:
+    if "precheck" not in job.state:
+        raise cap_drill.DrillError("nothing to compare: the precheck did not pass")
+    admin = cap_drill.Admin(cap_drill.secret(job.env, cap_drill.ADMIN_ENV), job.http)
+    job.state["cost"] = cost(admin, job.state, job.now())
+    job.save()
+    return 0
+
+
+def _finish(job: Job) -> int:
+    text = json.dumps(record(job.state, job.inputs, job.env), indent=2, sort_keys=True) + "\n"
+    if cap_drill.holds_secret(text, job.secrets):
+        raise cap_drill.DrillError("a credential reached the record; nothing was written")
+    Path(job.path or job.state_path.parent / "cap-refusal-record.json").write_text(text)
+    print(text)
+    return 0
+
+
+def _post(job: Job) -> int:
+    text = Path(str(job.path)).read_text()
+    data = json.loads(text)
+    if (cap_drill.holds_secret(text, job.secrets) or len(text) > live_ci.MAX_RECORD_BYTES
+            or data.get("expected_sha") != job.env.get("GITHUB_SHA")
+            or data.get("result") not in RESULTS):  # fmt: skip
+        raise cap_drill.DrillError("the record is not a checked record of this commit")
+    cap_drill.github(job.http, job.env["GH_TOKEN"], "POST",
+                     f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
+                     {"body": f"Cap refusal test record ({data['result']}):\n\n"
+                              f"```json\n{text}```\n"})  # fmt: skip
+    return 0
+
+
+STAGES: dict[str, Callable[[Job], int]] = {
+    "guard": _guard,
+    "prepare": _prepare,
+    "drill-context": _drill_context,
+    "secrets-present": _secrets_present,
+    "load-images": _load_images,
+    "precheck": _precheck,
+    "disposable": _disposable,
+    "mark": _mark,
+    "through-ilmar": _through_ilmar,
+    "cost": _cost,
+    "finish": _finish,
+    "post": _post,
+}
+WITHOUT_INPUTS = frozenset({"guard", "prepare", "load-images", "secrets-present"})
+
+
+def main(
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -490,9 +680,7 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     classify: Callable[[str], str | None] = cap_drill.ilmar_classify,
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("stage", choices=("guard", "prepare", "drill-context", "secrets-present",
-                        "load-images", "precheck", "disposable", "mark", "through-ilmar", "cost",
-                        "finish", "post"))  # fmt: skip
+    parser.add_argument("stage", choices=tuple(STAGES))
     parser.add_argument("path", nargs="?")
     parser.add_argument("--state", default=None)
     args = parser.parse_args(argv)
@@ -502,159 +690,17 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     )
     secrets = [env.get(name, "") for name in cap_drill.SECRET_ENVS]
     try:
-        if args.stage == "guard":
-            if problems := guard(env, get, now()):
-                for problem in problems:
-                    print(f"refused: {problem}", file=sys.stderr)
-                return 1
-            print("Authorized separately, once, for this commit; the first drill is untouched.")
-            return 0
-        pinned = {**env, "ILMAR_TEST_CLAUDE_VERSION": cap_drill.CLAUDE_VERSION}
-        if args.stage == "prepare":
-            live_ci.write_outputs(env, live_ci.prepare(Path(str(args.path)), pinned, run))
-            return 0
-        if args.stage == "load-images":
-            live_ci.load_images(Path(str(args.path)), pinned, run)
-            return 0
-        if args.stage == "secrets-present":
-            if problems := cap_drill.secrets_present(env):
-                raise cap_drill.DrillError("; ".join(problems))
-            return 0
-        inputs = read_inputs(env)
-        state = cap_drill.load_state(state_path)
-        if args.stage == "drill-context":
-            problems = check_context(env, inputs)
-            problems += live_ci.check_main_head({**env, "ILMAR_EXPECTED_SHA":
-                                                 inputs["expected_sha"]}, get)  # fmt: skip
-            if live_ci.checked_out_commit(run=run) != inputs["expected_sha"]:
-                problems.append("the checked-out tree is not the expected commit")
-            found, authorization = authorized(get, env.get("GH_TOKEN", ""), inputs, now())
-            problems += found
-            if problems or authorization is None:
-                raise cap_drill.DrillError("; ".join(problems) or "no authorization")
-            state["authorization"] = authorization
-            cap_drill.save_state(state_path, state, secrets)
-            print("Running the authorized commit; the attestation is fresh.")
-            return 0
-        if args.stage == "precheck":
-            key = cap_drill.secret(env, cap_drill.KEY_ENV)
-            admin = cap_drill.Admin(cap_drill.secret(env, cap_drill.ADMIN_ENV), http)
-            try:
-                state["precheck"] = precheck(admin, cap_drill.Model(key, http), key,
-                                             state["authorization"], now(), classify)  # fmt: skip
-            except cap_drill.StopError as stop:
-                state["stop"] = {"result": stop.result,
-                                 "message": cap_drill.redact(str(stop), secrets)}  # fmt: skip
-                cap_drill.save_state(state_path, state, secrets)
-                print(f"stopped, nothing paid ({stop.result}): {stop}", file=sys.stderr)
-                return 1
-            cap_drill.save_state(state_path, state, secrets)
-            print(f"The provider refuses the key now: {state['precheck']['refusal']['message']}")
-            return 0
-        if args.stage == "disposable":
-            if "precheck" not in state or "stop" in state:
-                raise cap_drill.DrillError("refused: the precheck did not pass")
-            token = cap_drill.secret(env, cap_drill.GITHUB_ENV)
-            problems = cap_drill.check_disposable(http, token, int(inputs["issue"]))
-            state["disposable"] = {"ok": not problems, "issue": int(inputs["issue"])}
-            cap_drill.save_state(state_path, state, secrets)
-            if problems:
-                raise cap_drill.DrillError("; ".join(problems))
-            return 0
-        if args.stage == "mark":
-            if (
-                "precheck" not in state
-                or "stop" in state
-                or not (state.get("disposable") or {}).get("ok")
-            ):
-                raise cap_drill.DrillError("refused: the free checks did not pass; the "
-                                           "authorization stays unused")  # fmt: skip
-            token = env.get("GH_TOKEN", "")
-            authorization = state.get("authorization") or {}
-            if problems := check_once(get, token, env, authorization) + check_first_drill(
-                get, token
-            ):
-                raise cap_drill.DrillError("; ".join(problems))
-            retry = authorization.get("retry_of") is not None
-            prefix = LATEST.retry_marker if retry else MARKER
-            mine = f"{prefix} {cap_drill.run_url(env)}"
-            cap_drill.github(http, token, "POST",
-                             f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
-                             {"body": mine})  # fmt: skip
-            seen = [c for c in cap_drill.comments(get, token) if isinstance(c, dict)]
-            bodies = [str(c.get("body", "")) for c in seen]
-            ours = [body for body in bodies if body.startswith(prefix)]
-            problems = [] if ours == [mine] else ["another marker of this test is on #93"]
-            if retry:  # every earlier attempt's marker and record are unchanged
-                problems += check_attempts(seen, authorization)
-            if problems:
-                raise cap_drill.DrillError("; ".join(problems))
-            state["marked"] = cap_drill.run_url(env)
-            cap_drill.save_state(state_path, state, secrets)
-            return 0
-        if args.stage == "through-ilmar":
-            if state.get("marked") != cap_drill.run_url(env) or "stop" in state:
-                raise cap_drill.DrillError("refused: this run does not hold the marker")
-            key = cap_drill.secret(env, cap_drill.KEY_ENV)
-            work = state_path.parent / "ilmar"
-            work.mkdir(parents=True, exist_ok=True)
-
-            def again() -> None:
-                found = refusal(cap_drill.Model(key, http), classify)
-                state["refusal_again"] = found
-                if not found["refused"]:
-                    raise cap_drill.DrillError("the refusal lifted before Ilmar ran: Ilmar did "
-                                               "not run")  # fmt: skip
-
-            try:
-                state["ilmar"] = cap_drill.through_ilmar(
-                    run=run, http=http, env=env, inputs=inputs,
-                    state={"preflight": {"limit_cents": str(ILMAR_BUDGET_CENTS)}},
-                    work=work, refused=True, ilmar_limit_cents=ILMAR_BUDGET_CENTS,
-                    before_run=again,
-                )  # fmt: skip
-            except (cap_drill.DrillError, RunError) as error:
-                cap_drill.record_stop(state, "Ilmar's coordinator", error, secrets)
-                raise
-            finally:
-                cap_drill.save_state(state_path, state, secrets)
-            failed = state["ilmar"]["failed_checks"]
-            for problem in failed:
-                print(f"check failed: {problem}", file=sys.stderr)
-            return 1 if failed else 0
-        if args.stage == "cost":
-            if "precheck" not in state:
-                raise cap_drill.DrillError("nothing to compare: the precheck did not pass")
-            admin = cap_drill.Admin(cap_drill.secret(env, cap_drill.ADMIN_ENV), http)
-            state["cost"] = cost(admin, state, now())
-            cap_drill.save_state(state_path, state, secrets)
-            return 0
-        if args.stage == "finish":
-            text = json.dumps(record(state, inputs, env), indent=2, sort_keys=True) + "\n"
-            if cap_drill.holds_secret(text, secrets):
-                raise cap_drill.DrillError("a credential reached the record; nothing was written")
-            Path(args.path or state_path.parent / "cap-refusal-record.json").write_text(text)
-            print(text)
-            return 0
-        if args.stage == "post":
-            text = Path(str(args.path)).read_text()
-            data = json.loads(text)
-            if (cap_drill.holds_secret(text, secrets) or len(text) > live_ci.MAX_RECORD_BYTES
-                    or data.get("expected_sha") != env.get("GITHUB_SHA")
-                    or data.get("result") not in RESULTS):  # fmt: skip
-                raise cap_drill.DrillError("the record is not a checked record of this commit")
-            cap_drill.github(http, env["GH_TOKEN"], "POST",
-                             f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
-                             {"body": f"Cap refusal test record ({data['result']}):\n\n"
-                                      f"```json\n{text}```\n"})  # fmt: skip
-            return 0
+        early = args.stage in WITHOUT_INPUTS
+        inputs = {} if early else read_inputs(env)
+        state = {} if early else cap_drill.load_state(state_path)
+        job = Job(args.path, env, state_path, secrets, http, run, get, now, inputs, state, classify)
+        return STAGES[args.stage](job)
     except (cap_drill.DrillError, RunError) as error:
         print(f"error: {cap_drill.redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
     except Exception as error:  # noqa: BLE001 - the process boundary: recorded, never silenced
         cap_drill.record_crash(state_path, args.stage, error, secrets)
         return 1
-    raise AssertionError(args.stage)  # pragma: no cover
 
 
 if __name__ == "__main__":  # pragma: no cover

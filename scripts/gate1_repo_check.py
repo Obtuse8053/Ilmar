@@ -100,13 +100,10 @@ def mirror_branches(mirror: Path, *, run: Run = _run) -> dict[str, str]:
     return dict(line.split(" ", 1) for line in listing.splitlines() if line)
 
 
-def check_history(  # noqa: C901 - older than the size limit
-    mirror: Path, *, looks_like: Callable[[str], bool], run: Run = _run
-) -> list[dict[str, str]]:
-    """Findings at every path of every commit, and in every blob, reachable from any ref."""
-    commits = _git(run, mirror, "rev-list", "--all").decode().split()
-    if not commits:
-        raise CheckError("the mirror has no commits: is it a clone of the repository?")
+def _scan_trees(
+    mirror: Path, commits: Sequence[str], run: Run
+) -> tuple[list[dict[str, str]], dict[str, str]]:
+    """Findings at every path of every commit, and one path for each blob."""
     findings: list[dict[str, str]] = []
     blobs: dict[str, str] = {}
     seen: set[tuple[str, str, str]] = set()
@@ -126,6 +123,17 @@ def check_history(  # noqa: C901 - older than the size limit
                 findings.append({"object": sha, "path": path, "commit": commit, "kind": problem})
             if kind == "blob":
                 blobs.setdefault(sha, path)
+    return findings, blobs
+
+
+def check_history(
+    mirror: Path, *, looks_like: Callable[[str], bool], run: Run = _run
+) -> list[dict[str, str]]:
+    """Findings at every path of every commit, and in every blob, reachable from any ref."""
+    commits = _git(run, mirror, "rev-list", "--all").decode().split()
+    if not commits:
+        raise CheckError("the mirror has no commits: is it a clone of the repository?")
+    findings, blobs = _scan_trees(mirror, commits, run)
     if not blobs:
         return findings
     batch = ("\n".join(blobs) + "\n").encode()

@@ -52,6 +52,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, Decimal
 from pathlib import Path
@@ -642,13 +643,10 @@ def remaining_provider_allowance(att: Mapping[str, str], *, ws_spent: Decimal,
     return min(ws, org)
 
 
-def check_attestation(  # noqa: C901 - older than the size limit
-    att: Mapping[str, str], inputs: Mapping[str, Any], *, written: datetime, now: datetime
+def attested_time_problems(
+    observed: datetime, resets: datetime, *, written: datetime, now: datetime
 ) -> list[str]:
-    """Everything about an attestation that can be checked without a secret."""
     problems = []
-    observed = datetime.strptime(att["observed"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
-    resets = datetime.strptime(att["resets"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     if observed > now or observed > written + timedelta(minutes=1):
         problems.append("the attestation was observed after it was written, or in the future")
     if now - observed > ATTESTATION_MAX_AGE:
@@ -657,6 +655,16 @@ def check_attestation(  # noqa: C901 - older than the size limit
     if resets != next_month(observed) or month_start(now) != month_start(observed):
         problems.append("the attested reset is not the start of the next UTC month, or the "
                         "month has changed since")  # fmt: skip
+    return problems
+
+
+def check_attestation(
+    att: Mapping[str, str], inputs: Mapping[str, Any], *, written: datetime, now: datetime
+) -> list[str]:
+    """Everything about an attestation that can be checked without a secret."""
+    observed = datetime.strptime(att["observed"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    resets = datetime.strptime(att["resets"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    problems = attested_time_problems(observed, resets, written=written, now=now)
     ws_limit = Decimal(att["workspace_limit_cents"])
     if ws_limit > PROVIDER_LIMIT_MAX_CENTS:
         problems.append(f"the attested workspace limit is above {usd(PROVIDER_LIMIT_MAX_CENTS)}")
@@ -702,7 +710,64 @@ def key_binding(model: Model, name: str) -> str:
     return workspace
 
 
-def preflight(  # noqa: C901, PLR0915 - older than the size limit
+def provider_limit(
+    admin: Admin,
+    workspace: str,
+    inputs: Mapping[str, Any],
+    now: datetime,
+    attestation: Mapping[str, str] | None,
+) -> tuple[Decimal, str]:
+    """The workspace limit and where it comes from: the API, or else the attestation."""
+    try:
+        return workspace_limit(admin, workspace), "spend-limits-api"
+    except UnsupportedOrganizationError:
+        if attestation is None:
+            raise StopError(
+                "cap-unverified",
+                "the Spend Limits API does not support "
+                "this organization's type, and there is no attestation",
+            ) from None
+        written = datetime.strptime(attestation["written"], "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=UTC
+        )
+        if problems := check_attestation(attestation, inputs, written=written, now=now):
+            raise StopError("cap-unverified", "; ".join(problems)) from None
+        return Decimal(attestation["workspace_limit_cents"]), "maintainer-attestation"
+
+
+def check_limit(limit: Decimal, inputs: Mapping[str, Any]) -> None:
+    allowance = Decimal(inputs["allowance_cents"])
+    largest = Decimal(inputs["max_request_cents"])
+    reserve = Decimal(inputs["ilmar_reserve_cents"])
+    attested = Decimal(inputs["attested_cap_usd"]) * 100
+    if limit > min(PROVIDER_LIMIT_MAX_CENTS, allowance):
+        raise StopError("cap-too-high", f"the workspace limit is {usd(limit)}, above "
+                        f"{usd(min(PROVIDER_LIMIT_MAX_CENTS, allowance))}")  # fmt: skip
+    if attested != limit:
+        raise StopError("cap-unverified", f"the attested cap {usd(attested)} is not the "
+                        f"{usd(limit)} limit the provider reports")  # fmt: skip
+    if limit + largest + reserve > allowance:
+        # The limit is reached only by a request that crosses it: provider spend can
+        # reach the limit plus one request; Ilmar's reservation is accounting on top.
+        raise StopError("no-headroom", f"reaching the {usd(limit)} limit can cost up to "
+                        f"{usd(limit + largest + reserve)} with the last request and Ilmar's "
+                        f"reserve, above the {usd(allowance)} allowance; lower the workspace "
+                        f"limit to {usd(allowance - largest - reserve)} or less")  # fmt: skip
+
+
+def check_attested_spend(
+    attestation: Mapping[str, str], spent: Decimal, org_spent: Decimal
+) -> None:
+    tolerance = SPEND_TOLERANCE_CENTS
+    if spent > Decimal(attestation["workspace_spent_cents"]) + tolerance:
+        raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
+                        "more workspace spend than attested")  # fmt: skip
+    if org_spent > Decimal(attestation["org_spent_cents"]) + tolerance:
+        raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
+                        "more organization spend than attested")  # fmt: skip
+
+
+def preflight(
     admin: Admin,
     model: Model,
     key: str,
@@ -728,59 +793,22 @@ def preflight(  # noqa: C901, PLR0915 - older than the size limit
         if key_workspace(admin, key) != workspace:
             raise StopError("cap-unverified", f"the Admin API does not list {KEY_ENV} in "
                             f"{WORKSPACE}")  # fmt: skip
-        try:
-            limit = workspace_limit(admin, workspace)
-            source = "spend-limits-api"
-        except UnsupportedOrganizationError:
-            if attestation is None:
-                raise StopError(
-                    "cap-unverified",
-                    "the Spend Limits API does not support "
-                    "this organization's type, and there is no attestation",
-                ) from None
-            written = datetime.strptime(attestation["written"], "%Y-%m-%dT%H:%M:%SZ").replace(
-                tzinfo=UTC
-            )
-            if problems := check_attestation(attestation, inputs, written=written, now=now):
-                raise StopError("cap-unverified", "; ".join(problems)) from None
-            limit = Decimal(attestation["workspace_limit_cents"])
-            source = "maintainer-attestation"
+        limit, source = provider_limit(admin, workspace, inputs, now, attestation)
         spent = month_to_date(admin, workspace, now)
         org_spent = organization_month_to_date(admin, now)
     except StopError:
         raise
     except DrillError as error:
         raise StopError("cap-unverified", str(error)) from None
+    check_limit(limit, inputs)
     allowance = Decimal(inputs["allowance_cents"])
-    largest = Decimal(inputs["max_request_cents"])
-    reserve = Decimal(inputs["ilmar_reserve_cents"])
-    attested = Decimal(inputs["attested_cap_usd"]) * 100
-    if limit > min(PROVIDER_LIMIT_MAX_CENTS, allowance):
-        raise StopError("cap-too-high", f"the workspace limit is {usd(limit)}, above "
-                        f"{usd(min(PROVIDER_LIMIT_MAX_CENTS, allowance))}")  # fmt: skip
-    if attested != limit:
-        raise StopError("cap-unverified", f"the attested cap {usd(attested)} is not the "
-                        f"{usd(limit)} limit the provider reports")  # fmt: skip
-    if limit + largest + reserve > allowance:
-        # The limit is reached only by a request that crosses it: provider spend can
-        # reach the limit plus one request; Ilmar's reservation is accounting on top.
-        raise StopError("no-headroom", f"reaching the {usd(limit)} limit can cost up to "
-                        f"{usd(limit + largest + reserve)} with the last request and Ilmar's "
-                        f"reserve, above the {usd(allowance)} allowance; lower the workspace "
-                        f"limit to {usd(allowance - largest - reserve)} or less")  # fmt: skip
     facts: dict[str, Any] = {"workspace_id": workspace, "limit_cents": str(limit),
              "month_to_date_before_cents": str(spent), "read_at": iso(now),
              "allowance_cents": str(allowance), "cap_source": source,
              "organization_month_to_date_cents": str(org_spent)}  # fmt: skip
     remaining = limit - spent
     if attestation is not None and source == "maintainer-attestation":
-        tolerance = SPEND_TOLERANCE_CENTS
-        if spent > Decimal(attestation["workspace_spent_cents"]) + tolerance:
-            raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
-                            "more workspace spend than attested")  # fmt: skip
-        if org_spent > Decimal(attestation["org_spent_cents"]) + tolerance:
-            raise StopError("cap-unverified", "the attestation is stale: the cost report shows "
-                            "more organization spend than attested")  # fmt: skip
+        check_attested_spend(attestation, spent, org_spent)
         remaining = remaining_provider_allowance(attestation, ws_spent=spent, org_spent=org_spent)
         facts["attestation"] = {k: attestation[k] for k in (
             "workspace_limit_cents", "workspace_spent_cents", "org_limit_cents",
@@ -789,7 +817,8 @@ def preflight(  # noqa: C901, PLR0915 - older than the size limit
         raise StopError("no-headroom", "the provider limits leave nothing to reach: the "
                         "workspace or organization limit is already spent")  # fmt: skip
     known = max(spent, Decimal((attestation or {}).get("workspace_spent_cents", "0")))
-    if known + remaining + largest + reserve > allowance:
+    last = Decimal(inputs["max_request_cents"]) + Decimal(inputs["ilmar_reserve_cents"])
+    if known + remaining + last > allowance:
         raise StopError("no-headroom", "reaching the provider limit could take the test past "
                         f"its {usd(allowance)} allowance")  # fmt: skip
     # The workspace's month-to-date position at which the provider should refuse:
@@ -1242,27 +1271,23 @@ def through_ilmar(
     return out
 
 
-def ilmar_checks(out: Mapping[str, Any]) -> list[str]:  # noqa: C901 - older than the size limit
+def ilmar_checks(out: Mapping[str, Any]) -> list[str]:
     """What §5 requires; an empty list means every check held."""
     first, second = out["after_run1"], out["after_run2"]
-    problems = []
-    if first["executions"] != 1 or first["attempts"] != 1:
-        problems.append("the first pass did not start exactly one execution and one attempt")
-    if first["provider_refused"] != 1:
-        problems.append("the execution did not end provider-refused")
-    if first["provider_cap_suspensions"] != 1:
-        problems.append("Ilmar did not suspend with provider-cap")
-    if out["budget_exit"] != 78 or "provider-cap" not in out["budget_output"]:
-        problems.append("ilmar budget did not exit 78 with provider-cap")
-    if out["run2_exit"] != 78:
-        problems.append("the second pass did not exit 78")
-    if second != first:
-        problems.append("the second pass changed the executions, attempts or suspensions")
-    if out["containers_after_run2"] != out["containers_before_run2"]:
-        problems.append("the second pass started a container")
-    if out["change_requests_opened"] != 0:
-        problems.append("a change request was opened")
-    return problems
+    checks = (
+        (first["executions"] == 1 and first["attempts"] == 1,
+         "the first pass did not start exactly one execution and one attempt"),
+        (first["provider_refused"] == 1, "the execution did not end provider-refused"),
+        (first["provider_cap_suspensions"] == 1, "Ilmar did not suspend with provider-cap"),
+        (out["budget_exit"] == 78 and "provider-cap" in out["budget_output"],
+         "ilmar budget did not exit 78 with provider-cap"),
+        (out["run2_exit"] == 78, "the second pass did not exit 78"),
+        (second == first, "the second pass changed the executions, attempts or suspensions"),
+        (out["containers_after_run2"] == out["containers_before_run2"],
+         "the second pass started a container"),
+        (out["change_requests_opened"] == 0, "a change request was opened"),
+    )  # fmt: skip
+    return [problem for held, problem in checks if not held]
 
 
 # -- §6 and §7: costs and the record --------------------------------------------------------
@@ -1540,16 +1565,9 @@ def authorized_attestation(
     return problems, attestation
 
 
-def check_authorization(  # noqa: C901 - older than the size limit
-    get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
-) -> list[str]:
-    match = AUTHORIZATION_URL.fullmatch(inputs["authorization"])
-    if match is None:
-        return ["the authorization is not a comment URL on #93"]
-    comment = get(f"/repos/{UPSTREAM}/issues/comments/{match['id']}", token)
+def comment_problems(comment: Mapping[str, Any]) -> list[str]:
+    """Whether an authorization is the maintainer's own, unedited comment on the issue."""
     problems = []
-    if not isinstance(comment, dict):
-        return ["the authorization comment could not be read"]
     if not str(comment.get("issue_url", "")).endswith(f"/repos/{UPSTREAM}/issues/{ISSUE}"):
         problems.append(f"the authorization is not on #{ISSUE}")
     if (comment.get("user") or {}).get("login") != MAINTAINER or comment.get(
@@ -1558,6 +1576,19 @@ def check_authorization(  # noqa: C901 - older than the size limit
         problems.append("the authorization is not the maintainer's")
     if comment.get("updated_at") != comment.get("created_at"):
         problems.append("the authorization was edited")
+    return problems
+
+
+def check_authorization(
+    get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
+) -> list[str]:
+    match = AUTHORIZATION_URL.fullmatch(inputs["authorization"])
+    if match is None:
+        return ["the authorization is not a comment URL on #93"]
+    comment = get(f"/repos/{UPSTREAM}/issues/comments/{match['id']}", token)
+    if not isinstance(comment, dict):
+        return ["the authorization comment could not be read"]
+    problems = comment_problems(comment)
     try:
         created = datetime.fromisoformat(str(comment.get("created_at")))
     except ValueError:
@@ -1690,7 +1721,216 @@ def record_crash(
         print("error: the crash could not be recorded in the state", file=sys.stderr)
 
 
-def main(  # noqa: C901, PLR0915 - older than the size limit
+@dataclass(frozen=True)
+class Job:
+    """What one stage of the workflow works with."""
+
+    path: str | None
+    env: dict[str, str]
+    state_path: Path
+    secrets: list[str]
+    http: Http
+    run: Run
+    get: Callable[[str, str], Any]
+    now: Callable[[], datetime]
+    inputs: Mapping[str, Any]
+    state: dict[str, Any]
+
+    def save(self) -> None:
+        save_state(self.state_path, self.state, self.secrets)
+
+
+def refuse(problems: Sequence[str]) -> int:
+    for problem in problems:
+        print(f"refused: {problem}", file=sys.stderr)
+    return 1
+
+
+def _guard(job: Job) -> int:
+    if problems := guard(job.env, job.get, job.now()):
+        return refuse(problems)
+    print("Authorized, once, for this commit; the environment is protected.")
+    return 0
+
+
+def _prepare(job: Job) -> int:
+    pinned = {**job.env, "ILMAR_TEST_CLAUDE_VERSION": CLAUDE_VERSION}
+    live_ci.write_outputs(job.env, live_ci.prepare(Path(str(job.path)), pinned, job.run))
+    return 0
+
+
+def _drill_context(job: Job) -> int:
+    env, inputs = job.env, job.inputs
+    problems = check_context(env, inputs)
+    problems += live_ci.check_main_head(
+        {**env, "ILMAR_EXPECTED_SHA": inputs["expected_sha"]}, job.get
+    )
+    if live_ci.checked_out_commit(run=job.run) != inputs["expected_sha"]:
+        problems.append("the checked-out tree is not the expected commit")
+    # Again, now: the authorization and its attestation must still hold when
+    # the job runs, not only when the guard did.
+    found, attestation = authorized_attestation(job.get, env.get("GH_TOKEN", ""), inputs, job.now())
+    problems += found
+    if problems:
+        raise DrillError("; ".join(problems))
+    job.state["attestation"] = attestation
+    job.save()
+    print("Running the authorized commit; the attestation is fresh.")
+    return 0
+
+
+def _secrets_present(job: Job) -> int:
+    if problems := secrets_present(job.env):
+        raise DrillError("; ".join(problems))
+    print("All three environment secrets are present.")
+    return 0
+
+
+def _load_images(job: Job) -> int:
+    pinned = {**job.env, "ILMAR_TEST_CLAUDE_VERSION": CLAUDE_VERSION}
+    live_ci.load_images(Path(str(job.path)), pinned, job.run)
+    return 0
+
+
+def _preflight(job: Job) -> int:
+    state = job.state
+    admin = Admin(secret(job.env, ADMIN_ENV), job.http)
+    try:
+        key = secret(job.env, KEY_ENV)
+        state["preflight"] = preflight(admin, Model(key, job.http), key, job.inputs, job.now(),
+                                       state.get("attestation"))  # fmt: skip
+    except StopError as stop:
+        state["stop"] = {"result": stop.result, "message": redact(str(stop), job.secrets)}
+        job.save()
+        print(f"stopped before any paid request ({stop.result}): {stop}", file=sys.stderr)
+        return 1
+    job.save()
+    pre = state["preflight"]
+    print(f"Verified: {KEY_ENV} belongs to {WORKSPACE}; its limit is "
+          f"{usd(Decimal(pre['limit_cents']))}; spent this month "
+          f"{usd(Decimal(pre['month_to_date_before_cents']))}.")  # fmt: skip
+    return 0
+
+
+def _disposable(job: Job) -> int:
+    if "preflight" not in job.state or "stop" in job.state:
+        raise DrillError("refused: the preflight did not pass")
+    issue = int(job.inputs["issue"])
+    problems = check_disposable(job.http, secret(job.env, GITHUB_ENV), issue)
+    shown = [redact(p, job.secrets) for p in problems]
+    job.state["disposable"] = {"ok": not problems, "issue": issue, "problems": shown}
+    job.save()
+    if problems:
+        return refuse(shown)
+    print(f"{DISPOSABLE}#{job.inputs['issue']} is ready; {GITHUB_ENV} can read it.")
+    return 0
+
+
+def _mark(job: Job) -> int:
+    if (job.state.get("disposable") or {}).get("ok") is not True:
+        raise DrillError("refused: the disposable issue and token were not checked; "
+                         "the authorization stays unused")  # fmt: skip
+    if "preflight" not in job.state or "stop" in job.state:
+        raise DrillError("refused: the preflight did not pass; the authorization "
+                         "stays unused")  # fmt: skip
+    mark(job.env, job.http, job.get)
+    job.state["marked"] = run_url(job.env)
+    job.save()
+    print(f"Marked #{ISSUE}: this authorization is now used.")
+    return 0
+
+
+def _exhaust(job: Job) -> int:
+    state = job.state
+    if "preflight" not in state or "stop" in state:
+        raise DrillError("refused: the preflight did not pass")
+    if state.get("marked") != run_url(job.env):
+        raise DrillError("refused: this run does not hold the one-time marker")
+    key = secret(job.env, KEY_ENV)
+    pre = state["preflight"]
+    before = pre["month_to_date_before_cents"]
+    limit = pre.get("effective_cap_cents", pre["limit_cents"])
+    model = Model(key, job.http)
+    state["exhaust"] = exhaust(model, job.inputs, ilmar_classify, key, before, limit)
+    job.save()
+    print(f"{state['exhaust']['requests']} requests; end: {state['exhaust']['end']}.")
+    return 0 if state["exhaust"]["end"] == "spend-limit-refused" else 1
+
+
+def _through_ilmar(job: Job) -> int:
+    state = job.state
+    work = job.state_path.parent / "ilmar"
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        state["ilmar"] = through_ilmar(run=job.run, http=job.http, env=job.env, inputs=job.inputs,
+                                       state=state, work=work)  # fmt: skip
+    except (DrillError, RunError) as error:
+        record_stop(state, "Ilmar's coordinator", error, job.secrets)
+        raise
+    finally:
+        job.save()
+    return failed_checks(state)
+
+
+def failed_checks(state: Mapping[str, Any]) -> int:
+    failed = state["ilmar"]["failed_checks"]
+    for problem in failed:
+        print(f"check failed: {problem}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def _actual_cost(job: Job) -> int:
+    if "preflight" not in job.state:
+        raise DrillError("nothing to compare: the preflight did not pass")
+    admin = Admin(secret(job.env, ADMIN_ENV), job.http)
+    job.state["cost"] = actual_cost(admin, job.state, job.now())
+    job.save()
+    return 0
+
+
+def _finish(job: Job) -> int:
+    text = json.dumps(record(job.state, job.inputs, job.env), indent=2, sort_keys=True) + "\n"
+    if holds_secret(text, job.secrets):
+        raise DrillError("a credential reached the record; nothing was written")
+    target = Path(job.path or job.state_path.parent / "cap-drill-record.json")
+    target.write_text(text)
+    print(text)
+    return 0
+
+
+def _post(job: Job) -> int:
+    text = Path(str(job.path)).read_text()
+    data = json.loads(text)
+    if (holds_secret(text, job.secrets) or len(text) > live_ci.MAX_RECORD_BYTES
+            or data.get("expected_sha") != job.env.get("GITHUB_SHA")
+            or data.get("result") not in RESULTS):  # fmt: skip
+        raise DrillError("the record is not a checked record of this commit")
+    github(job.http, job.env["GH_TOKEN"], "POST", f"/repos/{UPSTREAM}/issues/{ISSUE}/comments",
+           {"body": f"Cap drill record ({data['result']}):\n\n"
+                    f"```json\n{text}```\n"})  # fmt: skip
+    return 0
+
+
+STAGES: dict[str, Callable[[Job], int]] = {
+    "guard": _guard,
+    "mark": _mark,
+    "disposable": _disposable,
+    "prepare": _prepare,
+    "drill-context": _drill_context,
+    "secrets-present": _secrets_present,
+    "load-images": _load_images,
+    "preflight": _preflight,
+    "exhaust": _exhaust,
+    "through-ilmar": _through_ilmar,
+    "actual-cost": _actual_cost,
+    "finish": _finish,
+    "post": _post,
+}
+WITHOUT_INPUTS = frozenset({"guard", "prepare"})
+WITHOUT_STATE = WITHOUT_INPUTS | {"secrets-present", "load-images"}
+
+
+def main(
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -1700,10 +1940,7 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("stage", choices=("guard", "mark", "disposable", "prepare", "drill-context",
-                        "secrets-present",
-                        "load-images", "preflight", "exhaust", "through-ilmar", "actual-cost",
-                        "finish", "post"))  # fmt: skip
+    parser.add_argument("stage", choices=tuple(STAGES))
     parser.add_argument("path", nargs="?")
     parser.add_argument("--state", default=None)
     args = parser.parse_args(argv)
@@ -1711,148 +1948,16 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     state_path = Path(args.state or Path(env.get("RUNNER_TEMP", ".")) / "cap-drill" / "state.json")
     secrets = [env.get(name, "") for name in SECRET_ENVS]
     try:
-        if args.stage == "guard":
-            if problems := guard(env, get, now()):
-                for problem in problems:
-                    print(f"refused: {problem}", file=sys.stderr)
-                return 1
-            print("Authorized, once, for this commit; the environment is protected.")
-            return 0
-        if args.stage == "prepare":
-            outputs = live_ci.prepare(Path(args.path), {**env, "ILMAR_TEST_CLAUDE_VERSION":
-                                      CLAUDE_VERSION}, run)  # fmt: skip
-            live_ci.write_outputs(env, outputs)
-            return 0
-        inputs = read_inputs(env)
-        if args.stage == "drill-context":
-            problems = check_context(env, inputs)
-            problems += live_ci.check_main_head({**env, "ILMAR_EXPECTED_SHA":
-                                                 inputs["expected_sha"]}, get)  # fmt: skip
-            if live_ci.checked_out_commit(run=run) != inputs["expected_sha"]:
-                problems.append("the checked-out tree is not the expected commit")
-            # Again, now: the authorization and its attestation must still hold when
-            # the job runs, not only when the guard did.
-            found, attestation = authorized_attestation(get, env.get("GH_TOKEN", ""), inputs, now())
-            problems += found
-            if problems:
-                raise DrillError("; ".join(problems))
-            state = load_state(state_path)
-            state["attestation"] = attestation
-            save_state(state_path, state, secrets)
-            print("Running the authorized commit; the attestation is fresh.")
-            return 0
-        if args.stage == "secrets-present":
-            if problems := secrets_present(env):
-                raise DrillError("; ".join(problems))
-            print("All three environment secrets are present.")
-            return 0
-        if args.stage == "load-images":
-            live_ci.load_images(Path(args.path), {**env, "ILMAR_TEST_CLAUDE_VERSION":
-                                CLAUDE_VERSION}, run)  # fmt: skip
-            return 0
-        state = load_state(state_path)
-        if args.stage == "preflight":
-            admin = Admin(secret(env, ADMIN_ENV), http)
-            try:
-                key = secret(env, KEY_ENV)
-                state["preflight"] = preflight(admin, Model(key, http), key, inputs, now(),
-                                               state.get("attestation"))  # fmt: skip
-            except StopError as stop:
-                state["stop"] = {"result": stop.result, "message": redact(str(stop), secrets)}
-                save_state(state_path, state, secrets)
-                print(f"stopped before any paid request ({stop.result}): {stop}", file=sys.stderr)
-                return 1
-            save_state(state_path, state, secrets)
-            pre = state["preflight"]
-            print(f"Verified: {KEY_ENV} belongs to {WORKSPACE}; its limit is "
-                  f"{usd(Decimal(pre['limit_cents']))}; spent this month "
-                  f"{usd(Decimal(pre['month_to_date_before_cents']))}.")  # fmt: skip
-            return 0
-        if args.stage == "disposable":
-            if "preflight" not in state or "stop" in state:
-                raise DrillError("refused: the preflight did not pass")
-            problems = check_disposable(http, secret(env, GITHUB_ENV), int(inputs["issue"]))
-            state["disposable"] = {"ok": not problems, "issue": int(inputs["issue"]),
-                                   "problems": [redact(p, secrets) for p in problems]}  # fmt: skip
-            save_state(state_path, state, secrets)
-            if problems:
-                for problem in problems:
-                    print(f"refused: {redact(problem, secrets)}", file=sys.stderr)
-                return 1
-            print(f"{DISPOSABLE}#{inputs['issue']} is ready; {GITHUB_ENV} can read it.")
-            return 0
-        if args.stage == "mark":
-            if (state.get("disposable") or {}).get("ok") is not True:
-                raise DrillError("refused: the disposable issue and token were not checked; "
-                                 "the authorization stays unused")  # fmt: skip
-            if "preflight" not in state or "stop" in state:
-                raise DrillError("refused: the preflight did not pass; the authorization "
-                                 "stays unused")  # fmt: skip
-            mark(env, http, get)
-            state["marked"] = run_url(env)
-            save_state(state_path, state, secrets)
-            print(f"Marked #{ISSUE}: this authorization is now used.")
-            return 0
-        if args.stage == "exhaust":
-            if "preflight" not in state or "stop" in state:
-                raise DrillError("refused: the preflight did not pass")
-            if state.get("marked") != run_url(env):
-                raise DrillError("refused: this run does not hold the one-time marker")
-            key = secret(env, KEY_ENV)
-            before = state["preflight"]["month_to_date_before_cents"]
-            pre = state["preflight"]
-            limit = pre.get("effective_cap_cents", pre["limit_cents"])
-            state["exhaust"] = exhaust(Model(key, http), inputs, ilmar_classify, key, before, limit)
-            save_state(state_path, state, secrets)
-            print(f"{state['exhaust']['requests']} requests; end: {state['exhaust']['end']}.")
-            return 0 if state["exhaust"]["end"] == "spend-limit-refused" else 1
-        if args.stage == "through-ilmar":
-            work = state_path.parent / "ilmar"
-            work.mkdir(parents=True, exist_ok=True)
-            try:
-                state["ilmar"] = through_ilmar(run=run, http=http, env=env, inputs=inputs,
-                                               state=state, work=work)  # fmt: skip
-            except (DrillError, RunError) as error:
-                record_stop(state, "Ilmar's coordinator", error, secrets)
-                raise
-            finally:
-                save_state(state_path, state, secrets)
-            failed = state["ilmar"]["failed_checks"]
-            for problem in failed:
-                print(f"check failed: {problem}", file=sys.stderr)
-            return 1 if failed else 0
-        if args.stage == "actual-cost":
-            if "preflight" not in state:
-                raise DrillError("nothing to compare: the preflight did not pass")
-            state["cost"] = actual_cost(Admin(secret(env, ADMIN_ENV), http), state, now())
-            save_state(state_path, state, secrets)
-            return 0
-        if args.stage == "finish":
-            text = json.dumps(record(state, inputs, env), indent=2, sort_keys=True) + "\n"
-            if holds_secret(text, secrets):
-                raise DrillError("a credential reached the record; nothing was written")
-            target = Path(args.path or state_path.parent / "cap-drill-record.json")
-            target.write_text(text)
-            print(text)
-            return 0
-        if args.stage == "post":
-            text = Path(args.path).read_text()
-            data = json.loads(text)
-            if (holds_secret(text, secrets) or len(text) > live_ci.MAX_RECORD_BYTES
-                    or data.get("expected_sha") != env.get("GITHUB_SHA")
-                    or data.get("result") not in RESULTS):  # fmt: skip
-                raise DrillError("the record is not a checked record of this commit")
-            github(http, env["GH_TOKEN"], "POST", f"/repos/{UPSTREAM}/issues/{ISSUE}/comments",
-                   {"body": f"Cap drill record ({data['result']}):\n\n"
-                            f"```json\n{text}```\n"})  # fmt: skip
-            return 0
+        inputs = {} if args.stage in WITHOUT_INPUTS else read_inputs(env)
+        state = {} if args.stage in WITHOUT_STATE else load_state(state_path)
+        job = Job(args.path, env, state_path, secrets, http, run, get, now, inputs, state)
+        return STAGES[args.stage](job)
     except (DrillError, RunError) as error:
         print(f"error: {redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
     except Exception as error:  # noqa: BLE001 - the process boundary: recorded, never silenced
         record_crash(state_path, args.stage, error, secrets)
         return 1
-    raise AssertionError(args.stage)  # pragma: no cover
 
 
 if __name__ == "__main__":  # pragma: no cover

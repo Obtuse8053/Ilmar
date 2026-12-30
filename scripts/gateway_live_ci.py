@@ -164,7 +164,17 @@ def run_tests(env: Mapping[str, str], run: Callable[..., Any]) -> int:
     return int(done.returncode)
 
 
-def main(  # noqa: C901 - older than the size limit
+def _guard(source: Mapping[str, str], get: Callable[[str, str], Any]) -> int:
+    if problems := guard(source, get):
+        for problem in problems:
+            print(f"refused: {problem}", file=sys.stderr)
+        print("See docs/operations/live-testing.md, 'Gateway real-API run'.", file=sys.stderr)
+        return 1
+    print(f"The context and the '{ENVIRONMENT}' environment are as required.")
+    return 0
+
+
+def main(
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -180,15 +190,7 @@ def main(  # noqa: C901 - older than the size limit
     source = dict(os.environ if environ is None else environ)
     try:
         if args.guard:
-            if problems := guard(source, get):
-                for problem in problems:
-                    print(f"refused: {problem}", file=sys.stderr)
-                print(
-                    "See docs/operations/live-testing.md, 'Gateway real-API run'.", file=sys.stderr
-                )
-                return 1
-            print(f"The context and the '{ENVIRONMENT}' environment are as required.")
-            return 0
+            return _guard(source, get)
         if problems := check_context(source):
             raise RunError("; ".join(problems))
         if live_ci.checked_out_commit(run=run) != source["ILMAR_EXPECTED_SHA"]:

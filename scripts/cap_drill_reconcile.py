@@ -35,6 +35,7 @@ import os
 import re
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -95,15 +96,7 @@ def check_context(env: Mapping[str, str], inputs: Mapping[str, str]) -> list[str
     return problems
 
 
-def check_drill_run(  # noqa: C901 - older than the size limit
-    get: Callable[[str, str], Any], token: str, run_id: str
-) -> tuple[list[str], str]:
-    """The drill run to reconcile: a finished run of the drill on main that spent.
-
-    Returns the problems and the run's commit, which its record must name."""
-    run = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run_id}", token)
-    if not isinstance(run, dict):
-        return ["the drill run cannot be read"], ""
+def _run_problems(run: Mapping[str, Any], run_id: str) -> list[str]:
     problems = []
     if run.get("path") != DRILL_WORKFLOW:
         problems.append(f"run {run_id} is not a run of {DRILL_WORKFLOW}")
@@ -113,6 +106,19 @@ def check_drill_run(  # noqa: C901 - older than the size limit
         problems.append(f"run {run_id} is not in {cap_drill.UPSTREAM}")
     if run.get("status") != "completed":
         problems.append(f"run {run_id} has not finished")
+    return problems
+
+
+def check_drill_run(
+    get: Callable[[str, str], Any], token: str, run_id: str
+) -> tuple[list[str], str]:
+    """The drill run to reconcile: a finished run of the drill on main that spent.
+
+    Returns the problems and the run's commit, which its record must name."""
+    run = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run_id}", token)
+    if not isinstance(run, dict):
+        return ["the drill run cannot be read"], ""
+    problems = _run_problems(run, run_id)
     sha = str(run.get("head_sha", ""))
     jobs = get(f"/repos/{cap_drill.UPSTREAM}/actions/runs/{run_id}/jobs?per_page=100", token)
     steps = [s for j in (jobs or {}).get("jobs") or [] for s in j.get("steps") or []]
@@ -215,7 +221,79 @@ def presence(env: Mapping[str, str]) -> dict[str, Any]:
                                 "why": "; ".join(problems) if problems else None}}  # fmt: skip
 
 
-def access_check(  # noqa: C901, PLR0915 - older than the size limit
+class _Checks(dict[str, Any]):
+    """What each item found, by name."""
+
+    def attempt(self, name: str, action: Callable[[], Any], key: str) -> Any:
+        """The action's result, or ``None`` with the reason kept."""
+        try:
+            value = action()
+        except cap_drill.DrillError as error:  # StopError included
+            self[name] = {"ok": False, "why": cap_drill.redact(str(error), [key])}
+            return None
+        self[name] = {"ok": True}
+        return value
+
+
+def _check_key(
+    checks: _Checks, admin: cap_drill.Admin, model: CountOnly, key: str, workspace: str
+) -> None:
+    for name, action in (
+        ("key_bound_by_header", lambda: cap_drill.key_binding(model, cap_drill.DEFAULT_MODEL)),
+        ("key_listed_in_workspace", lambda: cap_drill.key_workspace(admin, key)),
+    ):
+        found = checks.attempt(name, action, key)
+        if found is not None and found != workspace:
+            checks[name] = {"ok": False, "why": "another workspace"}
+
+
+def _check_limit(checks: _Checks, admin: cap_drill.Admin, key: str, workspace: str) -> None:
+    try:
+        limit = cap_drill.workspace_limit(admin, workspace)
+    except cap_drill.UnsupportedOrganizationError:
+        # Not a failure the check can settle: the drill then needs the maintainer's
+        # fresh attestation, which only the drill's own authorization carries.
+        checks["spend_limit_read"] = {"ok": None, "why": "the Spend Limits API does not "
+                                      "support this organization's type: the drill needs "
+                                      "a fresh attestation"}  # fmt: skip
+        return
+    except cap_drill.DrillError as error:
+        checks["spend_limit_read"] = {"ok": False, "why": cap_drill.redact(str(error), [key])}
+        return
+    room = limit + cap_drill.DEFAULT_MAX_REQUEST + cap_drill.DEFAULT_RESERVE
+    checks["spend_limit_read"] = {"ok": True, "accepted_monthly_limit_usd": cap_drill.usd(limit)}
+    checks["limit_at_most_1_00"] = {"ok": limit <= cap_drill.PROVIDER_LIMIT_MAX_CENTS}
+    checks["headroom_within_1_15"] = {"ok": room <= cap_drill.ALLOWANCE_CENTS,
+                                      "needs_usd": cap_drill.usd(room)}  # fmt: skip
+
+
+def _check_costs(
+    checks: _Checks, admin: cap_drill.Admin, key: str, workspace: str, now: datetime
+) -> None:
+    for name, action in (
+        ("cost_report_read", lambda: cap_drill.month_to_date(admin, workspace, now)),
+        ("organization_cost_read", lambda: cap_drill.organization_month_to_date(admin, now)),
+    ):
+        spent = checks.attempt(name, action, key)
+        if spent is not None:
+            checks[name]["month_to_date_usd"] = cap_drill.usd(spent)
+
+
+def _excuse_spend_limits(reads: dict[str, Any]) -> None:
+    """The Admin reads name spend_limits as blocked too. For this one documented
+    reason, and only if its own probe failed the same way, the drill's
+    attestation stands in for it."""
+    probe = reads["reads"]["spend_limits"]
+    same = probe.get("status") == 400 and (
+        probe.get("error_code") == cap_drill.ORG_TYPE_CODE
+        or str(probe.get("message", "")).strip().lower() == cap_drill.ORG_TYPE_MESSAGE
+    )
+    others = [n for n, f in reads["reads"].items()
+              if f["status"] != 200 and (n != "spend_limits" or not same)]  # fmt: skip
+    reads["ok"] = not others
+
+
+def access_check(
     admin: cap_drill.Admin,
     model: CountOnly,
     key: str,
@@ -227,74 +305,20 @@ def access_check(  # noqa: C901, PLR0915 - older than the size limit
     Nothing here spends, writes, or uses the authorization. The same functions
     as the drill's preflight decide each item, so a ``ready`` here means the
     preflight's reads would succeed today (the drill re-reads all of them)."""
-    checks: dict[str, Any] = dict(present or {"secrets_present": {"ok": False,
-                                  "why": "the presence check did not run"}})  # fmt: skip
-    workspace: str | None = None
+    checks = _Checks(present or {"secrets_present": {"ok": False,
+                     "why": "the presence check did not run"}})  # fmt: skip
     reads = admin_reads(admin, now)
     blocked = sorted(name for name, found in reads.items() if found["status"] != 200)
     why = f"blocked: {', '.join(blocked)}" if blocked else None
     checks["admin_reads"] = {"ok": not blocked, "reads": reads, "why": why}
-
-    def attempt(name: str, action: Callable[[], Any]) -> Any:
-        try:
-            value = action()
-        except cap_drill.DrillError as error:  # StopError included
-            checks[name] = {"ok": False, "why": cap_drill.redact(str(error), [key])}
-            return None
-        checks[name] = {"ok": True}
-        return value
-
-    workspace = attempt("workspace_found", lambda: cap_drill.find_workspace(admin))
+    workspace = checks.attempt("workspace_found", lambda: cap_drill.find_workspace(admin), key)
     if workspace is not None:
-        ws = workspace
-        bound = attempt("key_bound_by_header", lambda: cap_drill.key_binding(
-            model, cap_drill.DEFAULT_MODEL))  # fmt: skip
-        if bound is not None and bound != ws:
-            checks["key_bound_by_header"] = {"ok": False, "why": "another workspace"}
-        listed = attempt("key_listed_in_workspace", lambda: cap_drill.key_workspace(admin, key))
-        if listed is not None and listed != ws:
-            checks["key_listed_in_workspace"] = {"ok": False, "why": "another workspace"}
-        try:
-            limit = cap_drill.workspace_limit(admin, ws)
-            checks["spend_limit_read"] = {"ok": True}
-        except cap_drill.UnsupportedOrganizationError:
-            # Not a failure the check can settle: the drill then needs the maintainer's
-            # fresh attestation, which only the drill's own authorization carries.
-            limit = None
-            checks["spend_limit_read"] = {"ok": None, "why": "the Spend Limits API does not "
-                                          "support this organization's type: the drill needs "
-                                          "a fresh attestation"}  # fmt: skip
-        except cap_drill.DrillError as error:
-            limit = None
-            checks["spend_limit_read"] = {"ok": False, "why": cap_drill.redact(str(error), [key])}
-        if limit is not None:
-            checks["spend_limit_read"]["accepted_monthly_limit_usd"] = cap_drill.usd(limit)
-            within = limit <= cap_drill.PROVIDER_LIMIT_MAX_CENTS
-            room = limit + cap_drill.DEFAULT_MAX_REQUEST + cap_drill.DEFAULT_RESERVE
-            checks["limit_at_most_1_00"] = {"ok": within}
-            checks["headroom_within_1_15"] = {"ok": room <= cap_drill.ALLOWANCE_CENTS,
-                                              "needs_usd": cap_drill.usd(room)}  # fmt: skip
-        spent = attempt("cost_report_read", lambda: cap_drill.month_to_date(admin, ws, now))
-        if spent is not None:
-            checks["cost_report_read"]["month_to_date_usd"] = cap_drill.usd(spent)
-        org = attempt("organization_cost_read",
-                      lambda: cap_drill.organization_month_to_date(admin, now))  # fmt: skip
-        if org is not None:
-            checks["organization_cost_read"]["month_to_date_usd"] = cap_drill.usd(org)
+        _check_key(checks, admin, model, key, workspace)
+        _check_limit(checks, admin, key, workspace)
+        _check_costs(checks, admin, key, workspace, now)
     access = checks.get("spend_limit_read") or {"ok": False}
     if access.get("ok") is None:
-        # The Admin reads name spend_limits as blocked too. For this one documented
-        # reason, and only if its own probe failed the same way, the drill's
-        # attestation stands in for it.
-        reads = checks["admin_reads"]
-        probe = reads["reads"]["spend_limits"]
-        same = probe.get("status") == 400 and (
-            probe.get("error_code") == cap_drill.ORG_TYPE_CODE
-            or str(probe.get("message", "")).strip().lower() == cap_drill.ORG_TYPE_MESSAGE
-        )
-        others = [n for n, f in reads["reads"].items()
-                  if f["status"] != 200 and (n != "spend_limits" or not same)]  # fmt: skip
-        reads["ok"] = not others
+        _excuse_spend_limits(checks["admin_reads"])
     settled = [c.get("ok") for name, c in checks.items() if name != "spend_limit_read"]
     if all(settled) and access.get("ok") is True:
         result = "ready"
@@ -311,7 +335,7 @@ def access_check(  # noqa: C901, PLR0915 - older than the size limit
         "workspace": cap_drill.WORKSPACE,
         "paid_requests": 0,
         "spend_limits_api": api,
-        "checks": checks,
+        "checks": dict(checks),
         "result": result,
     }
 
@@ -435,7 +459,105 @@ def write(path: Path, data: Mapping[str, Any], secrets: Sequence[str]) -> str:
     return text
 
 
-def main(  # noqa: C901, PLR0915 - older than the size limit
+@dataclass(frozen=True)
+class Job:
+    """What one stage of the workflow works with."""
+
+    paths: list[str]
+    env: dict[str, str]
+    secrets: list[str]
+    http: cap_drill.Http
+    get: Callable[[str, str], Any]
+    now: Callable[[], datetime]
+    inputs: Mapping[str, str]
+
+    def write(self, path: str, out: dict[str, Any]) -> None:
+        out |= {"run": cap_drill.run_url(self.env), "expected_sha": self.inputs["expected_sha"]}
+        print(write(Path(path), out, self.secrets))
+
+
+def _guard(job: Job) -> int:
+    problems, sha = guard(job.env, job.get)
+    if problems:
+        return cap_drill.refuse(problems)
+    live_ci.write_outputs(job.env, {"drill_sha": sha})
+    print("Read-only; the environment and main are protected as required.")
+    return 0
+
+
+def _presence(job: Job) -> int:
+    if job.inputs["mode"] != "check":
+        raise cap_drill.DrillError("refused: not an access check")
+    checked = presence(job.env)
+    if job.inputs["issue"]:
+        # The drill's own free check of the test issue and its token (§5's
+        # reads), here before the drill is authorized at all.
+        issue = int(job.inputs["issue"])
+        try:
+            token = cap_drill.secret(job.env, cap_drill.GITHUB_ENV)
+            problems = cap_drill.check_disposable(job.http, token, issue)
+        except cap_drill.DrillError as error:
+            problems = [str(error)]
+        checked["disposable_issue"] = {
+            "ok": not problems,
+            "issue": issue,
+            "why": cap_drill.redact("; ".join(problems), job.secrets) if problems else None,
+        }
+    write(Path(job.paths[0]), checked, job.secrets)
+    return 0
+
+
+def _check(job: Job) -> int:
+    if job.inputs["mode"] != "check" or cap_drill.GITHUB_ENV in job.env:
+        raise cap_drill.DrillError("refused: not an access check")
+    key = cap_drill.secret(job.env, cap_drill.KEY_ENV)
+    admin = cap_drill.Admin(cap_drill.secret(job.env, cap_drill.ADMIN_ENV), job.http)
+    found = json.loads(Path(job.paths[1]).read_text()) if len(job.paths) > 1 else None
+    out = access_check(admin, CountOnly(key, job.http), key, job.now(), found)
+    job.write(job.paths[0], out)
+    return 0
+
+
+def _reconcile(job: Job) -> int:
+    if job.inputs["mode"] != "reconcile" or cap_drill.KEY_ENV in job.env:
+        raise cap_drill.DrillError("refused: a reconciliation has no model key")
+    text = Path(job.paths[0]).read_text()
+    sha = job.env.get("CAP_DRILL_DRILL_SHA", "")
+    drill = read_record(text, job.inputs["drill_run_id"], sha)
+    admin = cap_drill.Admin(cap_drill.secret(job.env, cap_drill.ADMIN_ENV), job.http)
+    job.write(job.paths[1], reconcile(admin, drill, job.now()))
+    return 0
+
+
+def _post(job: Job) -> int:
+    text = Path(job.paths[0]).read_text()
+    data = json.loads(text)
+    title = {"check": "Cap drill access check", "reconcile": "Cap drill reconciliation"}[
+        job.inputs["mode"]
+    ]
+    allowed = RESULTS if job.inputs["mode"] == "check" else cap_drill.RESULTS
+    if (cap_drill.holds_secret(text, job.secrets) or len(text) > live_ci.MAX_RECORD_BYTES
+            or data.get("expected_sha") != job.env.get("GITHUB_SHA")
+            or data.get("result") not in allowed
+            or str(data.get("result", "")).startswith(cap_drill.MARKER)):  # fmt: skip
+        raise cap_drill.DrillError("the output is not a checked output of this commit")
+    cap_drill.github(job.http, job.env["GH_TOKEN"], "POST",
+                     f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
+                     {"body": f"{title} ({data['result']}), read-only:\n\n"
+                              f"```json\n{text}```\n"})  # fmt: skip
+    return 0
+
+
+STAGES: dict[str, Callable[[Job], int]] = {
+    "guard": _guard,
+    "presence": _presence,
+    "check": _check,
+    "reconcile": _reconcile,
+    "post": _post,
+}
+
+
+def main(
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -444,82 +566,17 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
-    parser.add_argument("stage", choices=("guard", "presence", "check", "reconcile", "post"))
+    parser.add_argument("stage", choices=tuple(STAGES))
     parser.add_argument("paths", nargs="*")
     args = parser.parse_args(argv)
     env = dict(os.environ if environ is None else environ)
     secrets = [env.get(name, "") for name in cap_drill.SECRET_ENVS]
     try:
-        if args.stage == "guard":
-            problems, sha = guard(env, get)
-            for problem in problems:
-                print(f"refused: {problem}", file=sys.stderr)
-            if problems:
-                return 1
-            live_ci.write_outputs(env, {"drill_sha": sha})
-            print("Read-only; the environment and main are protected as required.")
-            return 0
-        inputs = read_inputs(env)
-        if args.stage == "presence":
-            if inputs["mode"] != "check":
-                raise cap_drill.DrillError("refused: not an access check")
-            checked = presence(env)
-            if inputs["issue"]:
-                # The drill's own free check of the test issue and its token (§5's
-                # reads), here before the drill is authorized at all.
-                try:
-                    token = cap_drill.secret(env, cap_drill.GITHUB_ENV)
-                    problems = cap_drill.check_disposable(http, token, int(inputs["issue"]))
-                except cap_drill.DrillError as error:
-                    problems = [str(error)]
-                checked["disposable_issue"] = {
-                    "ok": not problems,
-                    "issue": int(inputs["issue"]),
-                    "why": cap_drill.redact("; ".join(problems), secrets) if problems else None,
-                }
-            write(Path(args.paths[0]), checked, secrets)
-            return 0
-        if args.stage == "check":
-            if inputs["mode"] != "check" or cap_drill.GITHUB_ENV in env:
-                raise cap_drill.DrillError("refused: not an access check")
-            key = cap_drill.secret(env, cap_drill.KEY_ENV)
-            admin = cap_drill.Admin(cap_drill.secret(env, cap_drill.ADMIN_ENV), http)
-            found = json.loads(Path(args.paths[1]).read_text()) if len(args.paths) > 1 else None
-            out = access_check(admin, CountOnly(key, http), key, now(), found)
-            out |= {"run": cap_drill.run_url(env), "expected_sha": inputs["expected_sha"]}
-            print(write(Path(args.paths[0]), out, secrets))
-            return 0
-        if args.stage == "reconcile":
-            if inputs["mode"] != "reconcile" or cap_drill.KEY_ENV in env:
-                raise cap_drill.DrillError("refused: a reconciliation has no model key")
-            text = Path(args.paths[0]).read_text()
-            record = read_record(text, inputs["drill_run_id"], env.get("CAP_DRILL_DRILL_SHA", ""))
-            admin = cap_drill.Admin(cap_drill.secret(env, cap_drill.ADMIN_ENV), http)
-            out = reconcile(admin, record, now())
-            out |= {"run": cap_drill.run_url(env), "expected_sha": inputs["expected_sha"]}
-            print(write(Path(args.paths[1]), out, secrets))
-            return 0
-        if args.stage == "post":
-            text = Path(args.paths[0]).read_text()
-            data = json.loads(text)
-            title = {"check": "Cap drill access check", "reconcile": "Cap drill reconciliation"}[
-                inputs["mode"]
-            ]
-            allowed = RESULTS if inputs["mode"] == "check" else cap_drill.RESULTS
-            if (cap_drill.holds_secret(text, secrets) or len(text) > live_ci.MAX_RECORD_BYTES
-                    or data.get("expected_sha") != env.get("GITHUB_SHA")
-                    or data.get("result") not in allowed
-                    or str(data.get("result", "")).startswith(cap_drill.MARKER)):  # fmt: skip
-                raise cap_drill.DrillError("the output is not a checked output of this commit")
-            cap_drill.github(http, env["GH_TOKEN"], "POST",
-                             f"/repos/{cap_drill.UPSTREAM}/issues/{cap_drill.ISSUE}/comments",
-                             {"body": f"{title} ({data['result']}), read-only:\n\n"
-                                      f"```json\n{text}```\n"})  # fmt: skip
-            return 0
+        inputs = {} if args.stage == "guard" else read_inputs(env)
+        return STAGES[args.stage](Job(args.paths, env, secrets, http, get, now, inputs))
     except (cap_drill.DrillError, RunError, OSError, ValueError, IndexError) as error:
         print(f"error: {cap_drill.redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
-    raise AssertionError(args.stage)  # pragma: no cover
 
 
 if __name__ == "__main__":  # pragma: no cover

@@ -32,7 +32,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -77,7 +77,18 @@ MAX_RECORD_BYTES = 64 * 1024
 # -- the dispatch context and the protected environment (fail closed) -------------------
 
 
-def check_context(env: Mapping[str, str]) -> list[str]:  # noqa: C901 - older than the size limit
+def _commit_problems(env: Mapping[str, str]) -> list[str]:
+    expected = env.get("ILMAR_EXPECTED_SHA", "")
+    if not SHA.fullmatch(expected):
+        return ["expected_sha must be the full 40-character commit"]
+    if env.get("GITHUB_SHA") != expected:
+        return ["the workflow is not running the expected commit"]
+    if env.get("GITHUB_WORKFLOW_SHA") != expected:
+        return ["the workflow file is not from the expected commit"]
+    return []
+
+
+def check_context(env: Mapping[str, str]) -> list[str]:
     """Started by hand, on main, at exactly the commit the maintainer named."""
     problems = []
     if env.get("GITHUB_ACTIONS") != "true":
@@ -86,13 +97,7 @@ def check_context(env: Mapping[str, str]) -> list[str]:  # noqa: C901 - older th
         problems.append("not started by workflow_dispatch")
     if env.get("GITHUB_REF") != "refs/heads/main":
         problems.append("not running on refs/heads/main")
-    expected = env.get("ILMAR_EXPECTED_SHA", "")
-    if not SHA.fullmatch(expected):
-        problems.append("expected_sha must be the full 40-character commit")
-    elif env.get("GITHUB_SHA") != expected:
-        problems.append("the workflow is not running the expected commit")
-    elif env.get("GITHUB_WORKFLOW_SHA") != expected:
-        problems.append("the workflow file is not from the expected commit")
+    problems += _commit_problems(env)
     repository = env.get("GITHUB_REPOSITORY", "")
     if env.get("GITHUB_WORKFLOW_REF") != f"{repository}/{WORKFLOW_FILE}@refs/heads/main":
         problems.append(f"this is not {WORKFLOW_FILE} on main")
@@ -250,7 +255,27 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def install_wheels(wheels: Path, site: Path, lock_text: str) -> list[str]:  # noqa: C901 - older than the size limit
+def _checked_members(wheel: Path, hashes: Collection[str]) -> list[zipfile.ZipInfo]:
+    """What a wheel would install, once its digest and every path are checked."""
+    name = wheel.name
+    if wheel.is_symlink() or not wheel.is_file():
+        raise RunError(f"{name} is not a regular file")
+    if sha256_of(wheel) not in hashes:
+        raise RunError(f"{name} does not match its locked sha256")
+    with zipfile.ZipFile(wheel) as archive:
+        members = archive.infolist()
+    for member in members:
+        parts = Path(member.filename).parts
+        if member.filename.startswith("/") or ".." in parts or "\\" in member.filename:
+            raise RunError(f"{name}: {member.filename} leaves the install directory")
+        if (member.external_attr >> 16) & 0o170000 == 0o120000:
+            raise RunError(f"{name}: {member.filename} is a symbolic link")
+        if parts and parts[0].endswith(".data"):
+            raise RunError(f"{name} installs files outside site-packages")
+    return members
+
+
+def install_wheels(wheels: Path, site: Path, lock_text: str) -> list[str]:
     """Unpack exactly the locked pure-Python wheels into SITE, after checking each digest.
 
     No pip and no build step: nothing from a wheel runs while it is installed.
@@ -259,29 +284,15 @@ def install_wheels(wheels: Path, site: Path, lock_text: str) -> list[str]:  # no
     with SITE untouched.
     """
     lock = parse_lock(lock_text)
-    expected = {f"{name}-{version}-py3-none-any.whl": (name, hashes)
+    expected = {f"{name}-{version}-py3-none-any.whl": hashes
                 for name, (version, hashes) in lock.items()}  # fmt: skip
     present = sorted(p.name for p in wheels.iterdir()) if wheels.is_dir() else []
     if present != sorted(expected):
         raise RunError(f"the wheels are not exactly the locked ones: {present}")
-    plans: list[tuple[Path, list[zipfile.ZipInfo]]] = []
-    for file_name, (_name, hashes) in sorted(expected.items()):
-        wheel = wheels / file_name
-        if wheel.is_symlink() or not wheel.is_file():
-            raise RunError(f"{file_name} is not a regular file")
-        if sha256_of(wheel) not in hashes:
-            raise RunError(f"{file_name} does not match its locked sha256")
-        with zipfile.ZipFile(wheel) as archive:
-            members = archive.infolist()
-        for member in members:
-            parts = Path(member.filename).parts
-            if member.filename.startswith("/") or ".." in parts or "\\" in member.filename:
-                raise RunError(f"{file_name}: {member.filename} leaves the install directory")
-            if (member.external_attr >> 16) & 0o170000 == 0o120000:
-                raise RunError(f"{file_name}: {member.filename} is a symbolic link")
-            if parts and parts[0].endswith(".data"):
-                raise RunError(f"{file_name} installs files outside site-packages")
-        plans.append((wheel, members))
+    plans = [
+        (wheels / file_name, _checked_members(wheels / file_name, hashes))
+        for file_name, hashes in sorted(expected.items())
+    ]
     if site.exists():
         raise RunError(f"{site} already exists")
     site.mkdir(parents=True)
@@ -490,13 +501,7 @@ def cleanup(env: Mapping[str, str]) -> list[str]:
     return done
 
 
-def main(  # noqa: C901, PLR0915 - older than the size limit
-    argv: Sequence[str] | None = None,
-    *,
-    environ: Mapping[str, str] | None = None,
-    run: Callable[..., Any] = subprocess.run,
-    get: Callable[[str, str], Any] = github_get,
-) -> int:
+def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--guard", action="store_true", help="check the context and environment")
@@ -509,57 +514,69 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
                       help="unpack the locked wheels after checking their digests")  # fmt: skip
     mode.add_argument("--load-images", metavar="TAR", help="load the prepared images by digest")
     mode.add_argument("--post", metavar="DIR", help="post the records in DIR on #44 and #11")
-    args = parser.parse_args(argv)
-    source = dict(os.environ if environ is None else environ)
-    try:
-        if args.install_wheels:  # also run by ci.yml, outside the live workflow
-            wheels, site = (Path(p) for p in args.install_wheels)
-            for name in install_wheels(wheels, site, LOCK.read_text()):
-                print(f"installed {name}")
-            return 0
-        if args.guard:
-            if problems := guard(source, get):
-                for problem in problems:
-                    print(f"refused: {problem}", file=sys.stderr)
-                print("See docs/operations/live-testing.md, 'GitHub settings'.", file=sys.stderr)
-                return 1
-            print("The context and the 'live' environment are as required.")
-            return 0
-        if problems := check_context(source):
-            raise RunError("; ".join(problems))
-        if checked_out_commit(run=run) != source["ILMAR_EXPECTED_SHA"]:
-            raise RunError("the checked-out tree is not the expected commit")
-        if args.guard_context:
-            if problems := check_main_head(source, get):
-                raise RunError("; ".join(problems))
-            print("Running the expected commit, and main still points at it.")
-            return 0
-        if args.prepare:
-            outputs = prepare(Path(args.prepare), source, run)
-            write_outputs(source, outputs)
-            print(f"Prepared the wheels and image {outputs['image_id']}.")
-            return 0
-        if args.load_images:
-            load_images(Path(args.load_images), source, run)
-            print("Loaded the prepared agent image and the pinned proxy image.")
-            return 0
-        if args.post:
-            records = checked_records(Path(args.post), source["GITHUB_SHA"])
-            post_records(run, records)
-            print(f"Posted {len(records)} records on #44 and #11.")
-            return 0
-        if args.cleanup:
-            ci_credentials(source)  # shape-checked before use
-            for item in cleanup(source):
-                print(f"removed {item}")
-            return 0
-        settings = ci_settings(source)
-        check_site(Path(settings["PYTHONPATH"]), LOCK.read_text())
-        check_prerequisites(settings, run)
-        credentials = ci_credentials(source)
-    except RunError as error:
-        print(f"error: {error}", file=sys.stderr)
+    return parser
+
+
+def _install(wheels: str, site: str) -> int:
+    for name in install_wheels(Path(wheels), Path(site), LOCK.read_text()):
+        print(f"installed {name}")
+    return 0
+
+
+def _guard(source: Mapping[str, str], get: Callable[[str, str], Any]) -> int:
+    if problems := guard(source, get):
+        for problem in problems:
+            print(f"refused: {problem}", file=sys.stderr)
+        print("See docs/operations/live-testing.md, 'GitHub settings'.", file=sys.stderr)
         return 1
+    print("The context and the 'live' environment are as required.")
+    return 0
+
+
+def _require_context(source: Mapping[str, str], run: Callable[..., Any]) -> None:
+    if problems := check_context(source):
+        raise RunError("; ".join(problems))
+    if checked_out_commit(run=run) != source["ILMAR_EXPECTED_SHA"]:
+        raise RunError("the checked-out tree is not the expected commit")
+
+
+def _single_step(
+    args: argparse.Namespace,
+    source: dict[str, str],
+    run: Callable[..., Any],
+    get: Callable[[str, str], Any],
+) -> bool:
+    """Do the one step that was asked for; ``False`` if none was: then the tests run."""
+    if args.guard_context:
+        if problems := check_main_head(source, get):
+            raise RunError("; ".join(problems))
+        print("Running the expected commit, and main still points at it.")
+    elif args.prepare:
+        outputs = prepare(Path(args.prepare), source, run)
+        write_outputs(source, outputs)
+        print(f"Prepared the wheels and image {outputs['image_id']}.")
+    elif args.load_images:
+        load_images(Path(args.load_images), source, run)
+        print("Loaded the prepared agent image and the pinned proxy image.")
+    elif args.post:
+        records = checked_records(Path(args.post), source["GITHUB_SHA"])
+        post_records(run, records)
+        print(f"Posted {len(records)} records on #44 and #11.")
+    elif args.cleanup:
+        ci_credentials(source)  # shape-checked before use
+        for item in cleanup(source):
+            print(f"removed {item}")
+    else:
+        return False
+    return True
+
+
+def _run_live(
+    source: Mapping[str, str],
+    settings: Mapping[str, str],
+    credentials: dict[str, str],
+    run: Callable[..., Any],
+) -> int:
     base = {k: v for k, v in source.items() if k not in credentials}
     env = test_environment(base, settings, credentials)
     secrets = list(credentials.values())
@@ -582,6 +599,33 @@ def main(  # noqa: C901, PLR0915 - older than the size limit
     if code == 0:
         print(f"{len(new_records(reports, started))} records ready for upload.")
     return code
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    environ: Mapping[str, str] | None = None,
+    run: Callable[..., Any] = subprocess.run,
+    get: Callable[[str, str], Any] = github_get,
+) -> int:
+    args = _parser().parse_args(argv)
+    source = dict(os.environ if environ is None else environ)
+    try:
+        if args.install_wheels:  # also run by ci.yml, outside the live workflow
+            return _install(*args.install_wheels)
+        if args.guard:
+            return _guard(source, get)
+        _require_context(source, run)
+        if _single_step(args, source, run, get):
+            return 0
+        settings = ci_settings(source)
+        check_site(Path(settings["PYTHONPATH"]), LOCK.read_text())
+        check_prerequisites(settings, run)
+        credentials = ci_credentials(source)
+    except RunError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return _run_live(source, settings, credentials, run)
 
 
 if __name__ == "__main__":
