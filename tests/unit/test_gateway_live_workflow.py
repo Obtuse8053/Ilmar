@@ -23,10 +23,10 @@ import pytest
 
 import gateway_live_ci as gl
 from live_run import RunError
-from unit.test_live_workflow import SECRET, jobs, steps
+from unit.action_pins import pin_of, pin_problems, uses
+from unit.test_live_workflow import NEW_PIN, PINNED_ACTIONS, SECRET, WORKFLOWS, jobs, steps
 
-ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = (ROOT / ".github" / "workflows" / "gateway-live.yml").read_text()
+WORKFLOW = WORKFLOWS["gateway-live.yml"]
 SHA = "a" * 40
 KEY = "sk-ant-api03-" + "Zy9Xw8Vu" * 8
 CONTEXT = {
@@ -66,15 +66,20 @@ def test_the_one_secret_is_behind_the_protected_environment_in_one_step() -> Non
     assert re.findall(r"secrets\.([A-Z_]+)", WORKFLOW) == ["ILMAR_GATEWAY_LIVE_API_KEY"]
 
 
-def test_everything_is_checked_before_the_secret_and_nothing_runs_after_but_the_upload() -> None:
-    all_steps = steps("run", WORKFLOW)
-    first = next(i for i, s in enumerate(all_steps) if SECRET.search(s))
-    assert [s.splitlines()[0] for s in all_steps[:first]] == [
-        "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
-        "uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0",
+def before_the_secret(workflows: dict[str, str] = WORKFLOWS) -> list[str]:
+    """The first line of each step before the secret, in order; pins as all workflows share."""
+    return [
+        uses("actions/checkout", workflows),
+        uses("actions/download-artifact", workflows),
         "name: Check the context and the commit again (before any secret)",
         "name: Install the locked wheels (digests checked, nothing resolved)",
     ]
+
+
+def test_everything_is_checked_before_the_secret_and_nothing_runs_after_but_the_upload() -> None:
+    all_steps = steps("run", WORKFLOW)
+    first = next(i for i, s in enumerate(all_steps) if SECRET.search(s))
+    assert [s.splitlines()[0] for s in all_steps[:first]] == before_the_secret()
     assert "run: python3 scripts/gateway_live_ci.py --guard-context" in all_steps[2]
     assert "run: python3 scripts/live_ci.py --install-wheels " in all_steps[3]
     after = all_steps[first + 1 :]
@@ -84,6 +89,44 @@ def test_everything_is_checked_before_the_secret_and_nothing_runs_after_but_the_
 
 def test_the_checkouts_never_persist_credentials() -> None:
     assert WORKFLOW.count("persist-credentials: false") == WORKFLOW.count("actions/checkout@")
+
+
+def gateway_problems(workflows: dict[str, str]) -> list[str]:
+    """What the pin rule and the run job's step-order check find in ``workflows``."""
+    problems = pin_problems(workflows)
+    if problems:
+        return problems
+    run = steps("run", workflows["gateway-live.yml"])
+    first = next(i for i, s in enumerate(run) if SECRET.search(s))
+    if [s.splitlines()[0] for s in run[:first]] != before_the_secret(workflows):
+        problems.append("steps before the secret changed")
+    return problems
+
+
+def bumped(action: str, only: str | None = None) -> dict[str, str]:
+    """The workflows with ``action`` set to NEW_PIN everywhere, or in ``only``."""
+    old = f"{action}@{pin_of(action, WORKFLOWS)}"
+    assert old in WORKFLOW
+    return {
+        name: text.replace(old, f"{action}@{NEW_PIN}") if only in (None, name) else text
+        for name, text in WORKFLOWS.items()
+    }
+
+
+@pytest.mark.parametrize("action", PINNED_ACTIONS)
+def test_a_new_version_set_in_every_workflow_passes(action: str) -> None:
+    assert gateway_problems(WORKFLOWS) == []
+    workflows = bumped(action)
+    assert NEW_PIN in workflows["gateway-live.yml"]
+    assert gateway_problems(workflows) == []
+
+
+@pytest.mark.parametrize("action", PINNED_ACTIONS)
+def test_a_new_version_set_only_in_gateway_live_yml_fails(action: str) -> None:
+    problems = gateway_problems(bumped(action, only="gateway-live.yml"))
+    assert len(problems) == 1
+    assert problems[0].startswith(f"{action} has 2 pins: ")
+    assert f"{NEW_PIN} in gateway-live.yml" in problems[0]
 
 
 # -- the script -----------------------------------------------------------------------
