@@ -115,6 +115,8 @@ class ScriptedAgent:
     runs: int = 0
     summary: str | None = None
     """What the agent reports; by default ``run <n>: <outcome>``."""
+    requests: list[AgentRequest] = field(default_factory=list)
+    """What the agent was asked, one entry per run."""
 
     @property
     def name(self) -> str:
@@ -130,6 +132,7 @@ class ScriptedAgent:
     ) -> AgentResult:
         outcome, edits = self.plan[min(self.runs, len(self.plan) - 1)]
         self.runs += 1
+        self.requests.append(request)
         for path, content in edits.items():
             runtime.run(container, ["write", path, content], timeout_seconds=10)
         if self.during is not None:
