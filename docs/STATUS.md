@@ -53,6 +53,9 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-30 (#246): the agent is told which files stop a change (the protected
+  paths and CI configuration in force), and to name one that needs a change in its
+  summary instead. The checks are unchanged.
 - 2026-12-29 (#244): a command that takes longer than 30 seconds no longer ends
   the run. Claude Code's `tool_progress` heartbeat is now accepted, and does not
   count as progress (amends ADR-0035).

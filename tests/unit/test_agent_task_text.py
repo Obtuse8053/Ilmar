@@ -3,13 +3,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from coordinator_support import REPO, make_setup, task
+from coordinator_support import REPO, make_setup, policy, task
 from ilmar.core.worker import Outcome, instructions
 from ilmar.domain.agent import AgentOutcome
+from ilmar.domain.safety_controls import safety_controls
+from ilmar.domain.verification import DEFAULT_CI_CONFIG_PATHS
 
 
 def test_the_instructions_carry_the_rules_and_the_task() -> None:
@@ -18,6 +21,35 @@ def test_the_instructions_carry_the_rules_and_the_task() -> None:
     assert "Do not commit, push or open a pull request" in text
     assert "Do not change CI configuration" in text
     assert text.endswith(f"Task: {wanted.title}\n\n{wanted.description}")
+
+
+def test_the_instructions_name_the_files_that_stop_a_change() -> None:
+    text = instructions(task("1"), (".github/", "docs/rules/", "**/AGENTS.md", ".github/"))
+    assert "do not add, change, move or delete" in text
+    assert "say in your summary which file needs what" in text
+    assert text.count("`.github/`, `docs/rules/`, `**/AGENTS.md`\n") == 1  # each once
+    assert text.index("docs/rules/") < text.index("Task: ")  # never read as part of the task
+
+
+def test_without_such_files_the_instructions_do_not_mention_them() -> None:
+    assert "Leave these files" not in instructions(task("1"))
+
+
+def test_the_agent_gets_every_pattern_the_running_policy_refuses(tmp_path: Path) -> None:
+    """The built-in list, the operator's additions and the CI configuration paths."""
+    guarded = replace(
+        policy(),
+        safety_controls=safety_controls(self_repository=False, extra=("docs/rules/",)),
+        ci_config_paths=(*DEFAULT_CI_CONFIG_PATHS, "ci/own.yml"),
+    )
+    setup = make_setup(tmp_path, verification=guarded)
+    setup.agent.plan = [(AgentOutcome.COMPLETED, {"src/app.py": "print('fixed')\n"})]
+    setup.coordinator().run_once()
+    (request,) = setup.agent.requests
+    for pattern in (*guarded.safety_controls, *guarded.ci_config_paths):
+        assert f"`{pattern}`" in request.instructions
+    assert "`docs/rules/`" in request.instructions
+    assert "`ci/own.yml`" in request.instructions
 
 
 def described(tmp_path: Path, summary: str) -> str:

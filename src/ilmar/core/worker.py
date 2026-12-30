@@ -32,7 +32,7 @@ from __future__ import annotations
 import enum
 import logging
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NoReturn
@@ -1495,9 +1495,10 @@ class _Run:
 
     def request(self) -> AgentRequest:
         task = self.require_task()
+        policy = self.w.components.verification
         return AgentRequest(
             task=task,
-            instructions=instructions(task),
+            instructions=instructions(task, (*policy.safety_controls, *policy.ci_config_paths)),
             timeout_seconds=self.w.agent_timeout,
             stall_timeout_seconds=self.w.stall_timeout,
         )
@@ -1508,13 +1509,26 @@ def _never(what: str, name: str) -> _Deterministic:
     return _Deterministic(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
 
 
-def instructions(task: Task) -> str:
+def instructions(task: Task, held_back: Iterable[str] = ()) -> str:
+    """What the agent is told. ``held_back`` are the patterns that stop a change
+    (#246). Naming them only spares the agent a wasted run: the checks decide."""
+    listed = ", ".join(f"`{pattern}`" for pattern in dict.fromkeys(held_back))
+    files = (
+        "- Leave these files as they are: do not add, change, move or delete any of them. "
+        "One such change, however small, and none of your work is used. If the task needs "
+        "one changed, do the rest and say in your summary which file needs what. In this "
+        "list, a name ending in `/` means everything in that directory, `*` any part of a "
+        f"name, and `**/` any directory or none: {listed}\n"
+        if listed
+        else ""
+    )
     return (
         "Make the change the following task asks for, in this repository. "
         "Do not change CI configuration. Your work will be verified independently.\n\n"
         "- Do not commit, push or open a pull request: Ilmar does that with the files "
         "you leave.\n"
         "- Change only what the task needs.\n"
+        f"{files}"
         "- A test you add must fail if the behaviour it covers breaks.\n"
         "- Claim only what you ran or checked, and say what you did not.\n"
         "- End with a summary of the change, in at most 1,500 characters.\n\n"
