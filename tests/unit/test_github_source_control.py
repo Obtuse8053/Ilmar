@@ -545,3 +545,54 @@ def test_an_unreadable_lineage_is_an_error(world: World, extra: dict[str, object
     world.api.repository_extra = extra
     with pytest.raises(ProviderError):
         world.provider.repository_identity(RepositoryRef("github", "owner/repo"))
+
+
+# -- closing the issue on merge (#98) ---------------------------------------------------
+
+
+def spec_for(task: TaskRef) -> ChangeRequestSpec:
+    return ChangeRequestSpec(
+        repository=REPO,
+        source_branch=BRANCH,
+        target_branch="main",
+        title="Fix it",
+        description="Verified by Ilmar.",
+        task=task,
+    )
+
+
+def test_an_issue_of_the_same_repository_is_closed_on_merge(world: World) -> None:
+    created = world.provider.upsert_change_request(spec_for(TaskRef("github", "owner/repo#7")))
+    lines = world.api.pulls[int(created.key)]["body"].rstrip("\n").split("\n")
+    assert "Task: `owner/repo#7`" in lines
+    assert "Closes #7" in lines
+    assert lines.index("Task: `owner/repo#7`") < lines.index("Closes #7")
+    assert lines[-1] == MARKER
+
+
+def test_the_closing_line_is_kept_when_the_pull_request_is_updated(world: World) -> None:
+    task = TaskRef("github", "owner/repo#7")
+    world.provider.upsert_change_request(spec_for(task))
+    updated = world.provider.upsert_change_request(spec_for(task))
+    body = world.api.pulls[int(updated.key)]["body"]
+    assert body.count("Closes #7") == 1
+    assert body.rstrip("\n").split("\n")[-1] == MARKER
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        TaskRef("fake", "owner/repo#7"),  # another provider
+        TaskRef("jira", "PROJ-7"),
+        TaskRef("github", "owner/other#7"),  # another repository
+        TaskRef("github", "someone/repo#7"),
+        TaskRef("github", "owner/repo#x"),  # not an issue number
+        TaskRef("github", "owner/repo#0"),
+        TaskRef("github", "7"),
+    ],
+)
+def test_other_tasks_get_no_closing_line(world: World, task: TaskRef) -> None:
+    created = world.provider.upsert_change_request(spec_for(task))
+    body = world.api.pulls[int(created.key)]["body"]
+    assert body == f"Verified by Ilmar.\n\n---\nTask: `{task.key}`\n\n{MARKER}\n"
+    assert "Closes" not in body
