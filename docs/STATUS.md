@@ -53,6 +53,10 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-30 (#251): the agent is also told not to get the effect of a change to
+  such a file another way, and to stop when a task needs one. This enforces
+  nothing: review stays the protection against it. If it leaves no change, its
+  summary is quoted on the task. HTML comments in notes on a task are defused.
 - 2026-12-30 (#246): the agent is told which files stop a change (the protected
   paths and CI configuration in force), and to name one that needs a change in its
   summary instead. The checks are unchanged.
