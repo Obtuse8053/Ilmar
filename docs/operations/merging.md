@@ -1,7 +1,7 @@
 # Merging Ilmar's routine changes (ADR-0053 §1)
 
-Every hour, `merge-rule.yml` judges each open pull request. Its report is in the run's
-summary. **It merges nothing until you turn merging on.**
+Each time CI finishes, and once an hour in case that was missed, `merge-rule.yml` judges
+each open pull request. Its report is in the run's summary. **It merges nothing until you turn merging on.**
 
 ## Before you turn it on
 
@@ -27,6 +27,11 @@ opened can still merge. To stop that too, turn merging off.
 
 ## Good to know
 
-- A pull request that is behind `main` waits. Nothing updates it by itself.
+- When a pull request of Ilmar only waits because it is behind `main`, the workflow merges
+  `main` into it, starts CI again, and starts itself again when CI has finished, one
+  change per run. If you turn merging off meanwhile, that change does not merge.
+- A change with a conflict, or one that needs a workflow file from `main`, cannot be
+  updated this way: it waits for you.
+- After a merge, the workflow closes the task that the pull request finished.
 - GitHub starts no other workflow for a merge made by this one, so CI does not run
   again on `main`. The merged code is the code that CI checked.

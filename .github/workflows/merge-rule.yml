@@ -8,7 +8,10 @@ name: Merge rule
 # code from a pull request is checked out or run. The report is in the run's summary.
 
 on:
-  schedule:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule: # in case a run was missed
     - cron: "17 * * * *"
   workflow_dispatch:
 
@@ -44,10 +47,12 @@ jobs:
     name: Merge what the rule allows
     if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE == 'on'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30 # it may wait for CI on a branch it updated
     permissions:
       contents: write
       pull-requests: write
+      actions: write # starts CI on a branch it updated, and then this workflow
+      issues: write # closes the finished task
       checks: read
       statuses: read
     steps:

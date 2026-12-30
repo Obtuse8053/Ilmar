@@ -3,9 +3,10 @@
 
 The scheduled workflow ``merge-rule.yml`` runs this from ``main``. It reads each
 open pull request through ``gh api`` and says whether the rule would merge it, and
-why not. Only with ``--merge`` does it merge. The workflow passes that in a job of its
-own, which runs only while the repository variable ``ILMAR_MERGE`` is ``on``; the
-reporting job's token can only read (docs/operations/merging.md).
+why not. Only with ``--merge`` does it merge, and bring a change up to date with
+``main`` when that is all it waits for. The workflow passes that in a job of its own,
+which runs only while the repository variable ``ILMAR_MERGE`` is ``on``; the reporting
+job's token can only read (docs/operations/merging.md).
 
 It never checks out or runs code from a pull request. It imports nothing from
 ``src/ilmar``, and it is in ``.github/``, a listed path, so a change to this rule
@@ -20,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
@@ -65,9 +67,21 @@ CI_CHECKS = (
 
 BRANCH_PREFIX = "ilmar/"  # ilmar.core.naming.branch_name
 MARKER = "<!-- ilmar:change-request -->"  # ilmar.adapters.github.source_control.MARKER
+BEHIND = "not up to date with main"
+# The end of the text that Ilmar writes itself (source_control.upsert_change_request). What
+# the agent wrote comes before it, so it cannot name another issue.
+_TASK = re.compile(
+    r"\nTask: `(?P<slug>[^`\s]+)#(?P<number>[1-9]\d*)`\nCloses #(?P=number)\n\n"
+    + re.escape(MARKER)
+    + r"\s*\Z"
+)
 _PER_PAGE = 100
 _MAX_PAGES = 30
 _SHOWN = 5
+_UPDATE_TRIES = 12
+_UPDATE_WAIT = 5.0
+_CI_TRIES = 60  # 20 minutes, the longest that a job of ci.yml may take
+_CI_WAIT = 20.0
 _NOT_PLAIN = re.compile(r"[^\w./ ()+-]", re.ASCII)
 
 Api = Callable[[str], Any]
@@ -157,7 +171,7 @@ def reasons_to_wait(api: Api, repository: str, number: int, login: str) -> list[
     if (pull.get("base") or {}).get("ref") != "main":
         reasons.append("not for main")
     if api(f"repos/{repository}/compare/main...{sha}?per_page=1").get("behind_by") != 0:
-        reasons.append("not up to date with main")
+        reasons.append(BEHIND)
     commit = f"repos/{repository}/commits/{sha}"
     reasons += not_green(
         _pages(api, f"{commit}/check-runs", "check_runs"),
@@ -228,6 +242,8 @@ def gh(path: str, *arguments: str) -> Any:
     )
     if done.returncode != 0:
         raise RuleError(f"gh api {path} failed: {done.stderr.strip()[:200]}")
+    if arguments and not done.stdout.strip():
+        return None  # an accepted request may answer with nothing
     return json.loads(done.stdout)
 
 
@@ -239,11 +255,68 @@ def merge(repository: str, number: int, sha: str) -> None:
         raise RuleError(f"#{number} was not merged")
 
 
+def finished_task(pull: Mapping[str, Any], repository: str) -> int | None:
+    """The issue of this repository that Ilmar's pull request finishes."""
+    found = _TASK.search(str(pull.get("body") or "").replace("\r\n", "\n"))
+    if found is None or found["slug"].casefold() != repository.casefold():
+        return None
+    return int(found["number"])
+
+
+def close(repository: str, issue: int) -> None:
+    """GitHub closes no linked issue when a workflow's own token does the merge."""
+    fields = ("--method", "PATCH", "-f", "state=closed", "-f", "state_reason=completed")
+    gh(f"repos/{repository}/issues/{issue}", *fields)
+
+
+def update(
+    repository: str,
+    number: int,
+    sha: str,
+    branch: str,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Merge ``main`` into the branch if it is still at ``sha``, then start CI on it:
+    GitHub starts no workflow for a push made with a workflow's own token."""
+    where = f"repos/{repository}/pulls/{number}"
+    gh(f"{where}/update-branch", "--method", "PUT", "-f", f"expected_head_sha={sha}")
+    for _ in range(_UPDATE_TRIES):  # GitHub answers before the branch has moved
+        sleep(_UPDATE_WAIT)
+        if _head(gh(where)) != sha:
+            dispatch = f"repos/{repository}/actions/workflows/ci.yml/dispatches"
+            gh(dispatch, "--method", "POST", "-f", f"ref={branch}")
+            return
+    raise RuleError(f"#{number} did not move after its update")
+
+
+def rerun(repository: str, number: int, sleep: Callable[[float], None] = time.sleep) -> None:
+    """Start the rule again once CI has finished on the updated change.
+
+    GitHub does not start it: CI was started with a workflow's own token. This run
+    merges nothing more itself, because ILMAR_MERGE is only read when a run starts.
+    """
+    for _ in range(_CI_TRIES):
+        sleep(_CI_WAIT)
+        try:
+            commit = f"repos/{repository}/commits/{_head(gh(f'repos/{repository}/pulls/{number}'))}"
+            runs = _pages(gh, f"{commit}/check-runs", "check_runs")
+        except (RuleError, subprocess.TimeoutExpired, ValueError):
+            continue  # GitHub may answer the next time
+        if set(CI_CHECKS) <= {str(r.get("name")) for r in runs if r.get("status") == "completed"}:
+            dispatch = f"repos/{repository}/actions/workflows/merge-rule.yml/dispatches"
+            gh(dispatch, "--method", "POST", "-f", "ref=main")
+            return
+    raise RuleError(f"CI did not finish on #{number}")
+
+
 def main(
     argv: Sequence[str] | None = None,
     api: Api = gh,
     env: Mapping[str, str] = os.environ,
     merge: Callable[[str, int, str], None] = merge,
+    update: Callable[[str, int, str, str], None] = update,
+    close: Callable[[str, int], None] = close,
+    rerun: Callable[[str, int], None] = rerun,
 ) -> int:
     parser = argparse.ArgumentParser(description="The merge rule (ADR-0053).")
     parser.add_argument("--merge", action="store_true", help="merge, not only report")
@@ -251,13 +324,29 @@ def main(
     repository, login = env["GITHUB_REPOSITORY"], env["ILMAR_LOGIN"]
     verdicts: dict[int, list[str]] = {}
     failure = None
+    updated: int | None = None
     try:
         # One at a time: after a merge, the others are no longer up to date with main.
+        # So one update a run is enough: that change merges first, then the next is updated.
         for pull in sorted(_pages(api, f"repos/{repository}/pulls"), key=_number):
             number = _number(pull)
             reasons = reasons_to_wait(api, repository, number, login)
             if merging and not reasons:
                 merge(repository, number, _head(pull))
+                if (task := finished_task(pull, repository)) is not None:
+                    try:
+                        close(repository, task)
+                    except RuleError as error:  # it is merged all the same
+                        print(f"task #{task} is still open: {error}", file=sys.stderr)
+            elif merging and reasons == [BEHIND] and updated is None:
+                try:
+                    update(repository, number, _head(pull), str(pull["head"]["ref"]))
+                except RuleError as error:  # a conflict, for example: the others go on
+                    print(f"#{number} was not updated: {error}", file=sys.stderr)
+                    reasons = [f"{BEHIND}, and it could not be updated"]
+                else:
+                    updated = number
+                    reasons = [f"{BEHIND}: updated, CI runs again"]
             verdicts[number] = reasons
     except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
         failure = error
@@ -269,6 +358,11 @@ def main(
     if summary := env.get("GITHUB_STEP_SUMMARY"):
         with open(summary, "a", encoding="utf-8") as out:
             out.write(text)
+    if updated is not None:
+        try:
+            rerun(repository, updated)
+        except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
+            print(f"the hourly run goes on with #{updated}: {error}", file=sys.stderr)
     if failure is not None:  # what was merged before it is in the report
         print(f"the merge rule stopped: {failure}", file=sys.stderr)
         return 1
