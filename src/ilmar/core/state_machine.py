@@ -169,7 +169,7 @@ class ExecutionStateMachine:
     def retries_remaining(self, execution: Execution) -> int:
         return max(0, self._max_attempts - execution.attempt)
 
-    def advance(
+    def advance(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         target: ExecutionState,
@@ -261,7 +261,7 @@ class ExecutionStateMachine:
         return updated, transition
 
 
-def _revisions(
+def _revisions(  # noqa: C901 - older than the size limit
     execution: Execution,
     target: ExecutionState,
     base_revision: str | None,

@@ -74,7 +74,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         )
 
 
-def run(
+def run(  # noqa: C901 - older than the size limit
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,
@@ -162,7 +162,7 @@ def _list(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
             print("nothing is blocked", file=out)
             return OK
         for execution in found:
-            error = blocked.protected_paths(store, execution)[:_ERROR_LIMIT]
+            error = blocked.protected_paths(execution)[:_ERROR_LIMIT]
             print(
                 f"{execution.task.provider}:{execution.task.key}\t{execution.id}\t"
                 f"attempt {execution.attempt}\t{error}",

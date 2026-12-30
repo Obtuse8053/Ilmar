@@ -279,7 +279,7 @@ class FakeTaskProvider:
         self._write("note", ref)
         tracked.updates.append(message)
 
-    def standing(self, ref: TaskRef) -> TaskStanding:
+    def standing(self, ref: TaskRef) -> TaskStanding:  # noqa: C901 - older than the size limit
         self.standing_reads.append(ref)
         for hook in list(self.before_standing):
             hook(ref)
@@ -462,7 +462,7 @@ class FakeContainerRuntime:
 
     # -- ContainerRuntime ------------------------------------------------
 
-    def start(self, spec: ContainerSpec) -> ContainerHandle:
+    def start(self, spec: ContainerSpec) -> ContainerHandle:  # noqa: C901 - older than the size limit
         if spec.network is NetworkPolicy.UNRESTRICTED and not self._allow_unrestricted:
             raise PolicyViolationError("unrestricted network is not permitted here")
         if not spec.host_workspace.is_dir():
@@ -505,7 +505,7 @@ class FakeContainerRuntime:
             return None
         return ContainerInfo(handle=found.handle, owner=found.owner, running=found.running)
 
-    def run(
+    def run(  # noqa: C901 - older than the size limit
         self,
         handle: ContainerHandle,
         argv: Sequence[str],
@@ -574,7 +574,7 @@ class FakeContainerRuntime:
         if spec.network is NetworkPolicy.GATEWAY:  # its record is not read yet
             self.kept_gateways[handle.name] = spec.owner
 
-    def _interpret(
+    def _interpret(  # noqa: C901 - older than the size limit
         self,
         spec: ContainerSpec,
         argv: Sequence[str],
@@ -955,14 +955,14 @@ class FakeSourceControl:
                 target.chmod(0o755 if entry.executable else 0o644)
 
 
-def _read_tree(workspace: Path) -> Tree:
+def _read_tree(workspace: Path) -> Tree:  # noqa: C901 - older than the size limit
     """Read a workspace as plain data: never follow links, never execute anything."""
     tree: Tree = {}
     for directory, subdirs, files in os.walk(workspace, followlinks=False):
         relative_dir = Path(directory).relative_to(workspace)
         if relative_dir == Path("."):
             subdirs[:] = [d for d in subdirs if d != ".git"]
-            files = [f for f in files if f != ".git"]
+            files[:] = [f for f in files if f != ".git"]
         for name in [*subdirs, *files]:
             if name == ".git":
                 raise CandidateRejectedError(f"nested repository at {relative_dir / name}")

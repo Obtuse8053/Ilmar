@@ -180,7 +180,7 @@ class TaskProviderContract:
         self.change(provider, task, what)
         assert provider.standing(task.ref) == TaskStanding(*CHANGES[what])
 
-    @pytest.mark.parametrize(("changes", "reason"), PRECEDENCE, ids=lambda v: str(v))
+    @pytest.mark.parametrize(("changes", "reason"), PRECEDENCE, ids=str)
     def test_the_most_decisive_reason_is_reported(
         self, provider: TaskProvider, changes: tuple[str, ...], reason: str
     ) -> None:

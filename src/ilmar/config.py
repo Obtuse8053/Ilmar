@@ -294,7 +294,7 @@ _SUPERVISOR_FLOORS: dict[str, tuple[float, float]] = {
 }
 
 
-def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
+def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:  # noqa: C901 - older than the size limit
     """ADR-0043 §2: every limit may only be stricter than its default."""
     _reject_unknown(raw, {"enabled", "rehearsal", *_SUPERVISOR_FLOORS}, "[supervisor]")
     enabled = raw.get("enabled", False)
@@ -471,7 +471,7 @@ def _kill_switch_file(raw: object, *, base_dir: Path, state_dir: Path) -> Path |
     return path
 
 
-def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
+def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:  # noqa: C901 - older than the size limit
     where = "[verification]"
     _reject_unknown(
         raw,

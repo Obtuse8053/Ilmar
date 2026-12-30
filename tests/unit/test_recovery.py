@@ -204,7 +204,7 @@ def published(store: SQLiteExecutionStore) -> Execution:
     return execution
 
 
-def check_invariants(world: World) -> list[str]:
+def check_invariants(world: World) -> list[str]:  # noqa: C901 - older than the size limit
     """ADR-0022's invariants after recovery; returns what is violated."""
     problems = []
     with SQLiteExecutionStore(world.db) as store:
@@ -804,7 +804,7 @@ def security_world(root: Path) -> World:
     return world
 
 
-def check_failed(world: World, *, verified: bool = True) -> list[str]:
+def check_failed(world: World, *, verified: bool = True) -> list[str]:  # noqa: C901 - older than the size limit
     problems = notes_posted_once(world)
     with SQLiteExecutionStore(world.db) as store:
         executions = store.list_in_states(set(ExecutionState))
@@ -911,7 +911,7 @@ def cancelled_after_claim_world(root: Path) -> World:
     return world
 
 
-def check_cancelled(world: World) -> list[str]:
+def check_cancelled(world: World) -> list[str]:  # noqa: C901, PLR0915 - older than the size limit
     """ADR-0025 after recovery: I12, the claim released once, the request recorded
     once, nothing left in the inbox, the task never picked again (and I11, checked
     by every ``Process.exit``)."""

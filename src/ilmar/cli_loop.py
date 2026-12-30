@@ -109,7 +109,7 @@ def make_coordinator(
     )
 
 
-def run(
+def run(  # noqa: C901, PLR0915 - older than the size limit
     path: Path,
     *,
     trial: bool = False,
@@ -284,7 +284,7 @@ def run(
                 except (FencingError, OwnershipConflictError) as exc:
                     print(f"error: ownership lost: {exc}", file=err)
                     return int(ExitCode.CONFIGURATION)
-                except Exception as exc:  # the process boundary: never report a false outcome
+                except Exception as exc:  # noqa: BLE001 - the process boundary: no false outcome
                     print(f"error: unexpected {type(exc).__name__}; the journal shows where "
                           "work stopped and a human must look", file=err)  # fmt: skip
                     return int(ExitCode.BLOCKED)
@@ -361,7 +361,7 @@ def _suspend_for_kill_switch(
             f"the kill switch is engaged, and its suspension could not be recorded: "
             f"ownership lost: {exc}"
         )
-    except Exception as exc:  # the switch must stop the loop even if the store fails
+    except Exception as exc:  # noqa: BLE001 - the switch must stop the loop even so
         return int(ExitCode.SUSPENDED), (
             "the kill switch is engaged, but its suspension could not be recorded "
             f"({type(exc).__name__}): run `ilmar suspend` before you remove the file"

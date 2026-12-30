@@ -102,7 +102,7 @@ class FakePodman:
 
     # -- executor --------------------------------------------------------
 
-    def __call__(
+    def __call__(  # noqa: C901 - older than the size limit
         self,
         argv: Sequence[str],
         env: Mapping[str, str],
@@ -276,7 +276,7 @@ class FakePodman:
             container.logs = "ilmar-egress READY listen=0.0.0.0:3128\n"
         return Completed(0, container.id + "\n", "")
 
-    def _network(self, rest: list[str]) -> Completed:
+    def _network(self, rest: list[str]) -> Completed:  # noqa: C901 - older than the size limit
         action, name = rest[0], rest[-1]
         if action == "create":
             if name in self.networks:
@@ -319,7 +319,7 @@ class FakePodman:
             return Completed(0, name + "\n", "")
         return Completed(125, "", f"Error: unsupported network action {action}\n")
 
-    def _exec(
+    def _exec(  # noqa: C901 - older than the size limit
         self, rest: list[str], call: Call, timeout: float, stop: StopSignal | None = None
     ) -> Completed:
         recorded = "podman records exec environments on disk: values must go through stdin"

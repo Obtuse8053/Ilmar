@@ -61,7 +61,7 @@ def spend_reviews(
     )
 
 
-def resume_blocker(
+def resume_blocker(  # noqa: C901 - older than the size limit
     suspension: Suspension,
     *,
     now: datetime,

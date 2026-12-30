@@ -91,7 +91,7 @@ def blocked(store: ExecutionStore) -> list[Execution]:
     return sorted(found, key=lambda e: (e.task.provider, e.task.key, e.id))
 
 
-def protected_paths(store: ExecutionStore, execution: Execution) -> str:
+def protected_paths(execution: Execution) -> str:
     """What the failure recorded about the paths (its last error)."""
     return execution.last_error or ""
 

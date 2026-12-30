@@ -90,7 +90,7 @@ class Watcher:
         while not self._done.wait(self._interval):
             try:
                 reading = self._read(self._execution_id)
-            except Exception as error:  # thread boundary: kept for the worker
+            except Exception as error:  # noqa: BLE001 - thread boundary: kept for the worker
                 self.read_error = error  # the worker reports the inbox at its next safe point
             else:
                 request = reading.request
@@ -100,7 +100,7 @@ class Watcher:
                     return
             try:
                 reason = self._suspended()
-            except Exception as error:  # thread boundary: fail closed
+            except Exception as error:  # noqa: BLE001 - thread boundary: fail closed
                 # Whether work must stop is unknown: stop it (ADR-0029 §4). The
                 # worker ends the attempt without freezing anything.
                 self.check_error = error

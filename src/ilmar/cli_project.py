@@ -160,7 +160,7 @@ def run(
 # -- prepare --------------------------------------------------------------------------
 
 
-def _prepare(
+def _prepare(  # noqa: C901, PLR0915 - older than the size limit
     args: argparse.Namespace, *, out: TextIO, at: datetime, images: Images, sandbox: Sandbox | None
 ) -> int:
     template_path = Path(args.like)

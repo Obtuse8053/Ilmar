@@ -226,7 +226,7 @@ class GitHubSourceControl:
             raise ProviderError(f"unknown revision {revision[:12]}")
         materialise(tree_entries(git, revision), destination)
 
-    def publish_revision(
+    def publish_revision(  # noqa: C901 - older than the size limit
         self,
         repository: RepositoryRef,
         *,

@@ -72,7 +72,7 @@ def hostname(value: str) -> str | None:
     return None
 
 
-def decide(head: bytes, allowed: frozenset[str]) -> Decision:
+def decide(head: bytes, allowed: frozenset[str]) -> Decision:  # noqa: C901 - older than the size limit
     """Apply the policy to a complete request head (without the blank line)."""
     try:
         text = head.decode("ascii")
@@ -250,7 +250,7 @@ def _read_head(client: socket.socket) -> tuple[bytes | None, bytes]:
     return head, rest
 
 
-def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:
+def _relay(a: socket.socket, b: socket.socket, idle_timeout: float) -> None:  # noqa: C901 - older than the size limit
     a.setblocking(False)
     b.setblocking(False)
     peers = {a: b, b: a}

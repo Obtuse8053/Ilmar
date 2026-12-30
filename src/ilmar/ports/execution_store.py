@@ -314,7 +314,7 @@ def check_admissions(changes: Commit, latest_update: datetime | None) -> None:
 _ADMITTING = frozenset({ExecutionState.CLAIMED, ExecutionState.PROVISIONING})
 
 
-def check_budget(
+def check_budget(  # noqa: C901 - older than the size limit
     changes: Commit,
     *,
     suspension: Suspension | None,
@@ -407,7 +407,7 @@ def check_budget(
 TRIAL_LIMIT = "trial-limit"
 
 
-def check_trial(
+def check_trial(  # noqa: C901 - older than the size limit
     changes: Commit,
     *,
     trial: Callable[[int], TrialRecord | None],
@@ -460,7 +460,7 @@ def check_trial(
         refuse("the trial's spending cap would be exceeded")
 
 
-def check_commit(
+def check_commit(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     *,

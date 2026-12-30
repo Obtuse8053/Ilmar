@@ -197,7 +197,7 @@ class Filter:
         return self.reasons is None or event.reason in self.reasons
 
 
-def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out: TextIO,
+def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out: TextIO,  # noqa: C901 - older than the size limit
             err: TextIO, sleep: Callable[[float], None]) -> int:  # fmt: skip
     cursor, printed = wanted.after, 0
     if not store.event_lines(limit=1):

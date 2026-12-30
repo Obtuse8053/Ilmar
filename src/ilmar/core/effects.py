@@ -1066,7 +1066,7 @@ class Effects:
             )
         return frozen[0]
 
-    def verify(
+    def verify(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         lease: ExecutionLease,
@@ -1177,7 +1177,7 @@ class Effects:
             raise LedgerIntegrityError(f"{execution.id}: verification was replayed, not run")
         return records[0]
 
-    def publish(
+    def publish(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         lease: ExecutionLease,

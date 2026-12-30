@@ -133,7 +133,7 @@ class HardenedGit:
     def run(
         self,
         *args: str,
-        input: bytes | None = None,
+        input: bytes | None = None,  # noqa: A002 - named as in subprocess.run
         extra_config: Mapping[str, str] = {},
         check: bool = True,
     ) -> GitResult:

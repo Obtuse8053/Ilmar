@@ -75,7 +75,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
                          help="what you did before resolving")  # fmt: skip
 
 
-def run(
+def run(  # noqa: C901 - older than the size limit
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,

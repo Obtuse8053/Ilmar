@@ -32,6 +32,8 @@ opened can still merge. To stop that too, turn merging off.
   change per run. If you turn merging off meanwhile, that change does not merge.
 - A change with a conflict, or one that needs a workflow file from `main`, cannot be
   updated this way: it waits for you.
+- A change that adds `# noqa` or `# type: ignore`, or silences a check another way, waits
+  for you.
 - After a merge, the workflow closes the task that the pull request finished.
 - GitHub starts no other workflow for a merge made by this one, so CI does not run
   again on `main`. The merged code is the code that CI checked.

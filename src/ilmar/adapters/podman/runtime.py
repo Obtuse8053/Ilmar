@@ -288,7 +288,7 @@ class _Consumed:
                     self._note(self._consumer.feed(chunk))
             if not self.violation:
                 self._note(self._consumer.close())
-        except BaseException as error:
+        except BaseException as error:  # noqa: BLE001 - kept: reported when the command ends
             self.error = error
             self.violation = True
             with contextlib.suppress(OSError, ValueError):
@@ -305,7 +305,7 @@ class _Consumed:
         return ""
 
 
-def subprocess_executor(
+def subprocess_executor(  # noqa: C901 - older than the size limit
     argv: Sequence[str],
     env: Mapping[str, str],
     timeout: float,
@@ -518,7 +518,7 @@ class GatewaySettings:
     allow_plain_http_upstream: bool = False
     extra_hosts: Mapping[str, str] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901 - older than the size limit
         if not _IMAGE.match(self.image):
             raise ValueError(f"invalid gateway image reference: {self.image!r}")
         if not self.key or any(c in self.key for c in "\r\n\0"):
@@ -621,7 +621,7 @@ class PodmanRuntime:
 
     # -- ContainerRuntime ------------------------------------------------
 
-    def start(self, spec: ContainerSpec) -> ContainerHandle:
+    def start(self, spec: ContainerSpec) -> ContainerHandle:  # noqa: C901 - older than the size limit
         self._require_rootless()
         self._check_network(spec)
         env = self._container_env(spec.env)
@@ -796,7 +796,7 @@ class PodmanRuntime:
             running=bool(details.get("State", {}).get("Running")),
         )
 
-    def run(
+    def run(  # noqa: C901 - older than the size limit
         self,
         handle: ContainerHandle,
         argv: Sequence[str],
@@ -901,7 +901,7 @@ class PodmanRuntime:
             parts.append(SandboxPart("network", network, _owner({"Config": {"Labels": labels}})))
         return tuple(parts)
 
-    def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:
+    def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:  # noqa: C901 - older than the size limit
         """See the port. Needs no in-memory state: labels identify the owner."""
         try:
             container = self.find(name)
@@ -1065,7 +1065,7 @@ class PodmanRuntime:
             result[key] = value
         return result
 
-    def _check_network(self, spec: ContainerSpec) -> None:
+    def _check_network(self, spec: ContainerSpec) -> None:  # noqa: C901 - older than the size limit
         network = spec.network
         if network is NetworkPolicy.ALLOWLIST:
             if self._egress is None:
@@ -1284,7 +1284,7 @@ class PodmanRuntime:
 
     # -- GATEWAY sidecar (ADR-0037) ---------------------------------------------
 
-    def _start_gateway(self, spec: ContainerSpec) -> ModelAccess:
+    def _start_gateway(self, spec: ContainerSpec) -> ModelAccess:  # noqa: C901 - older than the size limit
         """Create the private network and the model gateway; return the route.
 
         The real key never exists in a file, on the host or in a container, at

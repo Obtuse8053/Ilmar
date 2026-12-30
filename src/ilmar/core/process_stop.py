@@ -47,7 +47,7 @@ class ProcessStop:
         before = {number: signal.getsignal(number) for number in SIGNALS}
         taken = {number: handler for number, handler in before.items() if handler in fatal}
 
-        def heard(number: int, frame: FrameType | None) -> None:
+        def heard(_number: int, _frame: FrameType | None) -> None:
             self._heard = True
             agent.set()
 

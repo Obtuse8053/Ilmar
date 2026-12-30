@@ -36,7 +36,7 @@ RUN_MODE_REQUIRED = (
 )
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901 - older than the size limit
     parser = _build_parser()
     words = list(sys.argv[1:] if argv is None else argv)
     try:
@@ -120,7 +120,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _config_validate(path: Path, *, check_environment: bool = False) -> int:
+def _config_validate(path: Path, *, check_environment: bool = False) -> int:  # noqa: C901 - older than the size limit
     """Validate structure, every adapter's options and the rules between ports.
 
     Nothing is created. ``--check-environment`` checks that each named secret
@@ -203,7 +203,7 @@ def _run_once(path: Path) -> int:
             except OwnershipConflictError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return int(ExitCode.CONFIGURATION)
-            except Exception as exc:  # the process boundary: never report a false outcome
+            except Exception as exc:  # noqa: BLE001 - the process boundary: no false outcome
                 print(
                     f"error: unexpected {type(exc).__name__}; the journal shows where work "
                     "stopped and a human must look",

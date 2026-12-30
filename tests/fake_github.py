@@ -120,7 +120,7 @@ class FakeGitHub:
 
     # -- transport -------------------------------------------------------
 
-    def __call__(self, request: HttpRequest) -> HttpResponse:
+    def __call__(self, request: HttpRequest) -> HttpResponse:  # noqa: C901 - older than the size limit
         for hook in list(self.before):
             hook(request)
         self.requests.append(request)
@@ -161,7 +161,7 @@ class FakeGitHub:
                 return HttpResponse(301, {"Location": new}, b"")
         return self._route(request.method, path, query, body, request.url)
 
-    def _route(
+    def _route(  # noqa: C901, PLR0915 - older than the size limit
         self, method: str, path: str, query: dict[str, str], body: Any, full_url: str
     ) -> HttpResponse:
         if method == "GET" and path == "/issues":

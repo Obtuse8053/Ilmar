@@ -1113,7 +1113,7 @@ def _raw_event_lines(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(_text(line) for (line,) in conn.execute("SELECT line FROM events ORDER BY seq"))
 
 
-def _event_rows(
+def _event_rows(  # noqa: C901 - older than the size limit
     conn: sqlite3.Connection,
     after_seq: int,
     limit: int | None,
@@ -1640,7 +1640,7 @@ def _active_gate(conn: sqlite3.Connection, changes: Commit) -> GateRecord | Tria
     return None if mode is None else active_gate(_gate_records(conn), mode)
 
 
-def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext | None) -> None:
+def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext | None) -> None:  # noqa: C901 - older than the size limit
     gate = changes.gate
     if gate is None:
         return

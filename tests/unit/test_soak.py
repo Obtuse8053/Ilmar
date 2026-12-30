@@ -389,7 +389,7 @@ def look_after(w: World, rng: random.Random) -> None:
     w.reviews += 1
 
 
-def operate(w: World, rng: random.Random, number: int) -> None:
+def operate(w: World, rng: random.Random, number: int) -> None:  # noqa: C901 - older than the size limit
     if w.autonomous:
         look_after(w, rng)
     fault = rng.choice(FAULTS)

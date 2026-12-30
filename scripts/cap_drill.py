@@ -208,7 +208,7 @@ def save_state(path: Path, state: Mapping[str, Any], secrets: Sequence[str]) -> 
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> urllib.request.Request | None:
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> urllib.request.Request | None:
         return None  # never follow a redirect with a credential
 
 
@@ -485,7 +485,7 @@ def workspace_limit(admin: Admin, workspace: str) -> Decimal:
         )
     except ReadError as error:
         if unsupported_organization(error):
-            raise UnsupportedOrganizationError() from None
+            raise UnsupportedOrganizationError from None
         raise StopError("cap-unverified", f"the workspace's spend limit cannot be read: {error}. "
                    "Listing Console spend limits is an early-access preview") from None  # fmt: skip
     except DrillError as error:
@@ -642,7 +642,7 @@ def remaining_provider_allowance(att: Mapping[str, str], *, ws_spent: Decimal,
     return min(ws, org)
 
 
-def check_attestation(
+def check_attestation(  # noqa: C901 - older than the size limit
     att: Mapping[str, str], inputs: Mapping[str, Any], *, written: datetime, now: datetime
 ) -> list[str]:
     """Everything about an attestation that can be checked without a secret."""
@@ -702,7 +702,7 @@ def key_binding(model: Model, name: str) -> str:
     return workspace
 
 
-def preflight(
+def preflight(  # noqa: C901, PLR0915 - older than the size limit
     admin: Admin,
     model: Model,
     key: str,
@@ -1242,7 +1242,7 @@ def through_ilmar(
     return out
 
 
-def ilmar_checks(out: Mapping[str, Any]) -> list[str]:
+def ilmar_checks(out: Mapping[str, Any]) -> list[str]:  # noqa: C901 - older than the size limit
     """What §5 requires; an empty list means every check held."""
     first, second = out["after_run1"], out["after_run2"]
     problems = []
@@ -1532,7 +1532,7 @@ def authorized_attestation(
         return problems, None
     try:
         attestation = parse_attestation(str(comment.get("body", "")))
-        written = datetime.fromisoformat(str(comment.get("created_at")).replace("Z", "+00:00"))
+        written = datetime.fromisoformat(str(comment.get("created_at")))
     except (DrillError, ValueError) as error:
         return [*problems, str(error)], None
     attestation["written"] = iso(written)
@@ -1540,7 +1540,7 @@ def authorized_attestation(
     return problems, attestation
 
 
-def check_authorization(
+def check_authorization(  # noqa: C901 - older than the size limit
     get: Callable[[str, str], Any], token: str, inputs: Mapping[str, Any], now: datetime
 ) -> list[str]:
     match = AUTHORIZATION_URL.fullmatch(inputs["authorization"])
@@ -1559,7 +1559,7 @@ def check_authorization(
     if comment.get("updated_at") != comment.get("created_at"):
         problems.append("the authorization was edited")
     try:
-        created = datetime.fromisoformat(str(comment.get("created_at")).replace("Z", "+00:00"))
+        created = datetime.fromisoformat(str(comment.get("created_at")))
     except ValueError:
         created = datetime.min.replace(tzinfo=UTC)
     if not timedelta(0) <= now - created <= AUTHORIZATION_MAX_AGE:
@@ -1593,11 +1593,12 @@ def check_once(get: Callable[[str, str], Any], token: str, env: Mapping[str, str
             continue
         jobs = get(f"/repos/{UPSTREAM}/actions/runs/{run.get('id')}/jobs?per_page=100", token)
         for job in (jobs or {}).get("jobs") or []:
-            for step in job.get("steps") or []:
-                if str(step.get("name", "")).startswith(PAID_STEPS) and step.get(
-                    "conclusion"
-                ) not in (None, "skipped"):
-                    problems.append(f"run {run.get('id')} already started a paid step")
+            problems += [
+                f"run {run.get('id')} already started a paid step"
+                for step in job.get("steps") or []
+                if str(step.get("name", "")).startswith(PAID_STEPS)
+                and step.get("conclusion") not in (None, "skipped")
+            ]
     return problems
 
 
@@ -1689,7 +1690,7 @@ def record_crash(
         print("error: the crash could not be recorded in the state", file=sys.stderr)
 
 
-def main(
+def main(  # noqa: C901, PLR0915 - older than the size limit
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
@@ -1848,7 +1849,7 @@ def main(
     except (DrillError, RunError) as error:
         print(f"error: {redact(str(error), secrets, 600)}", file=sys.stderr)
         return 1
-    except Exception as error:  # the process boundary: recorded, never silenced
+    except Exception as error:  # noqa: BLE001 - the process boundary: recorded, never silenced
         record_crash(state_path, args.stage, error, secrets)
         return 1
     raise AssertionError(args.stage)  # pragma: no cover

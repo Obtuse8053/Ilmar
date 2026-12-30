@@ -693,7 +693,7 @@ def parse(body: bytes) -> dict[str, Any]:
     return request
 
 
-def assess(
+def assess(  # noqa: C901 - older than the size limit
     request: Mapping[str, Any],
     body_bytes: int,
     policy: AdmissionPolicy,
@@ -831,7 +831,7 @@ _CLEAR_TOOL_USES = "clear_tool_uses_20250919"
 _CLEAR_THINKING = "clear_thinking_20251015"
 
 
-def _check_context_management(value: object) -> None:
+def _check_context_management(value: object) -> None:  # noqa: C901 - older than the size limit
     edits = _keys(value, frozenset({"edits"}), "context_management").get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 2:
         raise _refuse("context_management.edits must list one or two edits")
@@ -864,7 +864,7 @@ def _check_context_management(value: object) -> None:
             raise _refuse(f"context_management edit not allowed: {kind}")
 
 
-def _content(
+def _content(  # noqa: C901 - older than the size limit
     request: Mapping[str, Any], betas: tuple[str, ...] = (), tools: frozenset[str] = frozenset()
 ) -> tuple[int, int]:
     """(image blocks, framing units); refuse anything outside the allow-list.
@@ -902,7 +902,7 @@ def _content(
     return images, units
 
 
-def _system_message(
+def _system_message(  # noqa: C901 - older than the size limit
     message: Mapping[str, Any], betas: tuple[str, ...], tools: frozenset[str]
 ) -> int:
     """A mid-conversation system message: text, tool changes by reference to a
@@ -1111,7 +1111,7 @@ class UsageMeter:
         if kind not in RESPONSE_BLOCKS:
             self._bad(f"response content not understood: {kind}")
 
-    def _event(self, data: bytes, name: bytes | None = None) -> None:
+    def _event(self, data: bytes, name: bytes | None = None) -> None:  # noqa: C901 - older than the size limit
         try:
             event = json.loads(data)
         except ValueError:
@@ -1147,7 +1147,7 @@ class UsageMeter:
         elif kind == "error":
             self._bad("error event")
 
-    def _usage(self, usage: object, *, start: bool) -> None:
+    def _usage(self, usage: object, *, start: bool) -> None:  # noqa: C901 - older than the size limit
         if not isinstance(usage, dict):
             self._bad("usage missing")
             return

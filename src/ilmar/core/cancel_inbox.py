@@ -249,7 +249,7 @@ class Validated:
 Parse = Callable[[bytes], tuple[dict[str, str] | None, str | None]]
 
 
-def read_validated(
+def read_validated(  # noqa: C901 - older than the size limit
     directory: int, name: str, key: str, parse: Parse, *, inbox: int, uid: int | None = None
 ) -> tuple[Validated | None, str | None]:
     """The one checked read of an inbox entry (ADR-0025 §1b), shared by every
@@ -377,7 +377,7 @@ def _read_bounded(fd: int) -> bytes | None:
             return None
 
 
-def _parse(raw: bytes, execution_id: str) -> tuple[dict[str, str] | None, str | None]:
+def _parse(raw: bytes, execution_id: str) -> tuple[dict[str, str] | None, str | None]:  # noqa: C901 - older than the size limit
     try:
         text = raw.decode("utf-8")
         value = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)

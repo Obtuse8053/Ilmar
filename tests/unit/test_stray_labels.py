@@ -236,7 +236,7 @@ def test_a_claim_the_sweep_missed_is_seen_before_any_work(
 WINDOWS = ["listing", "intent", "pass-boundary", "revalidation", "reread", "removal"]
 
 
-def arm(setup: Setup, window: str, change: Callable[[], object]) -> Callable[[], None]:
+def arm(setup: Setup, window: str, change: Callable[[], object]) -> Callable[[], None]:  # noqa: C901 - older than the size limit
     """Arm ``change`` at ``window``; returns what to call at the pass boundary."""
 
     def act(*_: object) -> None:
@@ -369,7 +369,7 @@ def test_an_execution_created_after_a_store_restore_stops_the_removal(
 
 
 @pytest.mark.parametrize("taken", ["before-intent", "after-intent", "after-effect"])
-def test_a_restored_snapshot_ends_in_the_same_tracker_state(
+def test_a_restored_snapshot_ends_in_the_same_tracker_state(  # noqa: C901 - older than the size limit
     tmp_path: Path, sqlite: Callable[[Path], SQLiteExecutionStore], taken: str
 ) -> None:
     (tmp_path / "s").mkdir()

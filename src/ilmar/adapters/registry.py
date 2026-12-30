@@ -443,7 +443,7 @@ def _create(port: str, kind: str, step: Plan, secrets: Secrets) -> object:
         return step.create(secrets)
     except ConfigError as error:
         raise ConfigError(secrets.redact(str(error))) from None
-    except Exception as error:  # any adapter error may quote a secret
+    except Exception as error:  # noqa: BLE001 - any adapter error may quote a secret
         # Adapter errors may quote what they were given; a secret never survives,
         # and nothing chained to this error carries the original text.
         detail = secrets.redact(str(error)) or "no detail"
@@ -457,13 +457,13 @@ def _closer(close: Callable[[Any], None], adapter: object, secrets: Secrets) -> 
     def run() -> None:
         try:
             close(adapter)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - raised again without its secrets
             raise ProviderError(secrets.redact(f"{type(error).__name__}: {error}")) from None
 
     return run
 
 
-def _check_port(port: str, kind: str, adapter: object) -> None:
+def _check_port(port: str, kind: str, adapter: object) -> None:  # noqa: C901 - older than the size limit
     """Fail closed unless ``adapter`` can be used as the port's protocol.
 
     Beyond the member names: properties must be readable (``name`` a non-empty
@@ -478,7 +478,7 @@ def _check_port(port: str, kind: str, adapter: object) -> None:
         if isinstance(declared, property):
             try:
                 value = getattr(adapter, member)
-            except Exception:  # reported as a problem
+            except Exception:  # noqa: BLE001 - reported as a problem
                 problems.append(f"{member} is not readable")
                 continue
             if member == "name" and (not isinstance(value, str) or not value):

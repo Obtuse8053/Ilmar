@@ -307,7 +307,7 @@ class Preflight:
     checks: list[str] = field(default_factory=list)
 
 
-def preflight(github: LiveGitHub, settings: LiveSettings, *, now: datetime) -> Preflight:
+def preflight(github: LiveGitHub, settings: LiveSettings, *, now: datetime) -> Preflight:  # noqa: C901 - older than the size limit
     """Refuse to run unless the repository and the token are what #11d requires.
 
     * the repository is ``<owner>/ilmar-disposable``, private, with the topic;
@@ -874,7 +874,7 @@ class Watcher:
         while not self._stop.is_set():
             try:
                 self.poll()
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - counted, and polled again
                 self.errors.append(type(error).__name__)
             self._stop.wait(self._interval)
 

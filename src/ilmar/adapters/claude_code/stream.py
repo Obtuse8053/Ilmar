@@ -138,7 +138,7 @@ def _malformed(why: str) -> NoReturn:
     _reject(Violation.MALFORMED_EVENT, why)
 
 
-def _no_constants(name: str) -> NoReturn:
+def _no_constants(_name: str) -> NoReturn:
     """JSON has no NaN or Infinity; Python's parser would accept them."""
     _malformed("not UTF-8 JSON")
 
@@ -227,7 +227,7 @@ class StreamValidator:
         self._partial += piece
         self.held_peak = max(self.held_peak, len(self._partial))
 
-    def _complete_line(self) -> bool:
+    def _complete_line(self) -> bool:  # noqa: C901 - older than the size limit
         """Validate the finished line; return whether it is progress."""
         self.lines += 1
         line = bytes(self._partial)

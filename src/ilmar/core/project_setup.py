@@ -203,7 +203,7 @@ def stated_commands(text: str) -> tuple[tuple[str, ...], ...]:
     return tuple(found[:_MAX_STATED])
 
 
-def inspect_checkout(root: Path) -> Findings:
+def inspect_checkout(root: Path) -> Findings:  # noqa: C901 - older than the size limit
     """Read the build files and the instructions; choose the one recipe they select."""
     if not root.is_dir():
         raise ConfigError(f"not a directory: {root}")
@@ -224,10 +224,12 @@ def inspect_checkout(root: Path) -> Findings:
             names = sorted({name for name, argv in stated if argv[0] == recipe.tool})
             if names:
                 chosen.append((recipe, f"`{recipe.tool}` commands in {', '.join(names)}"))
-    for marker in OTHER_MARKERS:
-        if read_file(root, marker, _LOCK_LIMIT) is not None:
-            gaps.append(f"{marker} is there, but Ilmar has no recipe for it: that part of the "
-                        "project is not checked")  # fmt: skip
+    gaps += [
+        f"{marker} is there, but Ilmar has no recipe for it: that part of the project "
+        "is not checked"
+        for marker in OTHER_MARKERS
+        if read_file(root, marker, _LOCK_LIMIT) is not None
+    ]
     if not chosen:
         known = ", ".join(r.title for r in RECIPES)
         raise ConfigError(f"no known toolchain in this checkout (known: {known})")

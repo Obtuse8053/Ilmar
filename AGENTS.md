@@ -57,6 +57,11 @@ python scripts/license_inventory.py   # dependency license check
 
 All five must pass before you submit a change. CI runs the same commands.
 
+Fix what a check finds instead of silencing it. If a rule really does not fit, use
+`# noqa: CODE - reason`. A change that adds `# noqa` or `# type: ignore` is never merged
+without the maintainer (ADR-0053). New functions stay within the size limits in
+`pyproject.toml`; `older than the size limit` marks the ones from before.
+
 ## 3. Architecture rules
 
 Ilmar uses ports and adapters (ADR-0002). The dependency direction is fixed:

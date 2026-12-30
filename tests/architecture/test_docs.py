@@ -125,7 +125,9 @@ def test_status_file_does_not_copy_issue_state() -> None:
     """Issue state lives on GitHub only (docs/workflow.md, "Sources of truth")."""
     plan = (DOCS / "STATUS.md").read_text().split("## Planned order", 1)[1]
     plan = plan.split("## Recommended next task", 1)[0]
-    copied = re.findall(r"\b(?:done|closed|merged|in progress|in-progress|blocked)\b", plan, re.I)
+    copied = re.findall(
+        r"\b(?:done|closed|merged|in progress|in-progress|blocked)\b", plan, re.IGNORECASE
+    )
     assert not copied, f"STATUS.md plan restates issue state: {copied}"
 
 
