@@ -339,7 +339,47 @@ def rerun(repository: str, number: int, sleep: Callable[[float], None] = time.sl
     raise RuleError(f"CI did not finish on #{number}")
 
 
-def main(  # noqa: C901 - older than the size limit
+def _merge_and_close(
+    pull: Mapping[str, Any],
+    repository: str,
+    merge: Callable[[str, int, str], None],
+    close: Callable[[str, int], None],
+) -> None:
+    merge(repository, _number(pull), _head(pull))
+    if (task := finished_task(pull, repository)) is None:
+        return
+    try:
+        close(repository, task)
+    except RuleError as error:  # it is merged all the same
+        print(f"task #{task} is still open: {error}", file=sys.stderr)
+
+
+def _updated(
+    pull: Mapping[str, Any], repository: str, update: Callable[[str, int, str, str], None]
+) -> bool:
+    try:
+        update(repository, _number(pull), _head(pull), str(pull["head"]["ref"]))
+    except RuleError as error:  # a conflict, for example: the others go on
+        print(f"#{_number(pull)} was not updated: {error}", file=sys.stderr)
+        return False
+    return True
+
+
+def _publish(text: str, env: Mapping[str, str]) -> None:
+    print(text)
+    if summary := env.get("GITHUB_STEP_SUMMARY"):
+        with open(summary, "a", encoding="utf-8") as out:
+            out.write(text)
+
+
+def _start_again(repository: str, number: int, rerun: Callable[[str, int], None]) -> None:
+    try:
+        rerun(repository, number)
+    except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
+        print(f"the hourly run goes on with #{number}: {error}", file=sys.stderr)
+
+
+def main(
     argv: Sequence[str] | None = None,
     api: Api = gh,
     env: Mapping[str, str] = os.environ,
@@ -362,37 +402,21 @@ def main(  # noqa: C901 - older than the size limit
             number = _number(pull)
             reasons = reasons_to_wait(api, repository, number, login)
             if merging and not reasons:
-                merge(repository, number, _head(pull))
-                if (task := finished_task(pull, repository)) is not None:
-                    try:
-                        close(repository, task)
-                    except RuleError as error:  # it is merged all the same
-                        print(f"task #{task} is still open: {error}", file=sys.stderr)
+                _merge_and_close(pull, repository, merge, close)
             elif merging and reasons == [BEHIND] and updated is None:
-                try:
-                    update(repository, number, _head(pull), str(pull["head"]["ref"]))
-                except RuleError as error:  # a conflict, for example: the others go on
-                    print(f"#{number} was not updated: {error}", file=sys.stderr)
-                    reasons = [f"{BEHIND}, and it could not be updated"]
-                else:
-                    updated = number
-                    reasons = [f"{BEHIND}: updated, CI runs again"]
+                moved = _updated(pull, repository, update)
+                updated = number if moved else None
+                what = ": updated, CI runs again" if moved else ", and it could not be updated"
+                reasons = [f"{BEHIND}{what}"]
             verdicts[number] = reasons
     except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
         failure = error
     if failure is not None and not merging:
         print(f"the merge rule could not decide: {failure}", file=sys.stderr)
         return 1
-    text = report(verdicts, merging=merging)
-    print(text)
-    if summary := env.get("GITHUB_STEP_SUMMARY"):
-        with open(summary, "a", encoding="utf-8") as out:
-            out.write(text)
+    _publish(report(verdicts, merging=merging), env)
     if updated is not None:
-        try:
-            rerun(repository, updated)
-        except (RuleError, subprocess.TimeoutExpired, ValueError) as error:
-            print(f"the hourly run goes on with #{updated}: {error}", file=sys.stderr)
+        _start_again(repository, updated, rerun)
     if failure is not None:  # what was merged before it is in the report
         print(f"the merge rule stopped: {failure}", file=sys.stderr)
         return 1

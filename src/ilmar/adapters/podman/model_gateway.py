@@ -103,7 +103,81 @@ _CLOSED = re.compile(
 )
 
 
-def parse_spend(lines: list[str]) -> dict[str, Any]:  # noqa: C901, PLR0915 - older than the size limit
+class _SpendRecord:
+    """What ``parse_spend`` has read so far. Each line is checked against it."""
+
+    def __init__(self) -> None:
+        self.admitted: dict[int, int] = {}
+        self.admits = self.settled = self.charged = self.overrun = 0
+        self.ready = self.closed = False
+        self.left_open = 0
+        self.uncertain: str | None = None
+        self.margins: list[int] = []  # estimate minus billed input, where a bill was used
+
+    def start(self, line: str) -> None:
+        if line != READY or self.ready:
+            raise ValueError("the gateway started more than once: its record is incomplete")
+        self.ready = True
+
+    def admit(self, line: str) -> None:
+        match = _ADMIT.fullmatch(line)
+        if match is None or int(match[1]) in self.admitted or not self.ready or self.closed:
+            raise ValueError("a gateway ADMIT line is not understood")
+        self.admitted[int(match[1])] = int(match[2])
+        self.admits += 1
+
+    def charge(self, line: str) -> None:
+        match = _CHARGE.fullmatch(line)
+        if match is None:
+            raise ValueError("a gateway CHARGE line is not understood")
+        reserved = self.admitted.pop(int(match[1]), None)
+        if reserved is None:
+            raise ValueError("a gateway CHARGE line has no admission")
+        charged, line_reserved, overrun = int(match[2]), int(match[3]), int(match[4])
+        if line_reserved != reserved:
+            raise ValueError("a gateway CHARGE line names another reservation")
+        if overrun != max(0, charged - reserved):
+            raise ValueError("a gateway CHARGE line's overrun does not add up")
+        self.settled += 1
+        self.charged += charged
+        self.overrun += overrun
+        reason = match[5]
+        if reason == _NOT_CONNECTED or _PROVIDER_ERROR.fullmatch(reason):
+            expected = 0 if reason == _NOT_CONNECTED else reserved
+            if charged != expected or match[6] != "true":
+                raise ValueError("a gateway CHARGE line does not fit its reason")
+        elif reason != "reported":
+            self.doubt(f"a report the gateway did not trust ({reason})")
+
+    def close(self, line: str) -> None:
+        match = _CLOSED.fullmatch(line)
+        if match is None or self.closed or not self.ready:
+            raise ValueError("a gateway CLOSED line is not understood")
+        totals = (self.admits, self.settled, self.charged)
+        if (int(match[1]), int(match[2]), int(match[3])) != totals:
+            raise ValueError("the gateway's record is missing lines")
+        self.closed, self.left_open = True, int(match[4])
+
+    def doubt(self, why: str) -> None:
+        """Only the first reason is kept."""
+        if self.uncertain is None:
+            self.uncertain = why
+
+    def summary(self) -> dict[str, Any]:
+        if self.left_open:
+            self.doubt(f"{self.left_open} request(s) still in flight when the gateway closed")
+        if self.admitted:
+            self.doubt(f"{len(self.admitted)} request(s) admitted but never settled")
+        return {
+            "requests": self.settled + len(self.admitted), "charged": self.charged,
+            "unsettled": sum(self.admitted.values()), "overrun": self.overrun,
+            "uncertain": self.uncertain, "closed": self.closed,
+            "from_bill": len(self.margins),
+            "smallest_margin": min(self.margins, default=None),
+        }  # fmt: skip
+
+
+def parse_spend(lines: list[str]) -> dict[str, Any]:
     """What this gateway's own log says an attempt's model requests cost.
 
     Read by the runtime from the sidecar's log (ADR-0039). ``READY``,
@@ -129,65 +203,19 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:  # noqa: C901, PLR0915 - ol
     never connected to, so nothing was sent; or it answered with a complete
     error, charged at the whole reservation. A ``CHARGE`` after
     ``CLOSED`` (a request that outlasted the drain) still counts."""
-    admitted: dict[int, int] = {}
-    charged = overrun = settled = admits = 0
-    ready = closed = False
-    left_open = 0
-    uncertain: str | None = None
-    margins: list[int] = []  # estimate minus billed input, where a bill was used
+    record = _SpendRecord()
     for line in lines:
         if line.startswith("ilmar-gateway READY"):
-            if line != READY or ready:
-                raise ValueError("the gateway started more than once: its record is incomplete")
-            ready = True
+            record.start(line)
         elif line.startswith("ADMIT"):
-            match = _ADMIT.fullmatch(line)
-            if match is None or int(match[1]) in admitted or not ready or closed:
-                raise ValueError("a gateway ADMIT line is not understood")
-            admitted[int(match[1])] = int(match[2])
-            admits += 1
+            record.admit(line)
         elif line.startswith("CHARGE"):
-            match = _CHARGE.fullmatch(line)
-            if match is None:
-                raise ValueError("a gateway CHARGE line is not understood")
-            reserved = admitted.pop(int(match[1]), None)
-            if reserved is None:
-                raise ValueError("a gateway CHARGE line has no admission")
-            line_charged, line_reserved, line_overrun = int(match[2]), int(match[3]), int(match[4])
-            if line_reserved != reserved:
-                raise ValueError("a gateway CHARGE line names another reservation")
-            if line_overrun != max(0, line_charged - line_reserved):
-                raise ValueError("a gateway CHARGE line's overrun does not add up")
-            settled += 1
-            charged += int(match[2])
-            overrun += int(match[4])
-            reason = match[5]
-            if reason == _NOT_CONNECTED or _PROVIDER_ERROR.fullmatch(reason):
-                expected = 0 if reason == _NOT_CONNECTED else line_reserved
-                if line_charged != expected or match[6] != "true":
-                    raise ValueError("a gateway CHARGE line does not fit its reason")
-            elif reason != "reported" and uncertain is None:
-                uncertain = f"a report the gateway did not trust ({match[5]})"
-        elif (usage := _USAGE.fullmatch(line)) is not None:
-            if usage[3] == "bill":
-                margins.append(int(usage[2]) - int(usage[1]))
+            record.charge(line)
         elif line.startswith("CLOSED"):
-            match = _CLOSED.fullmatch(line)
-            if match is None or closed or not ready:
-                raise ValueError("a gateway CLOSED line is not understood")
-            if (int(match[1]), int(match[2]), int(match[3])) != (admits, settled, charged):
-                raise ValueError("the gateway's record is missing lines")
-            closed, left_open = True, int(match[4])
-    if left_open and uncertain is None:
-        uncertain = f"{left_open} request(s) still in flight when the gateway closed"
-    if admitted and uncertain is None:
-        uncertain = f"{len(admitted)} request(s) admitted but never settled"
-    return {
-        "requests": settled + len(admitted), "charged": charged,
-        "unsettled": sum(admitted.values()), "overrun": overrun, "uncertain": uncertain,
-        "closed": closed, "from_bill": len(margins),
-        "smallest_margin": min(margins, default=None),
-    }  # fmt: skip
+            record.close(line)
+        elif (usage := _USAGE.fullmatch(line)) is not None and usage[3] == "bill":
+            record.margins.append(int(usage[2]) - int(usage[1]))
+    return record.summary()
 
 
 ADMISSION_MODULE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gateway_admission.py")
@@ -428,6 +456,42 @@ class Gateway:
         self._slots.release()
 
 
+class _RefusalError(Exception):
+    """Not forwarded: what the client is told instead."""
+
+    def __init__(self, status: int, kind: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+        self.kind = kind
+
+
+def _connection(upstream: Upstream) -> http.client.HTTPConnection:
+    if upstream.scheme == "https":
+        return http.client.HTTPSConnection(
+            upstream.host, upstream.port, timeout=CONNECT_TIMEOUT,
+            context=ssl.create_default_context(),
+        )  # fmt: skip
+    return http.client.HTTPConnection(upstream.host, upstream.port, timeout=CONNECT_TIMEOUT)
+
+
+def _failure(status: int, error: bytes, *, complete: bool, metered: bool) -> str | None:
+    """Why the provider's answer is a failure of its own, if it is."""
+    limit = 400 <= status <= 499 and _LIMIT.search(error)
+    what = f"{status} usage limit" if limit else f"{status}"
+    if not metered and status != 200:
+        return f"provider status {what}"
+    if (
+        400 <= status <= 599
+        and complete
+        and len(error) <= MAX_ERROR_BYTES
+        and b'"usage"' not in error
+    ):
+        # The provider said, in full, that it gives no result, and reports no
+        # usage: the whole reservation, and no doubt left (ADR-0039 §5).
+        return f"provider error {what}"
+    return None
+
+
 class _Handler(BaseHTTPRequestHandler):
     owner: Gateway
     _settled: bool = False
@@ -447,68 +511,14 @@ class _Handler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET  # noqa: N815
 
-    def do_POST(self) -> None:  # noqa: C901, PLR0915 - older than the size limit
+    def do_POST(self) -> None:
         gateway = self.owner
-        config = gateway.config
-        if not gateway.client_allowed(self.client_address[0]):
-            return self._refuse(403, "permission_error", "client not allowed")
-        path, _, query = self.path.partition("?")
-        if path not in PATHS or query not in QUERIES:
-            return self._refuse(404, "not_found_error", "not served by this gateway")
-        if not gateway.authenticated(self.headers):
-            return self._refuse(401, "authentication_error", "invalid x-api-key")
-        if self.headers.get("transfer-encoding") is not None:
-            return self._refuse(400, "invalid_request_error", "chunked bodies are refused")
         try:
-            length = int(self.headers.get("content-length", ""))
-        except ValueError:
-            return self._refuse(411, "invalid_request_error", "content-length required")
-        if length < 0 or len(self.headers.get_all("content-length") or []) != 1:
-            return self._refuse(400, "invalid_request_error", "bad content-length")
-        if length > config.max_request_bytes:
-            return self._refuse(413, "request_too_large", "request body too large")
-        try:
-            body = self._body(length)
-        except TimeoutError:
-            return self._refuse(408, "timeout_error", "the request body took too long")
-        if len(body) != length:
-            return self._refuse(400, "invalid_request_error", "incomplete body")
-        if gateway.closing:
-            return self._refuse(503, "overloaded_error", "the gateway is closed")
-        if gateway.failed is not None:  # checked apart from the budget: see fail()
-            return self._refuse(429, "budget_exceeded", "the attempt is halted")
-        betas = self.headers.get_all("anthropic-beta") or []
-        admission = gateway.admission
-        ticket: int | None = None
-        try:
-            if path == MESSAGES:
-                ticket, admitted = gateway.budget.admit(body, betas)
-            else:  # counting tokens: checked the same way, not billed, nothing reserved
-                admitted = gateway.budget.check(body, betas)
-        except admission.RequestRefused as refused:
+            path, query = self._checked_target()
+            body = self._checked_body()
+            ticket, admitted = self._admitted(path, body)
+        except _RefusalError as refused:
             return self._refuse(refused.status, refused.kind, str(refused))
-        if not gateway.try_acquire():
-            if ticket is not None:
-                gateway.budget.release(ticket)
-            return self._refuse(429, "rate_limit_error", "too many requests in flight")
-        try:
-            stopped = gateway.admit(ticket, admitted.reservation)
-        except BaseException:
-            # The ADMIT line could not be written. Never sent, but not provably
-            # on record either: fail closed (admit() has already set the flag),
-            # free the slot, and let the error propagate.
-            try:
-                gateway.fail("gateway error")
-            finally:
-                gateway.release()
-            raise
-        if stopped is not None:  # failed or closed meanwhile: never sent, never on record
-            if ticket is not None:
-                gateway.budget.release(ticket)
-            gateway.release()
-            if stopped == "failed":
-                return self._refuse(429, "budget_exceeded", "the attempt is halted")
-            return self._refuse(503, "overloaded_error", "the gateway is closed")
         self._settled = self._charged_in_budget = False
         try:  # from here on it may reach the provider: on record
             self._forward(path, query, admitted, ticket)
@@ -529,6 +539,83 @@ class _Handler(BaseHTTPRequestHandler):
             gateway.release()
             if ticket is not None:
                 gateway.finished(ticket)
+
+    def _checked_target(self) -> tuple[str, str]:
+        """The path and query of a request that may be served at all."""
+        if not self.owner.client_allowed(self.client_address[0]):
+            raise _RefusalError(403, "permission_error", "client not allowed")
+        path, _, query = self.path.partition("?")
+        if path not in PATHS or query not in QUERIES:
+            raise _RefusalError(404, "not_found_error", "not served by this gateway")
+        if not self.owner.authenticated(self.headers):
+            raise _RefusalError(401, "authentication_error", "invalid x-api-key")
+        return path, query
+
+    def _checked_body(self) -> bytes:
+        if self.headers.get("transfer-encoding") is not None:
+            raise _RefusalError(400, "invalid_request_error", "chunked bodies are refused")
+        try:
+            length = int(self.headers.get("content-length", ""))
+        except ValueError:
+            raise _RefusalError(411, "invalid_request_error", "content-length required") from None
+        if length < 0 or len(self.headers.get_all("content-length") or []) != 1:
+            raise _RefusalError(400, "invalid_request_error", "bad content-length")
+        if length > self.owner.config.max_request_bytes:
+            raise _RefusalError(413, "request_too_large", "request body too large")
+        try:
+            body = self._body(length)
+        except TimeoutError:
+            raise _RefusalError(408, "timeout_error", "the request body took too long") from None
+        if len(body) != length:
+            raise _RefusalError(400, "invalid_request_error", "incomplete body")
+        return body
+
+    def _admitted(self, path: str, body: bytes) -> tuple[int | None, ga.Admitted]:
+        """Reserve the request's cost and a slot, and put it on record. When it is
+        refused, neither is kept."""
+        gateway = self.owner
+        if gateway.closing:
+            raise _RefusalError(503, "overloaded_error", "the gateway is closed")
+        if gateway.failed is not None:  # checked apart from the budget: see fail()
+            raise _RefusalError(429, "budget_exceeded", "the attempt is halted")
+        betas = self.headers.get_all("anthropic-beta") or []
+        ticket: int | None = None
+        try:
+            if path == MESSAGES:
+                ticket, admitted = gateway.budget.admit(body, betas)
+            else:  # counting tokens: checked the same way, not billed, nothing reserved
+                admitted = gateway.budget.check(body, betas)
+        except gateway.admission.RequestRefused as refused:
+            raise _RefusalError(refused.status, refused.kind, str(refused)) from None
+        if not gateway.try_acquire():
+            if ticket is not None:
+                gateway.budget.release(ticket)
+            raise _RefusalError(429, "rate_limit_error", "too many requests in flight")
+        self._put_on_record(ticket, admitted.reservation)
+        return ticket, admitted
+
+    def _put_on_record(self, ticket: int | None, reservation: int) -> None:
+        gateway = self.owner
+        try:
+            stopped = gateway.admit(ticket, reservation)
+        except BaseException:
+            # The ADMIT line could not be written. Never sent, but not provably
+            # on record either: fail closed (admit() has already set the flag),
+            # free the slot, and let the error propagate.
+            try:
+                gateway.fail("gateway error")
+            finally:
+                gateway.release()
+            raise
+        if stopped is None:
+            return
+        # Failed or closed meanwhile: never sent, never on record.
+        if ticket is not None:
+            gateway.budget.release(ticket)
+        gateway.release()
+        if stopped == "failed":
+            raise _RefusalError(429, "budget_exceeded", "the attempt is halted")
+        raise _RefusalError(503, "overloaded_error", "the gateway is closed")
 
     def _body(self, length: int) -> bytes:
         """The request body, within ``CLIENT_TIMEOUT`` in all: a client that sends
@@ -551,33 +638,12 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- forwarding -------------------------------------------------------------------
 
-    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:  # noqa: C901, PLR0915 - older than the size limit
-        upstream = self.owner.config.upstream
+    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:
         body = admitted.body
-        headers = {
-            name: value
-            for name, value in self.headers.items()
-            if name.lower() in REQUEST_HEADERS or name.lower().startswith("x-stainless-")
-        }
-        if admitted.betas:
-            headers["anthropic-beta"] = ",".join(admitted.betas)
-        headers["x-api-key"] = self.owner.config.key
-        headers["content-length"] = str(len(body))
-        headers["host"] = (
-            upstream.host if upstream.port in (80, 443) else (f"{upstream.host}:{upstream.port}")
-        )
+        headers = self._upstream_headers(admitted)
         target = path + ("?" + query if query else "")
         meter = self.owner.admission.UsageMeter(streamed=admitted.streamed)
-        connection: http.client.HTTPConnection
-        if upstream.scheme == "https":
-            connection = http.client.HTTPSConnection(
-                upstream.host, upstream.port, timeout=CONNECT_TIMEOUT,
-                context=ssl.create_default_context(),
-            )  # fmt: skip
-        else:
-            connection = http.client.HTTPConnection(
-                upstream.host, upstream.port, timeout=CONNECT_TIMEOUT
-            )
+        connection = _connection(self.owner.config.upstream)
         try:
             try:
                 connection.connect()
@@ -599,50 +665,66 @@ class _Handler(BaseHTTPRequestHandler):
                 # Any other status, whatever its body says, is not a billing report
                 # the gateway trusts: the whole reservation, and the attempt halts.
                 meter.reject(f"provider status {response.status}")
-            self.send_response(response.status)
-            for name, value in response.getheaders():
-                lower = name.lower()
-                if lower in RESPONSE_HEADERS or lower.startswith(RATE_LIMIT_HEADERS):
-                    self.send_header(name, value)
-            self.send_header("connection", "close")
-            self.end_headers()
-            sent = 0
-            complete = False
-            error = bytearray()
-            try:
-                while chunk := response.read1(CHUNK):
-                    meter.feed(chunk)
-                    if response.status != 200 and len(error) <= MAX_ERROR_BYTES:
-                        error += chunk
-                    self.wfile.write(chunk)
-                    self.wfile.flush()
-                    sent += len(chunk)
-                # A body shorter than its content-length ends without an exception.
-                complete = response.chunked or response.length == 0
-            except (OSError, http.client.HTTPException):
-                self.close_connection = True  # the client sees a cut-off stream
-                meter.reject("stream cut off")
+            self._send_head(response)
+            sent, complete, error = self._stream(response, meter)
             meter.finish()
-            failure = None
-            limit = 400 <= response.status <= 499 and _LIMIT.search(error)
-            what = f"{response.status} usage limit" if limit else f"{response.status}"
-            if ticket is None and response.status != 200:
-                failure = f"provider status {what}"
-            elif (
-                400 <= response.status <= 599
-                and complete
-                and len(error) <= MAX_ERROR_BYTES
-                and b'"usage"' not in error
-            ):
-                # The provider said, in full, that it gives no result, and reports no
-                # usage: the whole reservation, and no doubt left (ADR-0039 §5).
-                failure = f"provider error {what}"
+            failure = _failure(
+                response.status, error, complete=complete, metered=ticket is not None
+            )
             self._settle(ticket, admitted, meter, failure)
             self._finish(response.status, len(body), sent, dropped=admitted.dropped,
                          capped=admitted.capped_from)  # fmt: skip
         finally:
             connection.close()
             self.close_connection = True
+
+    def _upstream_headers(self, admitted: ga.Admitted) -> dict[str, str]:
+        upstream = self.owner.config.upstream
+        headers = {
+            name: value
+            for name, value in self.headers.items()
+            if name.lower() in REQUEST_HEADERS or name.lower().startswith("x-stainless-")
+        }
+        if admitted.betas:
+            headers["anthropic-beta"] = ",".join(admitted.betas)
+        headers["x-api-key"] = self.owner.config.key
+        headers["content-length"] = str(len(admitted.body))
+        headers["host"] = (
+            upstream.host if upstream.port in (80, 443) else (f"{upstream.host}:{upstream.port}")
+        )
+        return headers
+
+    def _send_head(self, response: http.client.HTTPResponse) -> None:
+        self.send_response(response.status)
+        for name, value in response.getheaders():
+            lower = name.lower()
+            if lower in RESPONSE_HEADERS or lower.startswith(RATE_LIMIT_HEADERS):
+                self.send_header(name, value)
+        self.send_header("connection", "close")
+        self.end_headers()
+
+    def _stream(
+        self, response: http.client.HTTPResponse, meter: ga.UsageMeter
+    ) -> tuple[int, bool, bytes]:
+        """Pass the body on and meter it: the bytes sent, whether it was complete,
+        and the start of an error's body."""
+        sent = 0
+        complete = False
+        error = bytearray()
+        try:
+            while chunk := response.read1(CHUNK):
+                meter.feed(chunk)
+                if response.status != 200 and len(error) <= MAX_ERROR_BYTES:
+                    error += chunk
+                self.wfile.write(chunk)
+                self.wfile.flush()
+                sent += len(chunk)
+            # A body shorter than its content-length ends without an exception.
+            complete = response.chunked or response.length == 0
+        except (OSError, http.client.HTTPException):
+            self.close_connection = True  # the client sees a cut-off stream
+            meter.reject("stream cut off")
+        return sent, complete, bytes(error)
 
     def _settle(
         self,

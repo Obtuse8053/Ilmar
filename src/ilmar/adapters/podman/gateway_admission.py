@@ -164,6 +164,8 @@ STREAM_EVENTS = frozenset(
 """Stream events the meter understands; any other fails the report closed."""
 DELTA_TYPES = frozenset({"text_delta", "input_json_delta", "thinking_delta", "signature_delta"})
 """Response content the meter understands; any other (a server tool's) halts."""
+USAGE_COUNTS = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
+                "cache_read_input_tokens")  # fmt: skip
 USAGE_KEYS = frozenset(
     {
         "input_tokens", "output_tokens", "cache_creation_input_tokens",
@@ -693,7 +695,7 @@ def parse(body: bytes) -> dict[str, Any]:
     return request
 
 
-def assess(  # noqa: C901 - older than the size limit
+def assess(
     request: Mapping[str, Any],
     body_bytes: int,
     policy: AdmissionPolicy,
@@ -712,11 +714,7 @@ def assess(  # noqa: C901 - older than the size limit
     price = policy.prices.get(model) if isinstance(model, str) else None
     if price is None or not isinstance(model, str):
         raise RequestRefused("permission_error", "model not allowed by this gateway", 403)
-    requested: object = 0
-    if not counting or "max_tokens" in request:
-        requested = request.get("max_tokens")
-        if not isinstance(requested, int) or not _count(requested) or requested < 1:
-            raise _refuse("max_tokens must be a positive integer")
+    requested = 0 if counting and "max_tokens" not in request else _max_tokens(request)
     if request.get("service_tier", "standard_only") != "standard_only":
         raise RequestRefused("invalid_request_error", "only the standard service tier")
     tools = request.get("tools")
@@ -724,12 +722,7 @@ def assess(  # noqa: C901 - older than the size limit
     images, units = _content(request, betas, names)
     if images and policy.image_tokens is None:
         raise RequestRefused("invalid_request_error", "images are not allowed by this gateway")
-    _check_thinking_shape(request.get("thinking"), betas)
-    if "output_config" in request:
-        _check_output_config(request["output_config"])
-    if "context_management" in request:
-        _need(CONTEXT_MANAGEMENT, betas, "context_management")
-        _check_context_management(request["context_management"])
+    _check_controls(request, betas)
     input_tokens = (
         body_bytes
         + units * policy.message_overhead_tokens
@@ -740,7 +733,23 @@ def assess(  # noqa: C901 - older than the size limit
         input_tokens = billed(input_tokens, images)
     if price.long_context_threshold is None and input_tokens > 200_000:
         raise RequestRefused("request_too_large", "too large for this model's attested prices", 413)
-    return model, price, input_tokens, requested if isinstance(requested, int) else 0
+    return model, price, input_tokens, requested
+
+
+def _max_tokens(request: Mapping[str, Any]) -> int:
+    requested = request.get("max_tokens")
+    if not isinstance(requested, int) or not _count(requested) or requested < 1:
+        raise _refuse("max_tokens must be a positive integer")
+    return requested
+
+
+def _check_controls(request: Mapping[str, Any], betas: tuple[str, ...]) -> None:
+    _check_thinking_shape(request.get("thinking"), betas)
+    if "output_config" in request:
+        _check_output_config(request["output_config"])
+    if "context_management" in request:
+        _need(CONTEXT_MANAGEMENT, betas, "context_management")
+        _check_context_management(request["context_management"])
 
 
 def _refuse(message: str) -> RequestRefused:
@@ -831,7 +840,7 @@ _CLEAR_TOOL_USES = "clear_tool_uses_20250919"
 _CLEAR_THINKING = "clear_thinking_20251015"
 
 
-def _check_context_management(value: object) -> None:  # noqa: C901 - older than the size limit
+def _check_context_management(value: object) -> None:
     edits = _keys(value, frozenset({"edits"}), "context_management").get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 2:
         raise _refuse("context_management.edits must list one or two edits")
@@ -842,20 +851,7 @@ def _check_context_management(value: object) -> None:  # noqa: C901 - older than
             raise _refuse("context_management: an edit type is repeated")
         seen.add(kind)
         if kind == _CLEAR_TOOL_USES:
-            fields = frozenset({"type", "trigger", "keep", "clear_at_least", "exclude_tools",
-                                "clear_tool_inputs"})  # fmt: skip
-            shape = _keys(edit, fields, "context_management edit")
-            if "trigger" in shape:
-                _counter(shape["trigger"], frozenset({"input_tokens", "tool_uses"}), "trigger")
-            if "keep" in shape:
-                _counter(shape["keep"], frozenset({"tool_uses"}), "keep")
-            if "clear_at_least" in shape:
-                _counter(shape["clear_at_least"], frozenset({"input_tokens"}), "clear_at_least")
-            exclude = shape.get("exclude_tools", [])
-            if not isinstance(exclude, list) or not all(isinstance(n, str) for n in exclude):
-                raise _refuse("exclude_tools must list tool names")
-            if not isinstance(shape.get("clear_tool_inputs", False), bool):
-                raise _refuse("clear_tool_inputs must be true or false")
+            _check_clear_tool_uses(edit)
         elif kind == _CLEAR_THINKING:
             shape = _keys(edit, frozenset({"type", "keep"}), "context_management edit")
             if "keep" in shape and shape["keep"] != "all":
@@ -864,7 +860,24 @@ def _check_context_management(value: object) -> None:  # noqa: C901 - older than
             raise _refuse(f"context_management edit not allowed: {kind}")
 
 
-def _content(  # noqa: C901 - older than the size limit
+def _check_clear_tool_uses(edit: object) -> None:
+    fields = frozenset({"type", "trigger", "keep", "clear_at_least", "exclude_tools",
+                        "clear_tool_inputs"})  # fmt: skip
+    shape = _keys(edit, fields, "context_management edit")
+    if "trigger" in shape:
+        _counter(shape["trigger"], frozenset({"input_tokens", "tool_uses"}), "trigger")
+    if "keep" in shape:
+        _counter(shape["keep"], frozenset({"tool_uses"}), "keep")
+    if "clear_at_least" in shape:
+        _counter(shape["clear_at_least"], frozenset({"input_tokens"}), "clear_at_least")
+    exclude = shape.get("exclude_tools", [])
+    if not isinstance(exclude, list) or not all(isinstance(n, str) for n in exclude):
+        raise _refuse("exclude_tools must list tool names")
+    if not isinstance(shape.get("clear_tool_inputs", False), bool):
+        raise _refuse("clear_tool_inputs must be true or false")
+
+
+def _content(
     request: Mapping[str, Any], betas: tuple[str, ...] = (), tools: frozenset[str] = frozenset()
 ) -> tuple[int, int]:
     """(image blocks, framing units); refuse anything outside the allow-list.
@@ -883,26 +896,31 @@ def _content(  # noqa: C901 - older than the size limit
     if not isinstance(messages, list):
         raise _refuse("messages must be a list")
     for message in messages:
-        if not isinstance(message, dict):
-            raise _refuse("a message must be an object")
-        units += 1
-        role = message.get("role")
-        if role == "system":
-            units += _system_message(message, betas, tools)
-            continue
-        if role not in ("user", "assistant"):
-            raise _refuse("message role not allowed")
-        _keys(message, MESSAGE_KEYS, "message")
-        content = message.get("content")
-        if isinstance(content, list):
-            images += _blocks(content)
-            units += len(content)
-        elif not isinstance(content, str):
-            raise _refuse("content must be text or blocks")
+        message_images, blocks = _message(message, betas, tools)
+        images += message_images
+        units += 1 + blocks
     return images, units
 
 
-def _system_message(  # noqa: C901 - older than the size limit
+def _message(message: object, betas: tuple[str, ...], tools: frozenset[str]) -> tuple[int, int]:
+    """One message's image blocks, and its content blocks."""
+    if not isinstance(message, dict):
+        raise _refuse("a message must be an object")
+    role = message.get("role")
+    if role == "system":
+        return 0, _system_message(message, betas, tools)
+    if role not in ("user", "assistant"):
+        raise _refuse("message role not allowed")
+    _keys(message, MESSAGE_KEYS, "message")
+    content = message.get("content")
+    if isinstance(content, list):
+        return _blocks(content), len(content)
+    if not isinstance(content, str):
+        raise _refuse("content must be text or blocks")
+    return 0, 0
+
+
+def _system_message(
     message: Mapping[str, Any], betas: tuple[str, ...], tools: frozenset[str]
 ) -> int:
     """A mid-conversation system message: text, tool changes by reference to a
@@ -917,24 +935,28 @@ def _system_message(  # noqa: C901 - older than the size limit
     if not isinstance(content, list):
         raise _refuse("system message content must be text or blocks")
     for block in content:
-        kind = block.get("type") if isinstance(block, dict) else None
-        if kind == "text":
-            shape = _keys(block, TEXT_BLOCK_KEYS, "text block")
-            if not isinstance(shape.get("text"), str):
-                raise _refuse("a text block needs text")
-        elif kind in ("tool_addition", "tool_removal"):
-            _need(TOOL_CHANGES, betas, str(kind))
-            shape = _keys(block, TOOL_CHANGE_BLOCK_KEYS, str(kind))
-            tool = _keys(shape.get("tool"), frozenset({"type", "name"}), f"{kind}.tool")
-            if tool.get("type") != "tool_reference":
-                raise _refuse("tool changes only by reference to a declared tool")
-            if tool.get("name") not in tools:
-                raise _refuse("a tool change must name a declared custom tool")
-        else:
-            raise _refuse(f"content type not allowed in a system message: {kind}")
-        if "cache_control" in block:
-            _check_cache_control(block["cache_control"])
+        _check_system_block(block, betas, tools)
     return len(content)
+
+
+def _check_system_block(block: Any, betas: tuple[str, ...], tools: frozenset[str]) -> None:
+    kind = block.get("type") if isinstance(block, dict) else None
+    if kind == "text":
+        shape = _keys(block, TEXT_BLOCK_KEYS, "text block")
+        if not isinstance(shape.get("text"), str):
+            raise _refuse("a text block needs text")
+    elif kind in ("tool_addition", "tool_removal"):
+        _need(TOOL_CHANGES, betas, str(kind))
+        shape = _keys(block, TOOL_CHANGE_BLOCK_KEYS, str(kind))
+        tool = _keys(shape.get("tool"), frozenset({"type", "name"}), f"{kind}.tool")
+        if tool.get("type") != "tool_reference":
+            raise _refuse("tool changes only by reference to a declared tool")
+        if tool.get("name") not in tools:
+            raise _refuse("a tool change must name a declared custom tool")
+    else:
+        raise _refuse(f"content type not allowed in a system message: {kind}")
+    if "cache_control" in block:
+        _check_cache_control(block["cache_control"])
 
 
 def _blocks(blocks: list[Any], allowed: frozenset[str] = CONTENT_TYPES) -> int:
@@ -1111,12 +1133,11 @@ class UsageMeter:
         if kind not in RESPONSE_BLOCKS:
             self._bad(f"response content not understood: {kind}")
 
-    def _event(self, data: bytes, name: bytes | None = None) -> None:  # noqa: C901 - older than the size limit
+    def _event(self, data: bytes, name: bytes | None = None) -> None:
         try:
             event = json.loads(data)
         except ValueError:
-            self._bad("event unreadable")
-            return
+            event = None
         if not isinstance(event, dict):
             self._bad("event unreadable")
             return
@@ -1130,6 +1151,9 @@ class UsageMeter:
         if self.stopped:
             self._bad("event after message_stop")
             return
+        self._take(kind, event)
+
+    def _take(self, kind: object, event: Mapping[str, Any]) -> None:
         if kind == "message_start":
             message = event.get("message")
             self._usage(message.get("usage") if isinstance(message, dict) else None, start=True)
@@ -1147,23 +1171,28 @@ class UsageMeter:
         elif kind == "error":
             self._bad("error event")
 
-    def _usage(self, usage: object, *, start: bool) -> None:  # noqa: C901 - older than the size limit
+    def _usage(self, usage: object, *, start: bool) -> None:
         if not isinstance(usage, dict):
             self._bad("usage missing")
             return
-        unknown = sorted(set(usage) - USAGE_KEYS)
-        if unknown:
-            self._bad(f"usage field not understood: {', '.join(unknown)}")
+        problem = _usage_problem(usage, start=start)
+        if problem is not None:
+            self._bad(problem)
             return
-        required = ("input_tokens", "output_tokens") if start else ("output_tokens",)
-        if not all(_count(usage.get(key)) for key in required):
-            self._bad("usage counts missing or invalid")
+        self._check_extras(usage)
+        self.input_tokens = max(self.input_tokens, _reported(usage, "input_tokens"))
+        self.cache_read = max(self.cache_read, _reported(usage, "cache_read_input_tokens"))
+        # Cumulative: the last report is the total.
+        self.output_tokens = max(self.output_tokens, _reported(usage, "output_tokens"))
+        if not self._cache_writes(usage):
             return
-        counts = ("input_tokens", "output_tokens", "cache_creation_input_tokens",
-                  "cache_read_input_tokens")  # fmt: skip
-        if not all(usage.get(k) is None or _count(usage.get(k)) for k in counts):
-            self._bad("usage counts invalid")
-            return
+        if start:
+            self.started = True
+        else:
+            self.delta = True
+
+    def _check_extras(self, usage: Mapping[str, Any]) -> None:
+        """What would change the price, or hide a model call or a tool's cost."""
         for key, standard in STANDARD_PRICED.items():
             if usage.get(key) not in (None, standard):
                 self._bad(f"{key} not at the standard price")
@@ -1175,7 +1204,9 @@ class UsageMeter:
             and len(iterations) == 1
             and isinstance(iterations[0], dict)
             and iterations[0].get("type") == "message"
-            and all(iterations[0].get(k) in (None, usage.get(k)) for k in counts if k in usage)
+            and all(
+                iterations[0].get(k) in (None, usage.get(k)) for k in USAGE_COUNTS if k in usage
+            )
         ):
             self._bad("iterations are not one message with the reported totals")
         details = usage.get("output_tokens_details")
@@ -1191,36 +1222,28 @@ class UsageMeter:
         ):
             self._bad("server tool use")
 
-        def number(key: str) -> int:
-            value = usage.get(key)
-            return value if isinstance(value, int) else 0
-
-        self.input_tokens = max(self.input_tokens, number("input_tokens"))
-        self.cache_read = max(self.cache_read, number("cache_read_input_tokens"))
-        self.output_tokens = max(self.output_tokens, number("output_tokens"))  # cumulative
-        writes = number("cache_creation_input_tokens")
+    def _cache_writes(self, usage: Mapping[str, Any]) -> bool:
+        """Count the cache writes; ``False`` if their breakdown is invalid."""
+        writes = _reported(usage, "cache_creation_input_tokens")
         creation = usage.get("cache_creation")
-        if creation is not None:
-            if (
-                not isinstance(creation, dict)
-                or set(creation) - CACHE_CREATION_KEYS
-                or not all(_count(v) for v in creation.values())
-            ):
-                self._bad("cache_creation invalid")
-                return
-            five = creation.get("ephemeral_5m_input_tokens", 0)
-            hour = creation.get("ephemeral_1h_input_tokens", 0)
-            if usage.get("cache_creation_input_tokens") is not None and writes != five + hour:
-                self._bad("cache writes do not add up")
-            self.cache_write_5m = max(self.cache_write_5m, five)
-            self.cache_write_1h = max(self.cache_write_1h, hour)
-        elif writes:
+        if creation is None:
             # No breakdown: charge every write at the dearer, 1-hour rate.
             self.cache_write_1h = max(self.cache_write_1h, writes)
-        if start:
-            self.started = True
-        else:
-            self.delta = True
+            return True
+        if (
+            not isinstance(creation, dict)
+            or set(creation) - CACHE_CREATION_KEYS
+            or not all(_count(v) for v in creation.values())
+        ):
+            self._bad("cache_creation invalid")
+            return False
+        five = creation.get("ephemeral_5m_input_tokens", 0)
+        hour = creation.get("ephemeral_1h_input_tokens", 0)
+        if usage.get("cache_creation_input_tokens") is not None and writes != five + hour:
+            self._bad("cache writes do not add up")
+        self.cache_write_5m = max(self.cache_write_5m, five)
+        self.cache_write_1h = max(self.cache_write_1h, hour)
+        return True
 
 
 def charge(meter: UsageMeter, price: ModelPrice, reservation: int) -> Settled:
@@ -1238,6 +1261,24 @@ def charge(meter: UsageMeter, price: ModelPrice, reservation: int) -> Settled:
     cost = sum(_cost(t, r) for t, r in zip(tokens, rates, strict=True))
     cost += _cost(meter.output_tokens, price.output_rate(total_input))
     return Settled(cost, reservation, REPORTED, total_input, meter.output_tokens)
+
+
+def _usage_problem(usage: Mapping[str, Any], *, start: bool) -> str | None:
+    """Why the reported counts cannot be used at all."""
+    unknown = sorted(set(usage) - USAGE_KEYS)
+    if unknown:
+        return f"usage field not understood: {', '.join(unknown)}"
+    required = ("input_tokens", "output_tokens") if start else ("output_tokens",)
+    if not all(_count(usage.get(key)) for key in required):
+        return "usage counts missing or invalid"
+    if not all(usage.get(k) is None or _count(usage.get(k)) for k in USAGE_COUNTS):
+        return "usage counts invalid"
+    return None
+
+
+def _reported(usage: Mapping[str, Any], key: str) -> int:
+    value = usage.get(key)
+    return value if isinstance(value, int) else 0
 
 
 def _count(value: object) -> bool:

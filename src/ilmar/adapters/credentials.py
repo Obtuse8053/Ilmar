@@ -71,7 +71,7 @@ def _directory(environ: Mapping[str, str]) -> Path:
     return directory
 
 
-def _read(directory: Path, name: str) -> str:  # noqa: C901 - older than the size limit
+def _read(directory: Path, name: str) -> str:
     if not _NAME.match(name) or name in (".", ".."):
         raise ConfigError(f"{name!r} is not a valid systemd credential name")
     where = f"systemd credential {name}"
@@ -84,18 +84,9 @@ def _read(directory: Path, name: str) -> str:  # noqa: C901 - older than the siz
     except OSError as error:  # a symlink (ELOOP), permissions, …
         raise ConfigError(f"{where} cannot be opened: {error.strerror}") from None
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise ConfigError(f"{where} is not a regular file")
-        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
-            raise ConfigError(f"{where} must be owned by this user and readable by nobody else")
-        if info.st_size > MAX_BYTES:
-            raise ConfigError(f"{where} is larger than {MAX_BYTES} bytes")
-        data = os.read(fd, MAX_BYTES + 1)
+        data = _checked_bytes(fd, where)
     finally:
         os.close(fd)
-    if len(data) > MAX_BYTES:
-        raise ConfigError(f"{where} is larger than {MAX_BYTES} bytes")
     try:
         value = data.decode("utf-8").removesuffix("\n")
     except UnicodeDecodeError:
@@ -103,3 +94,18 @@ def _read(directory: Path, name: str) -> str:  # noqa: C901 - older than the siz
     if not value or any(c in value for c in "\r\n\0"):
         raise ConfigError(f"{where} must hold one non-empty line")
     return value
+
+
+def _checked_bytes(fd: int, where: str) -> bytes:
+    """The content of an open credential file that only this user can read."""
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigError(f"{where} is not a regular file")
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        raise ConfigError(f"{where} must be owned by this user and readable by nobody else")
+    if info.st_size > MAX_BYTES:
+        raise ConfigError(f"{where} is larger than {MAX_BYTES} bytes")
+    data = os.read(fd, MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ConfigError(f"{where} is larger than {MAX_BYTES} bytes")
+    return data

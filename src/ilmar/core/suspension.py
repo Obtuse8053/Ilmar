@@ -61,7 +61,7 @@ def spend_reviews(
     )
 
 
-def resume_blocker(  # noqa: C901 - older than the size limit
+def resume_blocker(
     suspension: Suspension,
     *,
     now: datetime,
@@ -86,48 +86,51 @@ def resume_blocker(  # noqa: C901 - older than the size limit
             "known in full; check the model provider's own usage and billing for them, "
             "then confirm with --provider-spend-reviewed"
         )
-    if reason is SuspensionReason.SPEND_UNCERTAIN:
-        return None
     if reason in (SuspensionReason.BUDGET_DAILY, SuspensionReason.BUDGET_MONTHLY):
-        if limits is None:
-            return "no [budget] is configured, so the allowance cannot be checked"
-        over = exhausted(limits, totals, limits.reserve_micros)
-        if over is not None:
-            period, used, allowed = (
-                ("daily", totals.day_micros, limits.daily_micros)
-                if over is SuspensionReason.BUDGET_DAILY
-                else ("monthly", totals.month_micros, limits.monthly_micros)
-            )
-            return (
-                f"the {period} allowance cannot take another reservation yet "
-                f"({micros_to_usd(used)} of {micros_to_usd(allowed)} USD charged)"
-            )
-        return None
-    if reason is SuspensionReason.PROVIDER_CAP:
-        if not provider_cap_raised:
-            return (
-                "the model provider refused for its spend limit, billing or authentication; "
-                "confirm it is resolved with --provider-cap-resolved"
-            )
-        return None
+        return _allowance_blocker(limits, totals)
+    if reason is SuspensionReason.PROVIDER_CAP and not provider_cap_raised:
+        return (
+            "the model provider refused for its spend limit, billing or authentication; "
+            "confirm it is resolved with --provider-cap-resolved"
+        )
     if reason is SuspensionReason.KILL_SWITCH:
         return "the kill-switch file still exists" if kill_switch_present else None
     if reason is SuspensionReason.SUSPENSION_CHECK_FAILED:
-        # Operator intervention, then the check itself: the store answered (the
-        # caller read this suspension from it) and the kill switch reads clear.
-        if not check_fault_resolved:
-            return (
-                "the suspension check failed while an agent ran; find and fix the cause "
-                "(see the event log), then confirm with --check-fault-resolved"
-            )
-        if kill_switch_present:
-            return "the kill switch is engaged or cannot be checked"
-        return None
+        return _check_fault_blocker(check_fault_resolved, kill_switch_present)
     if reason is SuspensionReason.RESTART_LOOP:
         # ADR-0033 §3: lifted only when the start log shows no breach in its windows.
         return None if restart_breach is None else f"the start log still shows {restart_breach}"
     if reason is SuspensionReason.CLOCK_ANOMALY:
-        if latest_update is not None and now < latest_update:
-            return "the clock is still behind the latest persisted time"
+        behind = latest_update is not None and now < latest_update
+        return "the clock is still behind the latest persisted time" if behind else None
+    # A confirmed SPEND_UNCERTAIN or PROVIDER_CAP, or OPERATOR: the operator lifts
+    # their own suspension.
+    return None
+
+
+def _allowance_blocker(limits: BudgetLimits | None, totals: BudgetTotals) -> str | None:
+    if limits is None:
+        return "no [budget] is configured, so the allowance cannot be checked"
+    over = exhausted(limits, totals, limits.reserve_micros)
+    if over is None:
         return None
-    return None  # OPERATOR: the operator lifts their own suspension
+    period, used, allowed = (
+        ("daily", totals.day_micros, limits.daily_micros)
+        if over is SuspensionReason.BUDGET_DAILY
+        else ("monthly", totals.month_micros, limits.monthly_micros)
+    )
+    return (
+        f"the {period} allowance cannot take another reservation yet "
+        f"({micros_to_usd(used)} of {micros_to_usd(allowed)} USD charged)"
+    )
+
+
+def _check_fault_blocker(resolved: bool, kill_switch_present: bool) -> str | None:
+    """Operator intervention, then the check itself: the store answered (the caller
+    read this suspension from it) and the kill switch reads clear."""
+    if not resolved:
+        return (
+            "the suspension check failed while an agent ran; find and fix the cause "
+            "(see the event log), then confirm with --check-fault-resolved"
+        )
+    return "the kill switch is engaged or cannot be checked" if kill_switch_present else None
