@@ -658,6 +658,11 @@ def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Pat
     try:
         for _ in range(300):
             cancellations.apply(world.execution(), world.lease)
+        # A slow machine may give the writer too little time in 300 rounds:
+        # keep going until it has made enough entries, for 60 seconds at most.
+        deadline = time.monotonic() + 60
+        while len(created) <= 20 and time.monotonic() < deadline:
+            cancellations.apply(world.execution(), world.lease)
     finally:
         stop.set()
         thread.join()
@@ -665,7 +670,7 @@ def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Pat
     recorded = [str(e.data["request"]) for e in world.requests()]
     assert len(recorded) == len(set(recorded))  # never twice
     assert set(recorded) <= set(valid_ids)  # nothing unvalidated
-    assert len(created) > 20
+    assert len(created) > 20, f"only {len(created)} entries after 60 seconds"
     rejected = world.box / fs.REJECTED
     kept = sorted(os.listdir(rejected)) if rejected.exists() else []
     fifos = sum(1 for n in kept if stat.S_ISFIFO((rejected / n).lstat().st_mode))
