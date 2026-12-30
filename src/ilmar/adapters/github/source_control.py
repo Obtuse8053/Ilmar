@@ -33,6 +33,7 @@ from ilmar.adapters.git.runner import HardenedGit
 from ilmar.adapters.git.trees import (
     Identity,
     commit_tree,
+    drop_ignored,
     materialise,
     read_workspace,
     tree_entries,
@@ -162,7 +163,7 @@ class GitHubSourceControl:
             self._fetch_all(git, url)
             if not git.has_commit(base_revision):
                 raise ProviderError(f"unknown base revision {base_revision[:12]}")
-        entries = read_workspace(workspace)
+        entries = drop_ignored(git, read_workspace(workspace), base_revision)
         timestamp = int(git.run("show", "-s", "--format=%ct", base_revision).text().strip())
         revision = commit_tree(
             git,
