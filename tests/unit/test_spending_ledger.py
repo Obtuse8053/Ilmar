@@ -152,7 +152,9 @@ def test_a_schema_11_store_migrates_to_12_settling_only_ended_attempts(tmp_path:
     with SQLiteExecutionStore.open_read_only(path) as store:
         assert store.final_cost("ended", 1) == FinalCost("ended", 1, 7, at(5))
         assert store.final_cost("running", 1) is None
-        assert store.budget_totals(at(20)) == totals
+        # the amounts that count are unchanged; the ended attempt is now spent (7), not open
+        assert store.budget_totals(at(20)).day_micros == totals.day_micros == 12
+        assert store.budget_totals(at(20)).day_spent_micros == 7
 
 
 def test_a_failed_migration_to_12_changes_nothing(

@@ -147,7 +147,12 @@ class ExecutionStore(Protocol):
         ...
 
     def budget_totals(self, at: datetime) -> BudgetTotals:
-        """What is charged in the UTC day and month of ``at``."""
+        """What counts towards the allowances in the UTC day and month of ``at``.
+
+        ``day_micros`` and ``month_micros`` are the spent amounts plus the open ones.
+        Spent is the final cost of each attempt whose reservation is in the period, and
+        open is the charges in the period whose attempt has no final cost yet. So a
+        run that starts before midnight counts on the day it started."""
         ...
 
     def charges(self, execution_id: str) -> Sequence[Charge]:
@@ -432,8 +437,9 @@ def check_trial(  # noqa: C901 - older than the size limit
       happens inside the trial's window.
     * Executions created since the trial started, with this commit's, stay
       within ``max_executions``.
-    * Money reserved or charged since the trial started, with this commit's
-      charges, stays within ``max_spend_micros``.
+    * Money charged since the trial started, with this commit's charges, stays
+      within ``max_spend_micros``. An attempt that has a final cost counts with the
+      higher of its charges and that cost.
     * A Gate 2 rehearsal still has its Gate 1 record (ADR-0046 §1). Writing one
       without it is refused here too, with ``LedgerIntegrityError``."""
     if isinstance(changes.gate, GateRecorded):  # ADR-0050 §1
