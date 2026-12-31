@@ -49,6 +49,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-31 (#262): ADR-0055 is accepted: the standards Ilmar has for itself, in code and
+  documentation, also apply to every repository it builds.
 - 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
   statements), no unexplained catch-all handlers, no unused parameters, and more. The 130
   functions that were already larger are marked. The merge rule holds a change that
