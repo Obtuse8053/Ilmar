@@ -161,3 +161,10 @@ the merge rule would have held it anyway. So a task that needed one line in
 - Bad: one lock is left instead of two. A mistake in the merge rule could merge such a
   change, and GitHub itself does not stop a person with write access from merging one.
 - Bad: the maintainer's look at the pull request is the last one before it is installed.
+
+### 2026-12-31: the push itself is listed (#98)
+
+`adapters/github/source_control.py` is now a listed path too. It pushes Ilmar's branches and
+holds the last check that refuses a change to CI configuration. A refactoring of it (#309)
+merged by itself, because the file was not listed. That change was correct, but a mistake in
+this file could remove the check, so a change to it now waits for the maintainer.
