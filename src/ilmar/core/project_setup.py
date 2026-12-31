@@ -203,33 +203,13 @@ def stated_commands(text: str) -> tuple[tuple[str, ...], ...]:
     return tuple(found[:_MAX_STATED])
 
 
-def inspect_checkout(root: Path) -> Findings:  # noqa: C901 - older than the size limit
+def inspect_checkout(root: Path) -> Findings:
     """Read the build files and the instructions; choose the one recipe they select."""
     if not root.is_dir():
         raise ConfigError(f"not a directory: {root}")
-    read: dict[str, str] = {}
-    gaps: list[str] = []
-    stated: list[tuple[str, tuple[str, ...]]] = []
-    for name in INSTRUCTION_FILES:
-        data = read_file(root, name, _TEXT_LIMIT)
-        if data is None:
-            continue
-        read[name] = _digest(data)
-        stated += [(name, argv) for argv in stated_commands(data.decode("utf-8", "replace"))]
-    chosen: list[tuple[Recipe, str]] = []
-    for recipe in RECIPES:
-        if read_file(root, recipe.marker, _TEXT_LIMIT) is not None:
-            chosen.append((recipe, f"{recipe.marker} at the root"))
-        else:
-            names = sorted({name for name, argv in stated if argv[0] == recipe.tool})
-            if names:
-                chosen.append((recipe, f"`{recipe.tool}` commands in {', '.join(names)}"))
-    gaps += [
-        f"{marker} is there, but Ilmar has no recipe for it: that part of the project "
-        "is not checked"
-        for marker in OTHER_MARKERS
-        if read_file(root, marker, _LOCK_LIMIT) is not None
-    ]
+    read, stated = _read_instructions(root)
+    chosen = _choose_recipes(root, stated)
+    gaps = _other_toolchain_gaps(root)
     if not chosen:
         known = ", ".join(r.title for r in RECIPES)
         raise ConfigError(f"no known toolchain in this checkout (known: {known})")
@@ -241,27 +221,91 @@ def inspect_checkout(root: Path) -> Findings:  # noqa: C901 - older than the siz
         gaps.append("there is no code yet, so the checks have run on a sample only")
     packages: tuple[Package, ...] = ()
     if recipe is RUST:
-        lock = read_file(root, "Cargo.lock", _LOCK_LIMIT)
-        if lock is not None:
-            read["Cargo.lock"] = _digest(lock)
-            packages, missing = locked_crates(lock)
-            gaps += missing
-        elif has_code:
-            gaps.append("no readable Cargo.lock: every check needs one (--locked)")
-        for name in ("rust-toolchain", "rust-toolchain.toml"):
-            if (found := read_file(root, name, _TEXT_LIMIT)) is not None:
-                read[name] = _digest(found)
-                gaps.append(f"{name} is not followed: the checks use {recipe.title}")
+        rust_read, packages, rust_gaps = _rust_inputs(root, recipe, has_code)
+        read |= rust_read
+        gaps += rust_gaps
+    covered, not_used = _compare_with_recipe(stated, recipe)
+    return Findings(recipe, (why,), read, packages, tuple(covered), tuple(not_used),
+                    tuple(gaps), has_code)  # fmt: skip
+
+
+def _read_instructions(
+    root: Path,
+) -> tuple[dict[str, str], list[tuple[str, tuple[str, ...]]]]:
+    """The digests of the instruction files that exist, and the commands they state."""
+    read: dict[str, str] = {}
+    stated: list[tuple[str, tuple[str, ...]]] = []
+    for name in INSTRUCTION_FILES:
+        data = read_file(root, name, _TEXT_LIMIT)
+        if data is None:
+            continue
+        read[name] = _digest(data)
+        stated += [(name, argv) for argv in stated_commands(data.decode("utf-8", "replace"))]
+    return read, stated
+
+
+def _choose_recipes(
+    root: Path, stated: list[tuple[str, tuple[str, ...]]]
+) -> list[tuple[Recipe, str]]:
+    """Each recipe selected by its build file at the root, or else by its tool in the
+    instructions, with the reason for the choice."""
+    chosen: list[tuple[Recipe, str]] = []
+    for recipe in RECIPES:
+        if read_file(root, recipe.marker, _TEXT_LIMIT) is not None:
+            chosen.append((recipe, f"{recipe.marker} at the root"))
+        else:
+            names = sorted({name for name, argv in stated if argv[0] == recipe.tool})
+            if names:
+                chosen.append((recipe, f"`{recipe.tool}` commands in {', '.join(names)}"))
+    return chosen
+
+
+def _other_toolchain_gaps(root: Path) -> list[str]:
+    """Build files of toolchains Ilmar has no recipe for: named as gaps."""
+    return [
+        f"{marker} is there, but Ilmar has no recipe for it: that part of the project "
+        "is not checked"
+        for marker in OTHER_MARKERS
+        if read_file(root, marker, _LOCK_LIMIT) is not None
+    ]
+
+
+def _rust_inputs(
+    root: Path, recipe: Recipe, has_code: bool
+) -> tuple[dict[str, str], tuple[Package, ...], list[str]]:
+    """What Rust needs from the checkout: the crates of ``Cargo.lock`` (checked before they
+    are cached) and the toolchain files, which are named as not followed."""
+    read: dict[str, str] = {}
+    gaps: list[str] = []
+    packages: tuple[Package, ...] = ()
+    lock = read_file(root, "Cargo.lock", _LOCK_LIMIT)
+    if lock is not None:
+        read["Cargo.lock"] = _digest(lock)
+        packages, missing = locked_crates(lock)
+        gaps += missing
+    elif has_code:
+        gaps.append("no readable Cargo.lock: every check needs one (--locked)")
+    for name in ("rust-toolchain", "rust-toolchain.toml"):
+        if (found := read_file(root, name, _TEXT_LIMIT)) is not None:
+            read[name] = _digest(found)
+            gaps.append(f"{name} is not followed: the checks use {recipe.title}")
+    return read, packages, gaps
+
+
+def _compare_with_recipe(
+    stated: list[tuple[str, tuple[str, ...]]], recipe: Recipe
+) -> tuple[list[str], list[str]]:
+    """The stated commands the recipe already runs, and those of its tool it will not run."""
     ours = {c.argv: c.name for c in recipe.checks}
-    covered, not_used = [], []
+    covered: list[str] = []
+    not_used: list[str] = []
     for name, argv in stated:
         text = printable(" ".join(argv))
         if (check := _same_check(argv, ours)) is not None:
             covered.append(f"{name}: {text} ({check})")
         elif argv[0] == recipe.tool:
             not_used.append(f"{name}: {text}")
-    return Findings(recipe, (why,), read, packages, tuple(covered), tuple(not_used),
-                    tuple(gaps), has_code)  # fmt: skip
+    return covered, not_used
 
 
 def _same_check(argv: tuple[str, ...], ours: Mapping[tuple[str, ...], str]) -> str | None:

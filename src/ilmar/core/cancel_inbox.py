@@ -249,7 +249,7 @@ class Validated:
 Parse = Callable[[bytes], tuple[dict[str, str] | None, str | None]]
 
 
-def read_validated(  # noqa: C901 - older than the size limit
+def read_validated(
     directory: int, name: str, key: str, parse: Parse, *, inbox: int, uid: int | None = None
 ) -> tuple[Validated | None, str | None]:
     """The one checked read of an inbox entry (ADR-0025 §1b), shared by every
@@ -259,31 +259,47 @@ def read_validated(  # noqa: C901 - older than the size limit
     ``(None, problem)`` for anything that fails. Never writes, never raises for a
     bad entry."""
     owner = os.geteuid() if uid is None else uid
+    fd, problem = _open_entry(directory, name)
+    if fd is None:
+        return None, problem
     try:
-        fd = os.open(name, _READ_FLAGS, dir_fd=directory)
+        return _read_open(fd, key, parse, inbox=inbox, owner=owner)
+    except OSError as error:
+        return None, f"cannot read the request ({_code(error)})"
+    finally:
+        os.close(fd)
+
+
+def _open_entry(directory: int, name: str) -> tuple[int | None, str | None]:
+    """A descriptor for the entry ``name``, never following a link. ``(None, None)``
+    when there is no entry; ``(None, problem)`` when it cannot be opened."""
+    try:
+        return os.open(name, _READ_FLAGS, dir_fd=directory), None
     except FileNotFoundError:
         return None, None
     except OSError as error:
         if error.errno == errno.ELOOP:
             return None, "a symlink at the request name"
         return None, f"cannot open the request ({_code(error)})"
-    try:
-        info = os.fstat(fd)
-        problem = _check_file(info, owner)
-        if problem is not None:
-            return None, problem
-        raw = _read_bounded(fd)
-        if raw is None:
-            return None, "the request is larger than 1 KiB"
-        fields, problem = parse(raw)
-        if fields is None:
-            return None, problem
-        if info.st_nlink == 2 and not _only_companion(fd, inbox, key, fields, info):
-            return None, _EXTRA_LINK
-    except OSError as error:
-        return None, f"cannot read the request ({_code(error)})"
-    finally:
-        os.close(fd)
+
+
+def _read_open(
+    fd: int, key: str, parse: Parse, *, inbox: int, owner: int
+) -> tuple[Validated | None, str | None]:
+    """The checks on an open entry: its file type, owner and mode, size, one bounded
+    read, ``parse``, and the hard-link count."""
+    info = os.fstat(fd)
+    problem = _check_file(info, owner)
+    if problem is not None:
+        return None, problem
+    raw = _read_bounded(fd)
+    if raw is None:
+        return None, "the request is larger than 1 KiB"
+    fields, problem = parse(raw)
+    if fields is None:
+        return None, problem
+    if info.st_nlink == 2 and not _only_companion(fd, inbox, key, fields, info):
+        return None, _EXTRA_LINK
     return Validated(fields, _digest(raw), info.st_dev, info.st_ino), None
 
 
@@ -377,29 +393,47 @@ def _read_bounded(fd: int) -> bytes | None:
             return None
 
 
-def _parse(raw: bytes, execution_id: str) -> tuple[dict[str, str] | None, str | None]:  # noqa: C901 - older than the size limit
+def _parse(raw: bytes, execution_id: str) -> tuple[dict[str, str] | None, str | None]:
+    fields, problem = _decode(raw)
+    if fields is None:
+        return None, problem
+    problem = _check_values(fields, execution_id)
+    if problem is not None:
+        return None, problem
+    # Only the exact bytes ``encode`` would write are accepted, so a request has one form.
+    if encode(fields).encode("utf-8") != raw:
+        return None, "not in canonical form"
+    return fields, None
+
+
+def _decode(raw: bytes) -> tuple[dict[str, str] | None, str | None]:
+    """The bytes as a JSON object with exactly the request's keys, all of them text."""
     try:
-        text = raw.decode("utf-8")
-        value = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constant)
+        value = json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_no_duplicates, parse_constant=_no_constant
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None, "not a well-formed request"
     if not isinstance(value, dict) or set(value) != _KEYS:
         return None, "not a request: unexpected keys"
     if not all(isinstance(v, str) for v in value.values()):
         return None, "not a request: a field is not text"
-    if value["schema"] != SCHEMA:
-        return None, "an unknown request schema"
-    if not _REQUEST_ID.match(value["request"]):
-        return None, "a malformed request id"
-    if value["execution"] != execution_id:
-        return None, "the request names another execution"
-    if not _actor_ok(value["actor"]):
-        return None, "an invalid actor label"
-    if not _WRITTEN_AT.match(value["written_at"]):
-        return None, "a malformed time"
-    if encode(value).encode("utf-8") != raw:
-        return None, "not in canonical form"
     return value, None
+
+
+def _check_values(fields: dict[str, str], execution_id: str) -> str | None:
+    """Whether the fields are a request for ``execution_id``, with valid values."""
+    if fields["schema"] != SCHEMA:
+        return "an unknown request schema"
+    if not _REQUEST_ID.match(fields["request"]):
+        return "a malformed request id"
+    if fields["execution"] != execution_id:
+        return "the request names another execution"
+    if not _actor_ok(fields["actor"]):
+        return "an invalid actor label"
+    if not _WRITTEN_AT.match(fields["written_at"]):
+        return "a malformed time"
+    return None
 
 
 def _no_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

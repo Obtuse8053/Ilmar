@@ -95,49 +95,65 @@ class TrialUse:
     when the loop started (ADR-0046 §1)."""
 
 
-def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:  # noqa: C901 - older than the size limit
+def _authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
     """``(repository_id, agent_version)`` of what authorizes this loop, or a refusal
     ``(code, reason, "")``."""
     use = facts.trial
     if use is None:
-        if facts.mode == AUTONOMOUS:
-            refused = autonomous_blocker(facts.gates, facts.now)
-            if refused is not None:
-                return NOT_ENABLED, refused, ""
-        gate = active_gate(facts.gates, facts.mode)
-        if gate is None:
-            return NOT_ENABLED, "no active supervised gate record (ilmar gate record)", ""
-        return gate.evidence.repository_id, gate.evidence.agent_version
+        return _gate_authorization(facts)
+    return _trial_authorization(facts, use)
+
+
+def _gate_authorization(facts: LoopFacts) -> tuple[int, str] | tuple[int, str, str]:
+    """The permanent loop's authorization: an active gate record for the mode."""
+    if facts.mode == AUTONOMOUS:
+        refused = autonomous_blocker(facts.gates, facts.now)
+        if refused is not None:
+            return NOT_ENABLED, refused, ""
+    gate = active_gate(facts.gates, facts.mode)
+    if gate is None:
+        return NOT_ENABLED, "no active supervised gate record (ilmar gate record)", ""
+    return gate.evidence.repository_id, gate.evidence.agent_version
+
+
+def _trial_authorization(facts: LoopFacts, use: TrialUse) -> tuple[int, str] | tuple[int, str, str]:
+    """The ``--loop --trial`` authorization: a trial in force, with a rehearsal's
+    conditions and the trial's limits still met."""
     trial = use.record
     if trial is None:
-        latest = use.latest
-        why = (
-            "none was authorized" if latest is None
-            else f"trial {latest.seq} was revoked" if latest.revoked_at is not None
-            else f"trial {latest.seq} expired at {latest.terms.expires_at.isoformat()}"
-            if facts.now >= latest.terms.expires_at
-            else f"trial {latest.seq} starts at {latest.terms.starts_at.isoformat()}"
-        )  # fmt: skip
+        why = _no_trial_why(use.latest, facts.now)
         return NOT_ENABLED, f"no trial authorization in force: {why} (ilmar gate trial)", ""
     refused = _rehearsal(facts, trial, use.starts)
     if refused is not None:
         return NOT_ENABLED, refused, ""
+    refused = _trial_limit(use, trial)
+    if refused is not None:
+        return NOT_ENABLED, refused, ""
+    return trial.terms.repository_id, trial.terms.agent_version
+
+
+def _no_trial_why(latest: TrialRecord | None, now: datetime) -> str:
+    """Why no trial is in force, given the newest trial there is."""
+    if latest is None:
+        return "none was authorized"
+    if latest.revoked_at is not None:
+        return f"trial {latest.seq} was revoked"
+    if now >= latest.terms.expires_at:
+        return f"trial {latest.seq} expired at {latest.terms.expires_at.isoformat()}"
+    return f"trial {latest.seq} starts at {latest.terms.starts_at.isoformat()}"
+
+
+def _trial_limit(use: TrialUse, trial: TrialRecord) -> str | None:
+    """Why the trial's execution count or spending cap leaves no room for one more
+    attempt, or ``None`` if there is room."""
     if use.executions >= trial.terms.max_executions:
-        return (
-            NOT_ENABLED,
-            (f"the trial's {trial.terms.max_executions} execution(s) are used up"),
-            "",
-        )
+        return f"the trial's {trial.terms.max_executions} execution(s) are used up"
     if use.spent_micros + use.reserve_micros > trial.terms.max_spend_micros:
         return (
-            NOT_ENABLED,
-            (
-                f"another attempt would exceed the trial's spending cap ({use.spent_micros} of "
-                f"{trial.terms.max_spend_micros} micro-dollars reserved or charged)"
-            ),
-            "",
+            f"another attempt would exceed the trial's spending cap ({use.spent_micros} of "
+            f"{trial.terms.max_spend_micros} micro-dollars reserved or charged)"
         )
-    return trial.terms.repository_id, trial.terms.agent_version
+    return None
 
 
 def _rehearsal(facts: LoopFacts, trial: TrialRecord, starts: int) -> str | None:
@@ -160,8 +176,27 @@ def _rehearsal(facts: LoopFacts, trial: TrialRecord, starts: int) -> str | None:
     return None
 
 
-def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:  # noqa: C901 - older than the size limit
+def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:
     """Why the loop may not run a pass now, or ``None`` if it may."""
+    refused = _configuration_and_mode_blocker(facts)
+    if refused is not None:
+        return refused
+    found = _authorization(facts)
+    if len(found) == 3:
+        return found[0], str(found[1])
+    approved_id, approved_version = found[0], str(found[1])
+    refused = _authority_blocker(facts, approved_id, approved_version)
+    if refused is not None:
+        return refused
+    refused = _target_blocker(facts, approved_id)
+    if refused is not None:
+        return refused
+    return _suspension_blocker(facts)
+
+
+def _configuration_and_mode_blocker(facts: LoopFacts) -> tuple[int, str] | None:
+    """The configuration must be the one the loop started with, and the mode must
+    allow a loop; a trial never runs in autonomous mode."""
     if facts.configuration != facts.started_with:
         return NOT_ENABLED, (
             "the configuration changed, vanished or cannot be read since the loop started "
@@ -173,10 +208,13 @@ def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:  # noqa: C901 - ol
         )
     if facts.mode == AUTONOMOUS and facts.trial is not None:
         return NOT_ENABLED, 'a trial runs only with [autonomy] mode = "supervised" (ADR-0041)'
-    found = _authorization(facts)
-    if len(found) == 3:
-        return found[0], str(found[1])
-    approved_id, approved_version = found[0], str(found[1])
+    return None
+
+
+def _authority_blocker(
+    facts: LoopFacts, approved_id: int, approved_version: str
+) -> tuple[int, str] | None:
+    """The authorization must be for the configured repository and agent version."""
     what = "gate record" if facts.trial is None else "trial authorization"
     if facts.repository_id is None or approved_id != facts.repository_id:
         return NOT_ENABLED, (
@@ -187,6 +225,12 @@ def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:  # noqa: C901 - ol
             f"the {what} is for agent {approved_version}, not the configured "
             f"expected_version {facts.expected_version}"
         )
+    return None
+
+
+def _target_blocker(facts: LoopFacts, approved_id: int) -> tuple[int, str] | None:
+    """The live target repository must be the approved one, and neither Ilmar's own
+    repository nor a fork of it."""
     live = facts.live_repository
     if isinstance(live, str):
         return NOT_ENABLED, f"the target's repository identity cannot be read: {live}"
@@ -197,6 +241,12 @@ def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:  # noqa: C901 - ol
             f"the target is repository {live.id}, not the approved "
             f"{facts.repository_id}: a fork or another repository is never approved"
         )
+    return None
+
+
+def _suspension_blocker(facts: LoopFacts) -> tuple[int, str] | None:
+    """New work is suspended by the kill switch, a suspension in force, or a clock
+    behind the latest persisted time."""
     if facts.kill_switch_engaged:
         return SUSPENDED, "the kill switch is engaged or cannot be checked"
     if facts.suspension is not None:

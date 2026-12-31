@@ -294,7 +294,7 @@ _SUPERVISOR_FLOORS: dict[str, tuple[float, float]] = {
 }
 
 
-def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:  # noqa: C901 - older than the size limit
+def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
     """ADR-0043 §2: every limit may only be stricter than its default."""
     _reject_unknown(raw, {"enabled", "rehearsal", *_SUPERVISOR_FLOORS}, "[supervisor]")
     enabled = raw.get("enabled", False)
@@ -305,18 +305,30 @@ def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:  # noqa: C901 - old
         raise ConfigError("[supervisor] rehearsal must be true or false")
     defaults = Supervisor()
     values: dict[str, float | int] = {}
-    for key, (low, high) in _SUPERVISOR_FLOORS.items():
-        value = raw.get(key, getattr(defaults, key))
-        integral = key.startswith("per_")
-        if isinstance(value, bool) or not isinstance(value, int if integral else (int, float)):
-            kind = "an integer" if integral else "a number of seconds"
-            raise ConfigError(f"[supervisor] {key} must be {kind}")
-        if not low <= value <= high or (isinstance(value, float) and not math.isfinite(value)):
-            raise ConfigError(
-                f"[supervisor] {key} must be between {low:g} and {high:g} "
-                "(only stricter than the default; ADR-0043)"
-            )
-        values[key] = value if integral else float(value)
+    for key in _SUPERVISOR_FLOORS:
+        values[key] = _supervisor_limit(raw, key, getattr(defaults, key))
+    _check_supervisor_limits(values, defaults)
+    return Supervisor(enabled=enabled, rehearsal=rehearsal, **values)  # type: ignore[arg-type]
+
+
+def _supervisor_limit(raw: Mapping[str, Any], key: str, default: float | int) -> float | int:
+    """Reads one limit and checks its type and its allowed range."""
+    low, high = _SUPERVISOR_FLOORS[key]
+    value = raw.get(key, default)
+    integral = key.startswith("per_")
+    if isinstance(value, bool) or not isinstance(value, int if integral else (int, float)):
+        kind = "an integer" if integral else "a number of seconds"
+        raise ConfigError(f"[supervisor] {key} must be {kind}")
+    if not low <= value <= high or (isinstance(value, float) and not math.isfinite(value)):
+        raise ConfigError(
+            f"[supervisor] {key} must be between {low:g} and {high:g} "
+            "(only stricter than the default; ADR-0043)"
+        )
+    return value if integral else float(value)
+
+
+def _check_supervisor_limits(values: Mapping[str, float | int], defaults: Supervisor) -> None:
+    """Compares the limits with each other and with their defaults (ADR-0043 §2)."""
     if values["backoff_max_seconds"] < values["min_interval_seconds"]:
         raise ConfigError("[supervisor] backoff_max_seconds must be at least min_interval_seconds")
     if values["backoff_max_seconds"] < defaults.backoff_max_seconds:
@@ -330,7 +342,6 @@ def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:  # noqa: C901 - old
             "[supervisor] cooldown_seconds must be at least backoff_max_seconds and its "
             f"default of {defaults.cooldown_seconds:g} (only stricter; ADR-0043)"
         )
-    return Supervisor(enabled=enabled, rehearsal=rehearsal, **values)  # type: ignore[arg-type]
 
 
 def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:
@@ -471,7 +482,7 @@ def _kill_switch_file(raw: object, *, base_dir: Path, state_dir: Path) -> Path |
     return path
 
 
-def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:  # noqa: C901 - older than the size limit
+def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
     where = "[verification]"
     _reject_unknown(
         raw,
@@ -495,45 +506,15 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:  # noqa: 
     commands_raw = raw.get("commands", [])
     if not isinstance(commands_raw, list) or not commands_raw:
         raise ConfigError(f"{where} needs at least one [[verification.commands]] table")
-    commands = []
+    commands: list[VerificationCommand] = []
     for index, entry in enumerate(commands_raw):
-        at = f"[[verification.commands]] #{index + 1}"
-        if not isinstance(entry, Mapping):
-            raise ConfigError(f"{at} must be a table")
-        _reject_unknown(entry, {"name", "argv", "timeout_seconds", "required", "job"}, at)
-        argv = entry.get("argv")
-        if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
-            raise ConfigError(f"{at} argv must be a list of strings")
-        timeout = entry.get("timeout_seconds", 600)
-        required = entry.get("required", True)
-        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-            raise ConfigError(f"{at} timeout_seconds must be a number")
-        if not isinstance(required, bool):
-            raise ConfigError(f"{at} required must be true or false")
-        try:
-            commands.append(
-                VerificationCommand(
-                    str(entry.get("name", "")),
-                    tuple(argv),
-                    float(timeout),
-                    required,
-                    str(entry.get("job", DEFAULT_JOB)),
-                )
-            )
-        except ValueError as exc:
-            raise ConfigError(f"{at}: {exc}") from None
+        commands.append(
+            _parse_verification_command(entry, f"[[verification.commands]] #{index + 1}")
+        )
     self_repository = raw.get("self_repository", False)
     if not isinstance(self_repository, bool):
         raise ConfigError(f"{where} self_repository must be true or false")
-    limits: dict[str, Any] = {}
-    for key in ("memory_mb", "max_processes"):
-        if key in raw:
-            limits[key] = _positive_int(raw, key, 1)
-    if "cpus" in raw:
-        cpus = raw["cpus"]
-        if isinstance(cpus, bool) or not isinstance(cpus, int | float) or cpus <= 0:
-            raise ConfigError(f"{where} cpus must be a positive number")
-        limits["cpus"] = float(cpus)
+    limits = _resource_limits(raw)
     try:
         return VerificationPolicy(
             image=image,
@@ -550,6 +531,61 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:  # noqa: 
         )
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from None
+
+
+def _parse_verification_command(entry: Any, at: str) -> VerificationCommand:
+    """Reads one ``[[verification.commands]]`` table; ``at`` names it in messages."""
+    if not isinstance(entry, Mapping):
+        raise ConfigError(f"{at} must be a table")
+    _reject_unknown(entry, {"name", "argv", "timeout_seconds", "required", "job"}, at)
+    argv = _command_argv(entry, at)
+    timeout = _command_timeout(entry, at)
+    required = _command_required(entry, at)
+    try:
+        return VerificationCommand(
+            str(entry.get("name", "")),
+            argv,
+            timeout,
+            required,
+            str(entry.get("job", DEFAULT_JOB)),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"{at}: {exc}") from None
+
+
+def _command_argv(entry: Mapping[str, Any], at: str) -> tuple[str, ...]:
+    argv = entry.get("argv")
+    if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+        raise ConfigError(f"{at} argv must be a list of strings")
+    return tuple(argv)
+
+
+def _command_timeout(entry: Mapping[str, Any], at: str) -> float:
+    timeout = entry.get("timeout_seconds", 600)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+        raise ConfigError(f"{at} timeout_seconds must be a number")
+    return float(timeout)
+
+
+def _command_required(entry: Mapping[str, Any], at: str) -> bool:
+    required = entry.get("required", True)
+    if not isinstance(required, bool):
+        raise ConfigError(f"{at} required must be true or false")
+    return required
+
+
+def _resource_limits(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Reads the optional container limits that were set; ``ResourceLimits`` checks their sign."""
+    limits: dict[str, Any] = {}
+    for key in ("memory_mb", "max_processes"):
+        if key in raw:
+            limits[key] = _positive_int(raw, key, 1)
+    if "cpus" in raw:
+        cpus = raw["cpus"]
+        if isinstance(cpus, bool) or not isinstance(cpus, int | float) or cpus <= 0:
+            raise ConfigError("[verification] cpus must be a positive number")
+        limits["cpus"] = float(cpus)
+    return limits
 
 
 def _patterns(raw: Mapping[str, Any], key: str) -> tuple[str, ...]:

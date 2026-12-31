@@ -169,7 +169,7 @@ class ExecutionStateMachine:
     def retries_remaining(self, execution: Execution) -> int:
         return max(0, self._max_attempts - execution.attempt)
 
-    def advance(  # noqa: C901 - older than the size limit
+    def advance(
         self,
         execution: Execution,
         target: ExecutionState,
@@ -195,44 +195,11 @@ class ExecutionStateMachine:
         ``ValueError`` for malformed arguments.
         """
         _require_reason(reason)
-        source = execution.state
-        if not can_transition(source, target):
-            raise InvalidTransitionError(
-                f"execution {execution.id}: {source.value} -> {target.value} is not allowed"
-            )
-        if target in _REQUIRES_ERROR and not error:
-            raise ValueError(f"entering {target.value} requires an error description")
-        if now < execution.updated_at:
-            raise ValueError("now must not precede the execution's last update")
-
-        attempt = execution.attempt
-        if target is _S.RETRY_WAIT and attempt >= self._max_attempts:
-            raise RetryLimitExceededError(
-                f"execution {execution.id} has used all {self._max_attempts} attempts"
-            )
-        if retry_not_before is not None:
-            if target is not _S.RETRY_WAIT:
-                raise ValueError("retry_not_before is set only on entering retry_wait")
-            if retry_not_before < now:
-                raise ValueError("retry_not_before must not precede now")
-        if (
-            source is _S.RETRY_WAIT
-            and target is _S.PROVISIONING
-            and execution.retry_not_before is not None
-            and now < execution.retry_not_before
-        ):
-            raise InvalidTransitionError(
-                f"execution {execution.id} may not retry before "
-                f"{execution.retry_not_before.isoformat()}"
-            )
-        if source is _S.RETRY_WAIT and target is _S.PROVISIONING:
-            attempt += 1
-            if attempt > self._max_attempts:
-                raise RetryLimitExceededError(
-                    f"execution {execution.id} has used all {self._max_attempts} attempts"
-                )
+        _check_transition(execution, target, now=now, error=error)
+        attempt = self._attempt_after(execution, target, now=now, retry_not_before=retry_not_before)
 
         base, candidate = _revisions(execution, target, base_revision, candidate_revision)
+        source = execution.state
 
         updated = dataclasses.replace(
             execution,
@@ -260,8 +227,68 @@ class ExecutionStateMachine:
         )
         return updated, transition
 
+    def _attempt_after(
+        self,
+        execution: Execution,
+        target: ExecutionState,
+        *,
+        now: datetime,
+        retry_not_before: datetime | None,
+    ) -> int:
+        """The attempt counter after the transition; raises if retries are exhausted."""
+        if target is _S.RETRY_WAIT and execution.attempt >= self._max_attempts:
+            raise RetryLimitExceededError(
+                f"execution {execution.id} has used all {self._max_attempts} attempts"
+            )
+        _check_retry_not_before(target, now=now, retry_not_before=retry_not_before)
+        if execution.state is not _S.RETRY_WAIT or target is not _S.PROVISIONING:
+            return execution.attempt
+        _check_backoff_elapsed(execution, now)
+        attempt = execution.attempt + 1
+        if attempt > self._max_attempts:
+            raise RetryLimitExceededError(
+                f"execution {execution.id} has used all {self._max_attempts} attempts"
+            )
+        return attempt
 
-def _revisions(  # noqa: C901 - older than the size limit
+
+def _check_transition(
+    execution: Execution, target: ExecutionState, *, now: datetime, error: str | None
+) -> None:
+    """Refuse a transition that is not allowed, lacks its error, or goes back in time."""
+    source = execution.state
+    if not can_transition(source, target):
+        raise InvalidTransitionError(
+            f"execution {execution.id}: {source.value} -> {target.value} is not allowed"
+        )
+    if target in _REQUIRES_ERROR and not error:
+        raise ValueError(f"entering {target.value} requires an error description")
+    if now < execution.updated_at:
+        raise ValueError("now must not precede the execution's last update")
+
+
+def _check_retry_not_before(
+    target: ExecutionState, *, now: datetime, retry_not_before: datetime | None
+) -> None:
+    """``retry_not_before`` is given only on entering RETRY_WAIT, and not before ``now``."""
+    if retry_not_before is None:
+        return
+    if target is not _S.RETRY_WAIT:
+        raise ValueError("retry_not_before is set only on entering retry_wait")
+    if retry_not_before < now:
+        raise ValueError("retry_not_before must not precede now")
+
+
+def _check_backoff_elapsed(execution: Execution, now: datetime) -> None:
+    """ADR-0028: a retry may not start before the time recorded on entering RETRY_WAIT."""
+    if execution.retry_not_before is not None and now < execution.retry_not_before:
+        raise InvalidTransitionError(
+            f"execution {execution.id} may not retry before "
+            f"{execution.retry_not_before.isoformat()}"
+        )
+
+
+def _revisions(
     execution: Execution,
     target: ExecutionState,
     base_revision: str | None,
@@ -269,9 +296,27 @@ def _revisions(  # noqa: C901 - older than the size limit
 ) -> tuple[str | None, str | None]:
     """The revisions after the transition; ``ValueError`` if the rules are broken."""
     if execution.state is _S.RETRY_WAIT and target is _S.PROVISIONING:
-        if base_revision or candidate_revision:
-            raise ValueError("a new attempt starts without revisions")
-        return None, None  # a new attempt never inherits a candidate
+        return _new_attempt_revisions(base_revision, candidate_revision)
+    base, candidate = _set_revisions(execution, target, base_revision, candidate_revision)
+    _require_revisions_for(target, base, candidate)
+    return base, candidate
+
+
+def _new_attempt_revisions(
+    base_revision: str | None, candidate_revision: str | None
+) -> tuple[None, None]:
+    if base_revision or candidate_revision:
+        raise ValueError("a new attempt starts without revisions")
+    return None, None  # a new attempt never inherits a candidate
+
+
+def _set_revisions(
+    execution: Execution,
+    target: ExecutionState,
+    base_revision: str | None,
+    candidate_revision: str | None,
+) -> tuple[str | None, str | None]:
+    """Record the revisions given on this transition; each may be set only once."""
     base, candidate = execution.base_revision, execution.candidate_revision
     if base_revision is not None:
         if target is not _S.RUNNING_AGENT or base is not None:
@@ -281,11 +326,15 @@ def _revisions(  # noqa: C901 - older than the size limit
         if target is not _S.VERIFYING or candidate is not None:
             raise ValueError("candidate_revision is set once, on entering verifying")
         candidate = _revision(candidate_revision, "candidate_revision")
+    return base, candidate
+
+
+def _require_revisions_for(target: ExecutionState, base: str | None, candidate: str | None) -> None:
+    """VERIFYING and PUBLISHING need both revisions; RUNNING_AGENT needs the base."""
     if target in (_S.VERIFYING, _S.PUBLISHING) and (base is None or candidate is None):
         raise ValueError(f"entering {target.value} requires a base and a candidate revision")
     if target is _S.RUNNING_AGENT and base is None:
         raise ValueError("entering running_agent requires the base revision")
-    return base, candidate
 
 
 def _revision(value: str, name: str) -> str:

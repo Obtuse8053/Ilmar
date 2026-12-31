@@ -61,6 +61,8 @@ What stays in force:
   such a file another way, and to stop when a task needs one. This enforces
   nothing: review stays the protection against it. If it leaves no change, its
   summary is quoted on the task. HTML comments in notes on a task are defused.
+- 2026-12-31 (#256): ten older functions in six files are within the size limits. Ilmar
+  split them on its test copy; their behaviour is the same.
 - 2026-12-30 (#98): changes that Ilmar made on its test copy: a broken database is
   reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
