@@ -70,6 +70,7 @@ from ilmar.domain.gates import (
     GateRecord,
     GateRecorded,
     GateReviewed,
+    GateRevoked,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -1146,7 +1147,7 @@ def _raw_event_lines(conn: sqlite3.Connection) -> tuple[str, ...]:
     return tuple(_text(line) for (line,) in conn.execute("SELECT line FROM events ORDER BY seq"))
 
 
-def _event_rows(  # noqa: C901 - older than the size limit
+def _event_rows(
     conn: sqlite3.Connection,
     after_seq: int,
     limit: int | None,
@@ -1162,6 +1163,21 @@ def _event_rows(  # noqa: C901 - older than the size limit
         raise ValueError("limit must not be negative")
     if limit == 0 or not _has_events(conn):
         return []
+    built = _event_query(after_seq, limit, execution_id, types, instance_scoped)
+    if built is None:  # no event type can match
+        return []
+    query, values = built
+    return _decode_event_rows(conn, query, values)
+
+
+def _event_query(
+    after_seq: int,
+    limit: int | None,
+    execution_id: str | None,
+    types: Collection[EventType] | None,
+    instance_scoped: bool,
+) -> tuple[str, list[object]] | None:
+    """The SQL and its values for the event filters, or None when no type can match."""
     query = "SELECT seq, line FROM events WHERE seq > ?"
     values: list[object] = [after_seq]
     if execution_id is not None:  # the events_by_execution index
@@ -1172,14 +1188,18 @@ def _event_rows(  # noqa: C901 - older than the size limit
     if types is not None:
         wanted = sorted({t.value for t in types})
         if not wanted:
-            return []
+            return None
         query += f" AND type IN ({', '.join('?' * len(wanted))})"
         values.extend(wanted)
     query += " ORDER BY seq"
     if limit is not None:
         query += " LIMIT ?"
         values.append(limit)
-    found = []
+    return query, values
+
+
+def _decode_event_rows(conn: sqlite3.Connection, query: str, values: list[object]) -> list[Event]:
+    found: list[Event] = []
     for seq, line in conn.execute(query, values).fetchall():
         event = Event.from_json(_text(line))
         if event.seq != seq:
@@ -1673,7 +1693,7 @@ def _active_gate(conn: sqlite3.Connection, changes: Commit) -> GateRecord | Tria
     return None if mode is None else active_gate(_gate_records(conn), mode)
 
 
-def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext | None) -> None:  # noqa: C901 - older than the size limit
+def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext | None) -> None:
     gate = changes.gate
     if gate is None:
         return
@@ -1681,37 +1701,50 @@ def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext
         raise LedgerIntegrityError("this store cannot hold gate records yet")
     who = context.actor.ref or ""
     if isinstance(gate, TrialAuthorized | TrialRevoked):
-        if _version(conn) < TRIAL_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
-            raise LedgerIntegrityError("this store cannot hold trial authorizations yet")
-        if isinstance(gate, TrialAuthorized):
-            conn.execute(
-                "INSERT INTO trial_authorization (terms, authorized_at, authorized_by) "
-                "VALUES (?, ?, ?)",
-                (gate.terms.to_json(), _encode_time(gate.at), who),
-            )
-            return
+        _write_trial(conn, gate, who)
+    elif isinstance(gate, GateRecorded):
+        _record_gate(conn, gate, who)
+    elif isinstance(gate, GateReviewed):
+        _review_gate(conn, gate, who)
+    else:
+        _revoke_gate(conn, gate, who)
+
+
+def _write_trial(conn: sqlite3.Connection, gate: TrialAuthorized | TrialRevoked, who: str) -> None:
+    if _version(conn) < TRIAL_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store cannot hold trial authorizations yet")
+    if isinstance(gate, TrialAuthorized):
         conn.execute(
-            "UPDATE trial_authorization SET revoked_at = ?, revoked_by = ? "
-            "WHERE seq = (SELECT MAX(seq) FROM trial_authorization WHERE revoked_at IS NULL)",
-            (_encode_time(gate.at), who),
+            "INSERT INTO trial_authorization (terms, authorized_at, authorized_by) "
+            "VALUES (?, ?, ?)",
+            (gate.terms.to_json(), _encode_time(gate.at), who),
         )
         return
-    if isinstance(gate, GateRecorded):
-        conn.execute(
-            "INSERT INTO gate_record (mode, evidence, recorded_at, recorded_by) "
-            "VALUES (?, ?, ?, ?)",
-            (gate.evidence.mode, gate.evidence.to_json(), _encode_time(gate.at), who),
-        )
-        return
-    if isinstance(gate, GateReviewed):
-        if _version(conn) < REVIEW_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
-            raise LedgerIntegrityError("this store cannot hold gate reviews yet")
-        conn.execute(
-            "INSERT INTO gate_review (gate_seq, reviewed_at, reviewed_by) "
-            "SELECT seq, ?, ? FROM gate_record WHERE mode = ? AND revoked_at IS NULL",
-            (_encode_time(gate.at), who, gate.mode),
-        )
-        return
+    conn.execute(
+        "UPDATE trial_authorization SET revoked_at = ?, revoked_by = ? "
+        "WHERE seq = (SELECT MAX(seq) FROM trial_authorization WHERE revoked_at IS NULL)",
+        (_encode_time(gate.at), who),
+    )
+
+
+def _record_gate(conn: sqlite3.Connection, gate: GateRecorded, who: str) -> None:
+    conn.execute(
+        "INSERT INTO gate_record (mode, evidence, recorded_at, recorded_by) VALUES (?, ?, ?, ?)",
+        (gate.evidence.mode, gate.evidence.to_json(), _encode_time(gate.at), who),
+    )
+
+
+def _review_gate(conn: sqlite3.Connection, gate: GateReviewed, who: str) -> None:
+    if _version(conn) < REVIEW_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store cannot hold gate reviews yet")
+    conn.execute(
+        "INSERT INTO gate_review (gate_seq, reviewed_at, reviewed_by) "
+        "SELECT seq, ?, ? FROM gate_record WHERE mode = ? AND revoked_at IS NULL",
+        (_encode_time(gate.at), who, gate.mode),
+    )
+
+
+def _revoke_gate(conn: sqlite3.Connection, gate: GateRevoked, who: str) -> None:
     conn.execute(
         "UPDATE gate_record SET revoked_at = ?, revoked_by = ? "
         "WHERE mode = ? AND revoked_at IS NULL",
