@@ -40,6 +40,7 @@ from typing import TextIO, cast
 from ilmar.adapters.registry import event_reader, store_writer
 from ilmar.config import IlmarConfig, load_config
 from ilmar.core import blocked
+from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
 from ilmar.domain.errors import (
     ConcurrencyConflictError,
@@ -48,6 +49,7 @@ from ilmar.domain.errors import (
     LedgerIntegrityError,
 )
 from ilmar.domain.events import Actor, ActorKind
+from ilmar.domain.execution import Execution
 from ilmar.ports.execution_store import ExecutionStore
 
 OK, NOT_FOUND, CONFIGURATION = 0, 1, 3
@@ -75,7 +77,7 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
         )
 
 
-def run(  # noqa: C901 - older than the size limit
+def run(
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,
@@ -102,48 +104,80 @@ def run(  # noqa: C901 - older than the size limit
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = cast(ExecutionStore, open_store())  # the execution_store port, checked by plan
     try:
-        try:
-            ownership = Ownership.take(
-                layout=layout, store=store, instance_id=config.instance_id, now=now()
-            )
-        except (FencingError, OSError) as exc:
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
-            return CONFIGURATION
-        with ownership:
-            try:
-                execution = blocked.find(store, args.task)
-            except blocked.BlockedError as exc:
-                print(f"error: {exc}", file=err)
-                return NOT_FOUND
-            try:
-                commit, context = blocked.resolve(
-                    store, execution, args.action, fence=ownership.fence, now=now(),
-                    instance=config.instance_id, actor=actor,
-                )  # fmt: skip
-            except blocked.BlockedError as exc:
-                print(f"error: {exc}", file=err)
-                return NOT_FOUND
-            try:
-                store.commit(ownership.fence, commit, context=context)
-            except (ConcurrencyConflictError, LedgerIntegrityError) as exc:
-                print(f"error: {exc}", file=err)
-                return CONFIGURATION
-            task = f"{execution.task.provider}:{execution.task.key}"
-            done = (
-                "may be picked again"
-                if args.action == "release"
-                else "stays out of Ilmar's backlog"
-            )
-            print(
-                f"{args.action}d {task} ({execution.id}): its claim is released at the next "
-                f"'ilmar run', then the task {done}",
-                file=out,
-            )
-            return OK
+        return _own_and_resolve(store, layout, config, args, actor, out=out, err=err, now=now)
     finally:
-        close = getattr(store, "close", None)
-        if callable(close):
-            close()
+        _close(store)
+
+
+def _own_and_resolve(
+    store: ExecutionStore,
+    layout: WorkspaceLayout,
+    config: IlmarConfig,
+    args: argparse.Namespace,
+    actor: Actor,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+) -> int:
+    try:
+        ownership = Ownership.take(
+            layout=layout, store=store, instance_id=config.instance_id, now=now()
+        )
+    except (FencingError, OSError) as exc:
+        print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
+        return CONFIGURATION
+    with ownership:
+        return _resolve_and_commit(store, ownership, config, args, actor, out=out, err=err, now=now)
+
+
+def _resolve_and_commit(
+    store: ExecutionStore,
+    ownership: Ownership,
+    config: IlmarConfig,
+    args: argparse.Namespace,
+    actor: Actor,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+) -> int:
+    try:
+        execution = blocked.find(store, args.task)
+    except blocked.BlockedError as exc:
+        print(f"error: {exc}", file=err)
+        return NOT_FOUND
+    try:
+        commit, context = blocked.resolve(
+            store, execution, args.action, fence=ownership.fence, now=now(),
+            instance=config.instance_id, actor=actor,
+        )  # fmt: skip
+    except blocked.BlockedError as exc:
+        print(f"error: {exc}", file=err)
+        return NOT_FOUND
+    try:
+        store.commit(ownership.fence, commit, context=context)
+    except (ConcurrencyConflictError, LedgerIntegrityError) as exc:
+        print(f"error: {exc}", file=err)
+        return CONFIGURATION
+    _report(execution, args.action, out=out)
+    return OK
+
+
+def _report(execution: Execution, action: str, *, out: TextIO) -> None:
+    task = f"{execution.task.provider}:{execution.task.key}"
+    done = "may be picked again" if action == "release" else "stays out of Ilmar's backlog"
+    print(
+        f"{action}d {task} ({execution.id}): its claim is released at the next "
+        f"'ilmar run', then the task {done}",
+        file=out,
+    )
+
+
+def _close(store: ExecutionStore) -> None:
+    close = getattr(store, "close", None)
+    if callable(close):
+        close()
 
 
 def _list(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
