@@ -39,6 +39,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TextIO, cast
@@ -183,7 +184,16 @@ def _hours(text: str) -> float:
     return float(text[:-1])
 
 
-def run(  # noqa: C901, PLR0915 - older than the size limit
+@dataclass(frozen=True)
+class _Outcome:
+    """What the owned part of ``run`` leaves: an exit code to return as it is, or else the
+    record that ``review`` showed (the one it extends), to print after the commit."""
+
+    exit_code: int | None = None
+    reviewed: GateRecord | None = None
+
+
+def run(
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,
@@ -205,35 +215,9 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
         print(f"error: --as: {exc}", file=err)
         return CONFIGURATION
     at = now()
-    gate: GateChange
-    if args.gate_command in ("trial", "rehearsal"):
-        try:
-            terms = _terms(args, config, at)
-        except ValueError as exc:
-            print(f"error: {exc}", file=err)
-            return CONFIGURATION
-        gate = TrialAuthorized(terms, at)
-    elif args.gate_command == "end-trial":
-        gate = TrialRevoked(at)
-    elif args.gate_command == "record":
-        try:
-            evidence = _evidence(args, root=checkout or Path.cwd())
-        except ValueError as exc:
-            print(f"error: {exc}", file=err)
-            return CONFIGURATION
-        expected = config.autonomy.repository_id
-        if expected is not None and expected != evidence.repository_id:
-            print(f"error: --repository-id {evidence.repository_id} is not the configured "
-                  f"[autonomy] repository_id {expected}", file=err)  # fmt: skip
-            return CONFIGURATION
-        if evidence.mode == AUTONOMOUS and expected is None:
-            print("error: an autonomous gate record needs [autonomy] repository_id", file=err)
-            return CONFIGURATION
-        gate = GateRecorded(evidence, at)
-    elif args.gate_command == "review":
-        gate = GateReviewed(AUTONOMOUS, at)
-    else:
-        gate = GateRevoked(args.mode, at)
+    gate = _gate_change(args, config, at, checkout=checkout, err=err)
+    if gate is None:
+        return CONFIGURATION
     try:
         layout, open_store = store_writer(config)
     except ConfigError as exc:
@@ -242,52 +226,144 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = cast(ExecutionStore, open_store())
     try:
-        try:
-            ownership = Ownership.take(
-                layout=layout, store=store, instance_id=config.instance_id, now=at
-            )
-        except InstanceLockedError as exc:
-            if isinstance(gate, TrialRevoked):  # ADR-0047: ask the running loop instead
-                return _request_end_trial(config, layout, args.actor, at, out=out, err=err)
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
-            return CONFIGURATION
-        except (FencingError, OSError) as exc:
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
-            return CONFIGURATION
-        with ownership:
-            if isinstance(gate, GateRecorded):
-                blocker = gate_review.record_blocker(store, gate.evidence)
-                if blocker is not None:
-                    print(f"error: {blocker}", file=err)
-                    return CONFIGURATION
-            reviewed = (
-                active_gate(store.gate_records(), AUTONOMOUS)
-                if isinstance(gate, GateReviewed)
-                else None
-            )
-            if reviewed is not None:
-                _print_activity(gate_review.activity(store, reviewed), reviewed, out=out)
-            context = EventContext(
-                at=at, instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
-            )
-            try:
-                store.commit(ownership.fence, Commit(gate=gate), context=context)
-            except LedgerIntegrityError as exc:
-                print(f"error: {exc}", file=err)
-                return CONFIGURATION
+        outcome = _commit_owned(config, store, layout, gate, actor, args, at, out=out, err=err)
     finally:
         close = getattr(store, "close", None)
         if callable(close):
             close()
+    if outcome.exit_code is not None:
+        return outcome.exit_code
+    _print_result(gate, args, outcome.reviewed, at, out=out)
+    return OK
+
+
+def _gate_change(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    at: datetime,
+    *,
+    checkout: Path | None,
+    err: TextIO,
+) -> GateChange | None:
+    """The change the command asks for, or None once the refusal has been printed."""
+    if args.gate_command in ("trial", "rehearsal"):
+        try:
+            terms = _terms(args, config, at)
+        except ValueError as exc:
+            print(f"error: {exc}", file=err)
+            return None
+        return TrialAuthorized(terms, at)
+    if args.gate_command == "end-trial":
+        return TrialRevoked(at)
+    if args.gate_command == "record":
+        return _recorded_gate(args, config, at, checkout=checkout, err=err)
+    if args.gate_command == "review":
+        return GateReviewed(AUTONOMOUS, at)
+    return GateRevoked(args.mode, at)
+
+
+def _recorded_gate(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    at: datetime,
+    *,
+    checkout: Path | None,
+    err: TextIO,
+) -> GateRecorded | None:
+    """The gate record for ``record``, checked against the configured repository."""
+    try:
+        evidence = _evidence(args, root=checkout or Path.cwd())
+    except ValueError as exc:
+        print(f"error: {exc}", file=err)
+        return None
+    expected = config.autonomy.repository_id
+    if expected is not None and expected != evidence.repository_id:
+        print(f"error: --repository-id {evidence.repository_id} is not the configured "
+              f"[autonomy] repository_id {expected}", file=err)  # fmt: skip
+        return None
+    if evidence.mode == AUTONOMOUS and expected is None:
+        print("error: an autonomous gate record needs [autonomy] repository_id", file=err)
+        return None
+    return GateRecorded(evidence, at)
+
+
+def _commit_owned(
+    config: IlmarConfig,
+    store: ExecutionStore,
+    layout: WorkspaceLayout,
+    gate: GateChange,
+    actor: Actor,
+    args: argparse.Namespace,
+    at: datetime,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> _Outcome:
+    """Takes the instance, then commits the change while it is owned."""
+    try:
+        ownership = Ownership.take(
+            layout=layout, store=store, instance_id=config.instance_id, now=at
+        )
+    except InstanceLockedError as exc:
+        if isinstance(gate, TrialRevoked):  # ADR-0047: ask the running loop instead
+            code = _request_end_trial(config, layout, args.actor, at, out=out, err=err)
+            return _Outcome(exit_code=code)
+        return _Outcome(exit_code=_report_not_owned(exc, err))
+    except (FencingError, OSError) as exc:
+        return _Outcome(exit_code=_report_not_owned(exc, err))
+    with ownership:
+        return _commit_with_fence(store, ownership, config, gate, actor, at, out=out, err=err)
+
+
+def _report_not_owned(exc: Exception, err: TextIO) -> int:
+    print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
+    return CONFIGURATION
+
+
+def _commit_with_fence(
+    store: ExecutionStore,
+    ownership: Ownership,
+    config: IlmarConfig,
+    gate: GateChange,
+    actor: Actor,
+    at: datetime,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> _Outcome:
+    """The checks that need the instance owned, then the commit itself."""
+    if isinstance(gate, GateRecorded):
+        blocker = gate_review.record_blocker(store, gate.evidence)
+        if blocker is not None:
+            print(f"error: {blocker}", file=err)
+            return _Outcome(exit_code=CONFIGURATION)
+    reviewed = (
+        active_gate(store.gate_records(), AUTONOMOUS) if isinstance(gate, GateReviewed) else None
+    )
+    if reviewed is not None:
+        _print_activity(gate_review.activity(store, reviewed), reviewed, out=out)
+    context = EventContext(
+        at=at, instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
+    )
+    try:
+        store.commit(ownership.fence, Commit(gate=gate), context=context)
+    except LedgerIntegrityError as exc:
+        print(f"error: {exc}", file=err)
+        return _Outcome(exit_code=CONFIGURATION)
+    return _Outcome(reviewed=reviewed)
+
+
+def _print_result(
+    gate: GateChange,
+    args: argparse.Namespace,
+    reviewed: GateRecord | None,
+    at: datetime,
+    *,
+    out: TextIO,
+) -> None:
+    """What the person who ran the command is told once the change is committed."""
     if isinstance(gate, TrialAuthorized):
-        t = gate.terms
-        what = "trial" if t.rehearsal is None else "Gate 2 rehearsal"
-        print(f"authorized: {what} for repository {t.repository_id} ({t.repository}), agent "
-              f"{t.agent_version}, at most {t.max_executions} execution(s) and "
-              f"{t.max_spend_micros / 1_000_000:.2f} USD, until {t.expires_at.isoformat()}, "
-              f"{_rehearsal_text(t)}by {args.actor}. Only `ilmar run --loop --trial` "
-              "accepts it; it is not a gate record and authorizes nothing else.",
-              file=out)  # fmt: skip
+        _print_authorized(gate.terms, args.actor, out=out)
     elif isinstance(gate, TrialRevoked):
         print("revoked: the trial authorization (no loop was running)", file=out)
     elif isinstance(gate, GateRecorded):
@@ -299,14 +375,23 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
             print(f"It holds until {_day(GateRecord(0, gate.evidence, at, args.actor))}, unless "
                   "you review it before (ilmar gate review).", file=out)  # fmt: skip
     elif isinstance(gate, GateReviewed):
-        extended = GateRecord(0, reviewed.evidence, at, args.actor) if reviewed else None
-        if extended is not None:
+        if reviewed:
+            extended = GateRecord(0, reviewed.evidence, at, args.actor)
             print(f"reviewed by {args.actor}: the autonomous gate record now holds until "
                   f"{_day(extended)}", file=out)  # fmt: skip
     else:
         print(f"revoked: the {args.mode} gate record; the mode is off at the next check",
               file=out)  # fmt: skip
-    return OK
+
+
+def _print_authorized(t: TrialTerms, actor: str, *, out: TextIO) -> None:
+    what = "trial" if t.rehearsal is None else "Gate 2 rehearsal"
+    print(f"authorized: {what} for repository {t.repository_id} ({t.repository}), agent "
+          f"{t.agent_version}, at most {t.max_executions} execution(s) and "
+          f"{t.max_spend_micros / 1_000_000:.2f} USD, until {t.expires_at.isoformat()}, "
+          f"{_rehearsal_text(t)}by {actor}. Only `ilmar run --loop --trial` "
+          "accepts it; it is not a gate record and authorizes nothing else.",
+          file=out)  # fmt: skip
 
 
 def _day(record: GateRecord) -> str:
@@ -404,7 +489,7 @@ def _evidence(args: argparse.Namespace, *, root: Path) -> GateEvidence:
     )  # fmt: skip
 
 
-def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> TrialTerms:  # noqa: C901 - older than the size limit
+def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> TrialTerms:
     """The trial's terms, checked against the configuration (ADR-0041)."""
     if config.autonomy.mode != "supervised":
         raise ValueError('a trial needs [autonomy] mode = "supervised" (all of Mode 1\'s rules)')
@@ -416,32 +501,47 @@ def _terms(args: argparse.Namespace, config: IlmarConfig, at: datetime) -> Trial
     if not (math.isfinite(args.max_spend_usd) and math.isfinite(args.hours)):
         raise ValueError("--max-spend-usd and --hours must be finite")
     spend = math.ceil(args.max_spend_usd * 1_000_000)
-    if spend > config.budget.provider_cap_attested_micros:
-        raise ValueError("--max-spend-usd may not exceed the attested provider cap")
-    if spend < config.budget.limits.reserve_micros:
-        raise ValueError("--max-spend-usd is below one attempt's reservation")
+    _check_spend(
+        spend, config.budget.provider_cap_attested_micros, config.budget.limits.reserve_micros
+    )
     rehearsing = args.gate_command == "rehearsal"
-    if not 0 < args.hours <= TRIAL_MAX_DURATION.total_seconds() / 3600:
-        flag = "--expires-in" if rehearsing else "--hours"
-        raise ValueError(f"{flag} must be more than 0 and at most 72")
-    rehearsal = None
-    if rehearsing:
-        if not math.isfinite(args.workspace_cap_usd):
-            raise ValueError("--workspace-cap-usd must be finite")
-        cap = round(args.workspace_cap_usd * 1_000_000)
-        if cap > config.budget.provider_cap_attested_micros:
-            raise ValueError(
-                "--workspace-cap-usd may not exceed [budget] provider_cap_attested_usd"
-            )
-        if spend > cap:
-            raise ValueError("--max-spend-usd may not exceed --workspace-cap-usd")
-        rehearsal = RehearsalTerms(args.max_restarts, cap, args.supervisor)
+    _check_hours(args.hours, rehearsing)
+    rehearsal = (
+        _rehearsal_terms(args, config.budget.provider_cap_attested_micros, spend)
+        if rehearsing
+        else None
+    )
     return TrialTerms(
         repository_id=args.repository_id, repository=args.repository,
         agent_version=args.agent_version, max_executions=args.max_executions,
         max_spend_micros=spend, starts_at=at, expires_at=at + timedelta(hours=args.hours),
         purpose=args.authorization if rehearsing else args.purpose, rehearsal=rehearsal,
     )  # fmt: skip
+
+
+def _check_spend(spend: int, attested: int, reserve: int) -> None:
+    if spend > attested:
+        raise ValueError("--max-spend-usd may not exceed the attested provider cap")
+    if spend < reserve:
+        raise ValueError("--max-spend-usd is below one attempt's reservation")
+
+
+def _check_hours(hours: float, rehearsing: bool) -> None:
+    if not 0 < hours <= TRIAL_MAX_DURATION.total_seconds() / 3600:
+        flag = "--expires-in" if rehearsing else "--hours"
+        raise ValueError(f"{flag} must be more than 0 and at most 72")
+
+
+def _rehearsal_terms(args: argparse.Namespace, attested: int, spend: int) -> RehearsalTerms:
+    """A rehearsal's workspace cap and restarts, checked against the spend (ADR-0041)."""
+    if not math.isfinite(args.workspace_cap_usd):
+        raise ValueError("--workspace-cap-usd must be finite")
+    cap = round(args.workspace_cap_usd * 1_000_000)
+    if cap > attested:
+        raise ValueError("--workspace-cap-usd may not exceed [budget] provider_cap_attested_usd")
+    if spend > cap:
+        raise ValueError("--max-spend-usd may not exceed --workspace-cap-usd")
+    return RehearsalTerms(args.max_restarts, cap, args.supervisor)
 
 
 def _rehearsal_text(terms: TrialTerms) -> str:
