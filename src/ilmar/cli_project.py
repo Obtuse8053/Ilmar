@@ -38,6 +38,7 @@ from ilmar.core.project_setup import (
     Choices,
     Findings,
     Package,
+    Recipe,
     fingerprint,
     image_files,
     inspect_checkout,
@@ -160,16 +161,10 @@ def run(
 # -- prepare --------------------------------------------------------------------------
 
 
-def _prepare(  # noqa: C901, PLR0915 - older than the size limit
+def _prepare(
     args: argparse.Namespace, *, out: TextIO, at: datetime, images: Images, sandbox: Sandbox | None
 ) -> int:
-    template_path = Path(args.like)
-    load_config(template_path)  # refused here if it does not hold on its own
-    template = tomllib.loads(template_path.read_text(encoding="utf-8"))
-    runtime_options = template["adapters"]["container_runtime"].get("options", {})
-    if "gateway_policy" in runtime_options:  # relative to the template's own directory
-        policy_file = template_path.resolve().parent / str(runtime_options["gateway_policy"])
-        runtime_options["gateway_policy"] = str(policy_file)
+    template = _template(Path(args.like))
     instance = args.instance or _instance(args.repository)
     state = Path(args.state_dir or Path.home() / ".local/state" / f"ilmar-{instance}")
     choices = Choices(args.repository, instance, state, args.daily_usd, args.monthly_usd,
@@ -179,27 +174,15 @@ def _prepare(  # noqa: C901, PLR0915 - older than the size limit
     checkout = Path(args.checkout).resolve()
     findings = inspect_checkout(checkout)
     recipe = findings.recipe
-    asked = [Package.parse(text) for text in args.package]
-    named = {p.name for p in asked}
-    packages = (*(p for p in findings.packages if p.name not in named), *asked)
+    packages = _packages(args.package, findings)
 
     directory = Path(args.out).resolve()
     if directory == checkout or checkout in directory.parents:
         raise ConfigError("--out must be outside the checkout")
-
-    def configured(images: Mapping[str, str]) -> tuple[str, IlmarConfig]:
-        text = render_toml(project_config(template, choices, recipe, check_image=images["check"],
-                                          agent_image=images["agent"]))  # fmt: skip
-        parsed = parse_config(tomllib.loads(text), base_dir=directory)
-        plan(parsed)  # every adapter's options, as `ilmar config validate` checks them
-        return text, parsed
-
-    configured({"check": recipe.base_image, "agent": recipe.base_image})  # before the slow part
+    placeholders = {"check": recipe.base_image, "agent": recipe.base_image}
+    _configure(template, choices, recipe, directory, placeholders)  # before the slow part
     directory.mkdir(mode=0o700)  # refused if it exists: a proposal is never overwritten
-    stamp = at.strftime("%Y%m%d%H%M%S")
-    tags = {
-        role: f"localhost/ilmar-project-{instance}-{role}:{stamp}" for role in ("check", "agent")
-    }
+    tags = _tags(instance, at)
     try:
         # What `discard` needs is on disk before anything is built.
         fetched = images.find(recipe.base_image) is None
@@ -207,10 +190,7 @@ def _prepare(  # noqa: C901, PLR0915 - older than the size limit
             "schema": SCHEMA, "complete": False, "tags": tags,
             "base_image": recipe.base_image, "base_fetched": fetched,
         })  # fmt: skip
-        agent_base = str(template["adapters"]["agent_runner"].get("options", {}).get("image", ""))
-        base = images.find(agent_base)
-        if base is None:
-            raise ConfigError(f"the template's agent image is not on this machine: {agent_base}")
+        base = _agent_base(template, images)
         print(f"Found: {recipe.title}. Building two images; this can take some minutes.", file=out)
         if fetched:
             images.pull(recipe.base_image)
@@ -218,15 +198,11 @@ def _prepare(  # noqa: C901, PLR0915 - older than the size limit
         built = {"check": images.build(tags["check"], check_files)}
         built["agent"] = images.build(tags["agent"], agent_files)
         pinned = {role: f"{tags[role].rpartition(':')[0]}@{built[role].digest}" for role in built}
-        text, parsed = configured(pinned)
+        text, parsed = _configure(template, choices, recipe, directory, pinned)
         policy = parsed.verification
         assert policy is not None  # noqa: S101 - project_config always writes one
         print("Trying them in the sandbox, without a network, a model or a key.", file=out)
-        work = directory / "work"
-        sandbox = sandbox or _podman_sandbox(work, instance)
-        version = parsed.adapters["agent_runner"].options.get("expected_version")
-        trial = _trial(work, sandbox, policy, findings, checkout, pinned, version)
-        shutil.rmtree(work, ignore_errors=True)
+        trial = _try(directory, instance, sandbox, policy, parsed, findings, checkout, pinned)
         proposal = {
             "schema": SCHEMA, "complete": True, "created": at.isoformat(),
             "repository": choices.repository, "instance": instance, "toolchain": recipe.title,
@@ -245,6 +221,70 @@ def _prepare(  # noqa: C901, PLR0915 - older than the size limit
         raise
     _summary(proposal, out)
     return OK if _passed(proposal) else TRIAL_FAILED
+
+
+def _template(path: Path) -> dict[str, Any]:
+    load_config(path)  # refused here if it does not hold on its own
+    template: dict[str, Any] = tomllib.loads(path.read_text(encoding="utf-8"))
+    runtime_options = template["adapters"]["container_runtime"].get("options", {})
+    if "gateway_policy" in runtime_options:  # relative to the template's own directory
+        policy_file = path.resolve().parent / str(runtime_options["gateway_policy"])
+        runtime_options["gateway_policy"] = str(policy_file)
+    return template
+
+
+def _packages(requested: Sequence[str], findings: Findings) -> tuple[Package, ...]:
+    """The packages found in the checkout, except those asked for by name, then the asked ones."""
+    asked = [Package.parse(text) for text in requested]
+    named = {p.name for p in asked}
+    return (*(p for p in findings.packages if p.name not in named), *asked)
+
+
+def _tags(instance: str, at: datetime) -> dict[str, str]:
+    stamp = at.strftime("%Y%m%d%H%M%S")
+    return {
+        role: f"localhost/ilmar-project-{instance}-{role}:{stamp}" for role in ("check", "agent")
+    }
+
+
+def _agent_base(template: Mapping[str, Any], images: Images) -> Image:
+    agent_base = str(template["adapters"]["agent_runner"].get("options", {}).get("image", ""))
+    base = images.find(agent_base)
+    if base is None:
+        raise ConfigError(f"the template's agent image is not on this machine: {agent_base}")
+    return base
+
+
+def _configure(
+    template: Mapping[str, Any],
+    choices: Choices,
+    recipe: Recipe,
+    directory: Path,
+    images: Mapping[str, str],
+) -> tuple[str, IlmarConfig]:
+    text = render_toml(project_config(template, choices, recipe, check_image=images["check"],
+                                      agent_image=images["agent"]))  # fmt: skip
+    parsed = parse_config(tomllib.loads(text), base_dir=directory)
+    plan(parsed)  # every adapter's options, as `ilmar config validate` checks them
+    return text, parsed
+
+
+def _try(
+    directory: Path,
+    instance: str,
+    sandbox: Sandbox | None,
+    policy: VerificationPolicy,
+    parsed: IlmarConfig,
+    findings: Findings,
+    checkout: Path,
+    images: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    work = directory / "work"
+    sandbox = sandbox or _podman_sandbox(work, instance)
+    version = parsed.adapters["agent_runner"].options.get("expected_version")
+    trial = _trial(work, sandbox, policy, findings, checkout, images, version)
+    shutil.rmtree(work, ignore_errors=True)
+    return trial
 
 
 def _instance(repository: str) -> str:
