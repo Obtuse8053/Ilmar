@@ -571,6 +571,7 @@ def _check_scope(changes: Commit, execution_id: str) -> None:
     owners |= {r.execution_id for r in changes.resources}
     owners |= {execution for execution, _ in changes.expected}
     owners |= {str(event.execution) for event in changes.extra_events}
+    owners |= {cost.execution_id for cost in changes.final_costs}
     foreign = sorted(owners - {execution_id})
     if foreign:
         raise LedgerIntegrityError(
@@ -603,6 +604,7 @@ def _with(changes: Commit, operation: Operation) -> Commit:
         resources=changes.resources,
         reasons=changes.reasons,
         extra_events=changes.extra_events,
+        final_costs=changes.final_costs,
     )
 
 

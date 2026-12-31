@@ -1418,4 +1418,5 @@ def _merge(first: Commit, second: Commit) -> Commit:
         expected=first.expected + second.expected,
         reasons={**first.reasons, **second.reasons},
         extra_events=first.extra_events + second.extra_events,
+        final_costs=first.final_costs + second.final_costs,
     )
