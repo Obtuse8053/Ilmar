@@ -133,7 +133,8 @@ timeout_seconds = 1200
 # monthly allowances (UTC). Reservations are accounting, not a cost limit: the
 # provider's workspace spend limit is the hard limit, attested here. When an
 # allowance is used up, Ilmar suspends new work (exit 78) until
-# `ilmar resume --as <name>` finds room again; nothing is ever refunded.
+# `ilmar resume --as <name>` finds room again; nothing is ever refunded. In
+# "autonomous" mode a used-up daily allowance is only a wait until midnight UTC.
 #
 # [budget]
 # daily_usd = 20
