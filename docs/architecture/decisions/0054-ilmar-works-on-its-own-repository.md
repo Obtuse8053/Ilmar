@@ -3,7 +3,7 @@
 - Status: Proposed (2026-12-31)
 - Date: 2026-12-31
 - Sources: none external · Findings: none (a design decision, not a research finding)
-- Issues: #98 (Gate 3), #19
+- Issues: #98 (Gate 3), #19, #111 (gateway)
 - Builds on ADR-0030, ADR-0050 and ADR-0053.
 - Amends, once accepted: ADR-0030 §5 and ADR-0050 §2, which refuse Ilmar's own
   repository, and ADR-0013 (one more condition for a task).
@@ -63,6 +63,8 @@ maintainer writes it as a new issue.
 - Its own repository without `self_repository = true`, in every mode. Today `manual` mode
   accepts that, and Ilmar's own protected paths would then be missing.
 - Its own repository without the list of section 3, in every mode.
+- Its own repository without the model gateway, in every mode. #111 asks for the gateway
+  before self-hosting, and `manual` mode can run without it.
 - `supervised` mode, trials and rehearsals on its own repository, and every fork of it,
   as today.
 
@@ -83,7 +85,8 @@ gate stops Ilmar. None of them needs an approval.
 ## Consequences
 
 - Good: after five pull requests, a person decides only about what the rule holds back.
-- Good: little to build: one check on the author, and three refusals made narrower.
+- Good: little to build: one check on the author, three refusals made narrower, and three
+  new conditions for `manual` mode.
 - Bad: a mistake that no test covers can land in the real `main` and be installed. The
   installer undoes a version that does not start, not one that works wrongly.
 - Bad: five attended tasks show little about harder work, as Gate 3's own evidence says.

@@ -42,6 +42,8 @@ What stays in force:
 - Ilmar runs unattended only where its gates are recorded: today, the disposable test
   repository. Its own repository is refused in `supervised` and `autonomous` mode.
 - Merging without a person is off in Ilmar's own repository (`operations/merging.md`).
+- The model gateway (#111) is required for unattended operation, untrusted repositories
+  and self-hosting.
 - `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
 - The candidate secret scan (#110) stays on.
 
