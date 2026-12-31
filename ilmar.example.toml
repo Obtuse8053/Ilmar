@@ -100,8 +100,9 @@ memory_mb = 4096
 extra_protected_paths = ["docs/architecture/decisions/"]
 # Safety controls (ADR-0031): a candidate touching one is never pushed and its
 # task stays claimed and blocked for a maintainer. CI configuration,
-# .gitattributes and .gitmodules are always protected. self_repository protects
-# Ilmar's own safety-control code too. Ilmar's own repository as the target needs it,
+# .gitattributes and .gitmodules are always protected. self_repository adds Ilmar's
+# own safety-control code to the protected paths: a change to it becomes a pull request
+# that never merges by rule (ADR-0053). Ilmar's own repository as the target needs it,
 # with task_authors and the model gateway (ADR-0054).
 # Additions only; nothing removes a built-in entry.
 # self_repository = false

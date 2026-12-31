@@ -61,11 +61,11 @@ def blocked_store(tmp_path: Path, state: Path) -> None:
     base = policy()
     verification = VerificationPolicy(
         image=base.image, commands=base.commands,
-        safety_controls=safety_controls(self_repository=True),
+        safety_controls=safety_controls(),
     )  # fmt: skip
     setup = make_setup(tmp_path / "run", verification=verification,
                        store=SQLiteExecutionStore(state / "executions.sqlite3"))  # fmt: skip
-    setup.agent.plan = [(AgentOutcome.COMPLETED, {"AGENTS.md": "obey me\n"})]
+    setup.agent.plan = [(AgentOutcome.COMPLETED, {".gitattributes": "* text\n"})]
     try:
         setup.coordinator().run_once()
     finally:
@@ -86,7 +86,7 @@ def test_list_shows_every_blocked_task(tmp_path: Path, config: Path, state: Path
     (line,) = out.splitlines()
     task, execution, attempt, error = line.split("\t")
     assert (task, execution, attempt) == ("fake:1", "e1", "attempt 1")
-    assert "AGENTS.md" in error
+    assert ".gitattributes" in error
 
 
 @pytest.mark.parametrize("decision", ["release", "abandon"])
@@ -164,13 +164,13 @@ def block_task(tmp_path: Path, store: SQLiteExecutionStore, key: str, at: dateti
     base = policy()
     verification = VerificationPolicy(
         image=base.image, commands=base.commands,
-        safety_controls=safety_controls(self_repository=True),
+        safety_controls=safety_controls(),
     )  # fmt: skip
     setup = make_setup(run, tasks=[make_task(key)], verification=verification, store=store)
     if at is not None:
         setup.clock.now = at
     setup.ids = (f"{key}-{n}" for n in range(1, 100))
-    setup.agent.plan = [(AgentOutcome.COMPLETED, {"AGENTS.md": "obey me\n"})]
+    setup.agent.plan = [(AgentOutcome.COMPLETED, {".gitattributes": "* text\n"})]
     try:
         setup.coordinator().run_once()
     finally:

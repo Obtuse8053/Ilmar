@@ -213,7 +213,7 @@ def test_every_listed_path_exists_and_waits(github: GitHub, entry: str) -> None:
     """A listed file that moved would otherwise drop off the list unnoticed."""
     assert (ROOT / entry).is_dir() if entry.endswith("/") else (ROOT / entry).is_file()
     path = f"{entry}new" if entry.endswith("/") else entry
-    github.files = [changed(path)]
+    github.files = [changed(path, "added", deletions=0)]
     assert github.reasons() == [f"listed paths: `{path}`"]
 
 
@@ -225,7 +225,8 @@ def test_agent_instructions_are_listed_at_any_depth(path: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["ruff.toml", "tests/.ruff.toml", "mypy.ini", "src/pyproject.toml"]
+    "path",
+    ["ruff.toml", "tests/.ruff.toml", "mypy.ini", "src/pyproject.toml", "tests/unit/conftest.py"],
 )
 def test_the_settings_of_the_checks_are_listed_at_any_depth(path: str) -> None:
     assert is_listed(path)

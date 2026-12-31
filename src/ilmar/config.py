@@ -35,6 +35,7 @@ from typing import Any
 from ilmar.domain.budget import BudgetLimits, usd_to_micros
 from ilmar.domain.errors import ConfigError
 from ilmar.domain.gates import ILMAR_REPOSITORY_ID
+from ilmar.domain.safety_controls import ILMAR_REPOSITORY as ILMAR_PROTECTED_PATHS
 from ilmar.domain.safety_controls import safety_controls
 from ilmar.domain.verification import (
     DEFAULT_CHECK_INFLUENCING_PATHS,
@@ -421,9 +422,7 @@ def _check_own_repository(config: IlmarConfig) -> None:
     ):
         raise ConfigError(f"{where}: [autonomy] repository_id and the adapters name another one")
     policy = config.verification
-    if policy is None or not set(safety_controls(self_repository=True)) <= set(
-        policy.safety_controls
-    ):
+    if policy is None or not set(ILMAR_PROTECTED_PATHS) <= set(policy.protected_paths):
         raise ConfigError(f"{where} needs [verification] self_repository = true (ADR-0054)")
     tasks = config.adapters.get("task_provider")
     if tasks is None or not tasks.options.get("task_authors"):
@@ -546,15 +545,14 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
         return VerificationPolicy(
             image=image,
             commands=tuple(commands),
-            protected_paths=DEFAULT_PROTECTED_PATHS + _patterns(raw, "extra_protected_paths"),
+            protected_paths=DEFAULT_PROTECTED_PATHS
+            + (ILMAR_PROTECTED_PATHS if self_repository else ())
+            + _patterns(raw, "extra_protected_paths"),
             check_influencing_paths=DEFAULT_CHECK_INFLUENCING_PATHS
             + _patterns(raw, "extra_check_influencing_paths"),
             ci_config_paths=DEFAULT_CI_CONFIG_PATHS + _patterns(raw, "extra_ci_config_paths"),
             limits=ResourceLimits(**limits),
-            safety_controls=safety_controls(
-                self_repository=self_repository,
-                extra=_patterns(raw, "extra_safety_controls"),
-            ),
+            safety_controls=safety_controls(_patterns(raw, "extra_safety_controls")),
         )
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from None

@@ -32,6 +32,9 @@ opened can still merge. To stop that too, turn merging off.
   change per run. If you turn merging off meanwhile, that change does not merge.
 - A change with a conflict, or one that needs a workflow file from `main`, cannot be
   updated this way: it waits for you.
+- A change to a listed path (ADR-0053 §2 and its amendments), such as the budget, the
+  sandbox or `AGENTS.md`, waits for you. Look at it closely: once merged, it is installed
+  like any other change.
 - A change that adds `# noqa` or `# type: ignore`, or silences a check another way, waits
   for you.
 - After a merge, the workflow closes the task that the pull request finished.
