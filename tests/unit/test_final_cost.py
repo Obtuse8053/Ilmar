@@ -9,6 +9,9 @@
 * A crash before the settlement writes nothing; the next pass writes one.
 * Rebuilding a commit keeps its final costs, and a final cost of another
   execution is refused.
+* An attempt that ends with no gateway settling it gets its final cost in the
+  transition that ends it: zero if its agent never ran, else its reservation.
+  Behind a gateway, only the settlement writes it.
 """
 
 from __future__ import annotations
@@ -19,18 +22,22 @@ from typing import Any
 
 import pytest
 
-from coordinator_support import Setup, make_setup
+from coordinator_support import Setup, make_setup, task
 from ilmar.core.components import AgentSandbox
-from ilmar.core.effects import _merge
+from ilmar.core.effects import TransientError, _merge
 from ilmar.core.journal import _check_scope, _with
-from ilmar.core.worker import final_cost_micros
-from ilmar.domain.budget import BudgetLimits, FinalCost, ModelSpend
+from ilmar.core.state_machine import RetryBackoff
+from ilmar.core.worker import ended_attempt_cost, final_cost_micros
+from ilmar.domain.agent import AgentOutcome
+from ilmar.domain.budget import BudgetLimits, ChargeKind, FinalCost, ModelSpend
 from ilmar.domain.errors import LedgerIntegrityError, ProviderError
 from ilmar.domain.events import Event, EventType
+from ilmar.domain.execution import ExecutionState
 from ilmar.domain.ledger import Commit, Fence, Operation
 from ilmar.domain.ledger import OperationKind as K
 from ilmar.domain.workspace import NetworkPolicy
 from recovery_support import Crash
+from unit.test_cancel_coordinator import FIXED, submit
 
 LIMITS = BudgetLimits(daily_micros=10_000_000, monthly_micros=50_000_000, reserve_micros=1_000_000)
 GATEWAY = AgentSandbox("localhost/agent:1", NetworkPolicy.GATEWAY)
@@ -157,3 +164,119 @@ def test_a_final_cost_of_another_execution_is_refused() -> None:
     with pytest.raises(LedgerIntegrityError):
         _check_scope(Commit(final_costs=(FinalCost("e2", 1, 5, WHEN),)), "e1")
     _check_scope(Commit(final_costs=(FinalCost("e1", 1, 5, WHEN),)), "e1")
+
+
+NO_WAIT = RetryBackoff(1.0, 1.0)
+DAILY_FOR_ONE_SETTLED = BudgetLimits(
+    daily_micros=1_400_000, monthly_micros=50_000_000, reserve_micros=RESERVED
+)  # fmt: skip
+
+
+@pytest.fixture
+def plain(tmp_path: Path) -> Setup:
+    return make_setup(tmp_path, tasks=(task("1"), task("2")))
+
+
+def unsettled(setup: Setup, execution_id: str) -> list[int]:
+    """Attempts of an execution that hold a reservation but no final cost."""
+    return [
+        c.attempt for c in setup.store.charges(execution_id)
+        if c.kind is ChargeKind.RESERVATION
+        and setup.store.final_cost(execution_id, c.attempt) is None
+    ]  # fmt: skip
+
+
+def final_amounts(setup: Setup, execution_id: str = "e1") -> dict[int, int]:
+    return {
+        c.attempt: cost.amount_micros
+        for c in setup.store.charges(execution_id)
+        if c.kind is ChargeKind.RESERVATION
+        and (cost := setup.store.final_cost(execution_id, c.attempt)) is not None
+    }  # fmt: skip
+
+
+def test_the_decision_for_an_attempt_that_ends_unsettled_by_a_gateway() -> None:
+    assert ended_attempt_cost(ran=False, gateway=False, reserved=RESERVED) == 0
+    assert ended_attempt_cost(ran=False, gateway=True, reserved=RESERVED) == 0
+    assert ended_attempt_cost(ran=True, gateway=False, reserved=RESERVED) == RESERVED
+    assert ended_attempt_cost(ran=True, gateway=True, reserved=RESERVED) is None
+
+
+def test_without_a_gateway_a_published_task_counts_its_reservation(plain: Setup) -> None:
+    plain.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    plain.coordinator(budget=LIMITS).run_once()
+    execution = plain.store.get("e1")
+    assert execution is not None
+    assert execution.state is ExecutionState.SUCCEEDED
+    assert final_amounts(plain) == {1: RESERVED}
+    assert spends(plain) == []  # no gateway: nothing for the settlement to read
+    assert unsettled(plain, "e1") == []
+
+
+def test_an_attempt_that_fails_before_its_container_exists_counts_zero(
+    plain: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = plain.runtime.start
+    starts = []
+
+    def fail_twice(spec: Any) -> Any:
+        starts.append(spec)
+        if len(starts) <= 2:
+            raise TransientError("the container could not start")
+        return real(spec)
+
+    monkeypatch.setattr(plain.runtime, "start", fail_twice)
+    plain.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    for _ in range(10):  # each retry waits one second of the clock
+        plain.coordinator(budget=LIMITS, retry_backoff=NO_WAIT).run_once()
+        execution = plain.store.get("e1")
+        if execution is not None and execution.state is not ExecutionState.RETRY_WAIT:
+            break
+    execution = plain.store.get("e1")
+    assert execution is not None
+    assert execution.state is ExecutionState.SUCCEEDED
+    assert plain.agent.runs == 1  # only the third attempt's agent ran
+    assert final_amounts(plain) == {1: 0, 2: 0, 3: RESERVED}
+    assert unsettled(plain, "e1") == []
+
+
+def test_a_cancelled_task_has_one_final_cost(plain: Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+    real_run = plain.agent.run
+
+    def cancel_then_run(*args: Any, **kwargs: Any) -> Any:
+        submit(plain, "e1")  # a person cancels while the agent runs
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(plain.agent, "run", cancel_then_run)
+    plain.agent.plan = [(AgentOutcome.CANCELLED, {})]
+    plain.coordinator(budget=LIMITS).run_once()
+    execution = plain.store.get("e1")
+    assert execution is not None
+    assert execution.state is ExecutionState.CANCELLED
+    assert final_amounts(plain) == {1: RESERVED}
+    settled = [e for e in plain.store.events(execution_id="e1")
+               if e.type is EventType.BUDGET_SETTLED]  # fmt: skip
+    assert len(settled) == 1
+    assert unsettled(plain, "e1") == []
+
+
+def test_a_task_settled_for_less_frees_room_for_the_next_one_the_same_day(
+    tmp_path: Path,
+) -> None:
+    setup = make_setup(tmp_path, tasks=(task("1"), task("2")), agent_sandbox=GATEWAY)
+    setup.runtime.model_spends[name()] = ModelSpend(requests=1, charged_micros=400_000)
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED), (AgentOutcome.COMPLETED, FIXED)]
+    coordinator = setup.coordinator(budget=DAILY_FOR_ONE_SETTLED)
+    coordinator.run_once()
+    assert final_amounts(setup) == {1: 400_000}
+    coordinator.run_once()
+    # the id is not the task's position: read the second execution's id back
+    second_id = next(e.execution for e in setup.store.events()
+                     if e.type is EventType.BUDGET_RESERVED and e.execution != "e1")  # fmt: skip
+    assert second_id is not None
+    second = setup.store.get(second_id)
+    assert second is not None
+    assert second.state is ExecutionState.SUCCEEDED
+    assert setup.store.suspension() is None
+    assert unsettled(setup, "e1") == []
+    assert unsettled(setup, second_id) == []

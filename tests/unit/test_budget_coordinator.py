@@ -146,7 +146,8 @@ def test_a_provider_refusal_fails_and_suspends_in_one_commit(setup: Setup) -> No
                   and e.data.get("to") == "failed")  # fmt: skip
     suspended = next(e for e in events if e.type is EventType.INSTANCE_SUSPENDED)
     assert failed.seq is not None
-    assert suspended.seq == failed.seq + 1  # the same commit, in order
+    between = [e.type for e in events if failed.seq < (e.seq or 0) < (suspended.seq or 0)]
+    assert between == [EventType.BUDGET_SETTLED]  # the same commit, in order (its final cost)
     assert suspended.reason == "provider-cap"
     assert setup.coordinator(budget=LIMITS).run_once().code is ExitCode.SUSPENDED
     assert report.code is ExitCode.SUSPENDED  # in the pass that suspended (#113 review)
@@ -271,7 +272,15 @@ def test_two_outages_in_a_row_suspend_in_the_commit_of_the_second(setup: Setup) 
     assert suspended_for(setup) is SuspensionReason.PROVIDER_UNAVAILABLE
     events = setup.store.events()
     suspended = next(e for e in events if e.type is EventType.INSTANCE_SUSPENDED)
-    before = next(e for e in events if e.seq == (suspended.seq or 0) - 1)
+    # the commit's final cost (budget.settled) may sit between the two (ADR-0029 amendment)
+    before = max(
+        (
+            e
+            for e in events
+            if (e.seq or 0) < (suspended.seq or 0) and e.type is not EventType.BUDGET_SETTLED
+        ),
+        key=lambda e: e.seq or 0,
+    )
     assert (before.type, before.reason) == (
         EventType.EXECUTION_TRANSITIONED, "provider-unavailable")  # fmt: skip
 

@@ -347,6 +347,16 @@ def final_cost_micros(ran: bool, spend: ModelSpend, uncertain: str | None, reser
     return max(reserved, spend.charged_micros + spend.unsettled_micros)
 
 
+def ended_attempt_cost(ran: bool, gateway: bool, reserved: int) -> int | None:
+    """The final cost of an attempt that ends unsettled by any gateway (ADR-0029
+    amendment of 2026-12-31): nothing if its agent never ran; the reservation if
+    there is no gateway; ``None`` behind a gateway, where only the settlement of
+    its spend writes the cost (see :func:`final_cost_micros`)."""
+    if not ran:
+        return 0
+    return None if gateway else reserved
+
+
 class _Run:
     """One worker run. Holds no state a step depends on: everything is re-read."""
 
@@ -453,6 +463,7 @@ class _Run:
             # before any container exists; the store admits it or refuses both.
             charges = (Charge(self.id, updated.attempt, ChargeKind.RESERVATION,
                               self.w.budget.reserve_micros, transition.at),)  # fmt: skip
+        finals = self.final_cost_at_end(current, target, transition.at)
         suspend = None
         if code == "provider-refused" and self.store.suspension() is None:
             # ADR-0029 §5: a spend-limit, billing or authentication refusal
@@ -474,9 +485,27 @@ class _Run:
             reasons={self.id: code} if code is not None else {},
             extra_events=cleared,
             charges=charges,
+            final_costs=finals,
             budget=self.w.budget if charges else None,
             suspend=suspend,
         )
+
+    def final_cost_at_end(
+        self, current: Execution, target: ExecutionState, at: datetime
+    ) -> tuple[FinalCost, ...]:
+        """The final cost of the attempt that ends in this transition, if no gateway
+        settles it. Written in the same commit, once, while its reservation is open."""
+        if target is not S.RETRY_WAIT and not target.is_terminal:
+            return ()
+        reserved = self.open_reservation(current.attempt)
+        if reserved is None:
+            return ()
+        amount = ended_attempt_cost(
+            self.agent_ran(current.attempt), self.gateway_attempt(), reserved
+        )
+        if amount is None:
+            return ()
+        return (FinalCost(self.id, current.attempt, amount, at),)
 
     def met_outage(self, execution_id: str, attempt: int) -> bool:
         run = self.store.operation(operation_key(K.RUN_AGENT, execution_id, attempt))
