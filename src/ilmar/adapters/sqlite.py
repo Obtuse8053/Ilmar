@@ -863,10 +863,7 @@ class SQLiteExecutionStore:
                 created_since=lambda at: _integer(conn.execute(
                     "SELECT COUNT(*) FROM executions WHERE created_at >= ?", (_encode_time(at),)
                 ).fetchone()[0]),
-                charged_since=lambda at: _integer(conn.execute(
-                    "SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE at >= ?",
-                    (_encode_time(at),),
-                ).fetchone()[0]),
+                charged_since=lambda at: _charged_since(conn, at),
             )  # fmt: skip
             check_final_costs(
                 changes,
@@ -1738,12 +1735,67 @@ def _suspension(conn: sqlite3.Connection) -> Suspension | None:
 def _budget_totals(conn: sqlite3.Connection, at: datetime) -> BudgetTotals:
     if _version(conn) < BUDGET_SCHEMA_VERSION:
         return BudgetTotals()
-    day, month = conn.execute(
-        "SELECT (SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE day = ?), "
-        "(SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE month = ?)",
-        (utc_day(at), utc_month(at)),
+    day, month = utc_day(at), utc_month(at)
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # no final costs yet: charges only
+        charged = conn.execute(
+            "SELECT (SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE day = ?), "
+            "(SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE month = ?)",
+            (day, month),
+        ).fetchone()
+        return BudgetTotals(_integer(charged[0]), _integer(charged[1]))
+    day_spent, day_open = _spent_and_open(conn, "day", day)
+    month_spent, month_open = _spent_and_open(conn, "month", month)
+    return BudgetTotals(day_spent + day_open, month_spent + month_open, day_spent, month_spent)
+
+
+_SPENT_AND_OPEN_SQL = {
+    # ``spent``: final costs of the attempts whose reservation is in the period.
+    # ``open``: charges in the period whose attempt has no final cost yet.
+    "day": (
+        "SELECT (SELECT COALESCE(SUM(f.amount_micros), 0) FROM spending_ledger AS f "
+        "JOIN budget_ledger AS r ON r.execution_id = f.execution_id AND r.attempt = f.attempt "
+        "AND r.kind = ? WHERE r.day = ?), "
+        "(SELECT COALESCE(SUM(c.amount_micros), 0) FROM budget_ledger AS c WHERE c.day = ? "
+        "AND NOT EXISTS (SELECT 1 FROM spending_ledger AS f "
+        "WHERE f.execution_id = c.execution_id AND f.attempt = c.attempt))"
+    ),
+    "month": (
+        "SELECT (SELECT COALESCE(SUM(f.amount_micros), 0) FROM spending_ledger AS f "
+        "JOIN budget_ledger AS r ON r.execution_id = f.execution_id AND r.attempt = f.attempt "
+        "AND r.kind = ? WHERE r.month = ?), "
+        "(SELECT COALESCE(SUM(c.amount_micros), 0) FROM budget_ledger AS c WHERE c.month = ? "
+        "AND NOT EXISTS (SELECT 1 FROM spending_ledger AS f "
+        "WHERE f.execution_id = c.execution_id AND f.attempt = c.attempt))"
+    ),
+}
+
+
+def _spent_and_open(conn: sqlite3.Connection, column: str, period: str) -> tuple[int, int]:
+    """Final costs of the attempts whose reservation is in ``period``, and the charges in
+    ``period`` whose attempt has no final cost yet (ADR-0029 amendment). ``column`` is
+    ``day`` or ``month``."""
+    spent, open_ = conn.execute(
+        _SPENT_AND_OPEN_SQL[column],
+        (ChargeKind.RESERVATION.value, period, period),
     ).fetchone()
-    return BudgetTotals(_integer(day), _integer(month))
+    return _integer(spent), _integer(open_)
+
+
+def _charged_since(conn: sqlite3.Connection, at: datetime) -> int:
+    """Charges since ``at``, where an attempt that has a final cost counts with the higher
+    of those charges and the final cost (ADR-0029 amendment: the cap stays careful)."""
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store predates final costs; claim it to migrate")
+    total = conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN f.amount_micros IS NOT NULL "
+        "AND f.amount_micros > s.charged THEN f.amount_micros ELSE s.charged END), 0) "
+        "FROM (SELECT execution_id, attempt, SUM(amount_micros) AS charged "
+        "FROM budget_ledger WHERE at >= ? GROUP BY execution_id, attempt) AS s "
+        "LEFT JOIN spending_ledger AS f "
+        "ON f.execution_id = s.execution_id AND f.attempt = s.attempt",
+        (_encode_time(at),),
+    ).fetchone()[0]
+    return _integer(total)
 
 
 def _reserved(conn: sqlite3.Connection, execution_id: str, attempt: int) -> bool:

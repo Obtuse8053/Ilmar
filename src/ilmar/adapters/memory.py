@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import bisect
 import threading
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 
@@ -60,6 +60,40 @@ from ilmar.ports.execution_store import (
 
 FROM_SCHEMA_VERSION = 0
 """What the baseline records as the version migrated from: this store has no schema."""
+
+
+def _day_of(charge: Charge) -> str:
+    return charge.day
+
+
+def _month_of(charge: Charge) -> str:
+    return charge.month
+
+
+def _counted(charged: int, final: FinalCost | None) -> int:
+    return charged if final is None else max(charged, final.amount_micros)
+
+
+def _spent_and_open(
+    charges: Sequence[Charge],
+    finals: Mapping[tuple[str, int], FinalCost],
+    period_of: Callable[[Charge], str],
+    period: str,
+) -> tuple[int, int]:
+    """Final costs of the attempts whose reservation is in ``period``, and the charges in
+    ``period`` whose attempt has no final cost yet (ADR-0029 amendment)."""
+    reserved = {(c.execution_id, c.attempt): c for c in charges if c.kind is ChargeKind.RESERVATION}
+    spent = sum(
+        cost.amount_micros
+        for key, cost in finals.items()
+        if key in reserved and period_of(reserved[key]) == period
+    )
+    open_ = sum(
+        c.amount_micros
+        for c in charges
+        if period_of(c) == period and (c.execution_id, c.attempt) not in finals
+    )
+    return spent, open_
 
 
 class InMemoryExecutionStore:
@@ -199,7 +233,7 @@ class InMemoryExecutionStore:
                 created_since=lambda at: sum(
                     1 for e in self._executions.values() if e.created_at >= at
                 ),
-                charged_since=lambda at: sum(c.amount_micros for c in self._charges if c.at >= at),
+                charged_since=self._charged_since,
             )
             check_final_costs(
                 changes,
@@ -252,10 +286,21 @@ class InMemoryExecutionStore:
 
     def _totals(self, at: datetime) -> BudgetTotals:
         day, month = utc_day(at), utc_month(at)
-        return BudgetTotals(
-            sum(c.amount_micros for c in self._charges if c.day == day),
-            sum(c.amount_micros for c in self._charges if c.month == month),
+        day_spent, day_open = _spent_and_open(self._charges, self._final_costs, _day_of, day)
+        month_spent, month_open = _spent_and_open(
+            self._charges, self._final_costs, _month_of, month
         )
+        return BudgetTotals(day_spent + day_open, month_spent + month_open, day_spent, month_spent)
+
+    def _charged_since(self, at: datetime) -> int:
+        """Charges since ``at``, where an attempt that has a final cost counts with the higher
+        of those charges and the final cost (ADR-0029 amendment: the cap stays careful)."""
+        charged: dict[tuple[str, int], int] = {}
+        for c in self._charges:
+            if c.at >= at:
+                key = (c.execution_id, c.attempt)
+                charged[key] = charged.get(key, 0) + c.amount_micros
+        return sum(_counted(amount, self._final_costs.get(key)) for key, amount in charged.items())
 
     def suspension(self) -> Suspension | None:
         with self._lock:
