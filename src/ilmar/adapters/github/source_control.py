@@ -226,7 +226,7 @@ class GitHubSourceControl:
             raise ProviderError(f"unknown revision {revision[:12]}")
         materialise(tree_entries(git, revision), destination)
 
-    def publish_revision(  # noqa: C901 - older than the size limit
+    def publish_revision(
         self,
         repository: RepositoryRef,
         *,
@@ -245,15 +245,32 @@ class GitHubSourceControl:
             raise LeaseConflictError(
                 f"{branch} is at {_short(current)}, expected {_short(expected_head)}"
             )
-        if current is not None:
-            fetched = self._fetch_branch(git, url, branch)
-            if fetched != current:
-                raise LeaseConflictError(f"{branch} moved while publishing")
-            ancestor = git.run("merge-base", "--is-ancestor", current, revision, check=False)
-            if ancestor.returncode != 0:
-                raise NonFastForwardError(f"{revision[:12]} does not descend from {branch}")
+        self._check_can_advance(git, url, branch, current, revision)
         self._refuse_ci_changes(git, url, revision, current)
+        self._push_revision(repository, git, url, branch, current, revision)
 
+    def _check_can_advance(
+        self, git: HardenedGit, url: str, branch: str, current: str | None, revision: str
+    ) -> None:
+        """Fetch the branch again and refuse a move or a non-fast-forward update."""
+        if current is None:
+            return
+        fetched = self._fetch_branch(git, url, branch)
+        if fetched != current:
+            raise LeaseConflictError(f"{branch} moved while publishing")
+        ancestor = git.run("merge-base", "--is-ancestor", current, revision, check=False)
+        if ancestor.returncode != 0:
+            raise NonFastForwardError(f"{revision[:12]} does not descend from {branch}")
+
+    def _push_revision(
+        self,
+        repository: RepositoryRef,
+        git: HardenedGit,
+        url: str,
+        branch: str,
+        current: str | None,
+        revision: str,
+    ) -> None:
         pushed = git.run(
             "push", "--porcelain", "--no-verify", "--no-recurse-submodules", url,
             f"{revision}:refs/heads/{branch}",
