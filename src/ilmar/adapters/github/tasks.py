@@ -274,25 +274,43 @@ class GitHubTaskProvider:
         except GitHubNotFoundError as exc:
             raise ProviderError(f"unknown task {ref}") from exc
 
-    def standing(self, ref: TaskRef) -> TaskStanding:  # noqa: C901 - older than the size limit
+    def standing(self, ref: TaskRef) -> TaskStanding:
         self._own_login()  # an unknown identity fails closed, before any read
         number = self._number(ref)
         if number is None:
             raise ProviderError(f"{ref} does not belong to {self._repository}")
+        issue = self._read_issue(ref, number)
+        if issue is None:
+            return self._gone()
+        claims = self._claims(number)
+        own = [c for c in claims if self._authentic(c)]
+        reasons = self._issue_reasons(issue) | self._claim_reasons(claims, own)
+        if reasons:
+            return TaskStanding.decisive(reasons)
+        first = own[0]
+        return TaskStanding(
+            Standing.HELD,
+            claim=HeldClaim(ref, first.token, str(first.comment_id)),
+            label_missing=self._claimed not in _labels(issue),
+        )
+
+    def _read_issue(self, ref: TaskRef, number: int) -> dict[str, Any] | None:
+        """The issue, or ``None`` when it is deleted, moved or in another repository."""
         try:
             issue = self._client.request(
                 "GET", self._repo_path(f"/issues/{number}"), follow_redirects=False
             )
         except (GitHubNotFoundError, GitHubMovedError):
-            return self._gone()  # deleted, or transferred: never followed
+            return None  # deleted, or transferred: never followed
         if not isinstance(issue, dict) or "pull_request" in issue:
             raise ProviderError(f"{ref} is not an issue of {self._repository}")
         if not self._same_repository(issue):
-            return self._gone()
-        claims = self._claims(number)
-        own = [c for c in claims if self._authentic(c)]
+            return None
+        return issue
+
+    def _issue_reasons(self, issue: dict[str, Any]) -> set[str]:
         labels = _labels(issue)
-        reasons = set()
+        reasons: set[str] = set()
         if issue.get("state") != "open":
             reasons.add("task-closed")
         if self._eligible not in labels:
@@ -303,18 +321,16 @@ class GitHubTaskProvider:
             reasons.add("task-author-unlisted")
         if self._claimed_by_human(issue):
             reasons.add("task-claimed-by-human")
+        return reasons
+
+    @staticmethod
+    def _claim_reasons(claims: list[_ClaimComment], own: list[_ClaimComment]) -> set[str]:
+        reasons: set[str] = set()
         if len(own) != len(claims):
             reasons.add("task-claimed-by-other-instance")
         if not own:
             reasons.add("task-claim-lost")
-        if reasons:
-            return TaskStanding.decisive(reasons)
-        first = own[0]
-        return TaskStanding(
-            Standing.HELD,
-            claim=HeldClaim(ref, first.token, str(first.comment_id)),
-            label_missing=self._claimed not in labels,
-        )
+        return reasons
 
     def held_claims(self) -> Sequence[HeldClaim]:
         self._own_login()
