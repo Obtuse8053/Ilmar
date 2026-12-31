@@ -95,7 +95,7 @@ def add_parsers(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -
     budget.add_argument("--config", required=True, help="the configuration file")
 
 
-def run(  # noqa: C901, PLR0915 - older than the size limit
+def run(
     args: argparse.Namespace,
     *,
     out: TextIO = sys.stdout,
@@ -125,100 +125,171 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
     except (OSError, sqlite3.Error) as exc:
         return _unreadable(exc, err=err)
     try:
-        try:
-            ownership = Ownership.take(
-                layout=layout, store=store, instance_id=config.instance_id, now=now()
-            )
-        except InstanceLockedError as exc:
-            if args.command == "suspend":  # ADR-0047: ask the running loop instead
-                return _request_suspend(config, layout, args, now(), out=out, err=err)
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}; a "
-                  "suspended loop has stopped, so resume once it has", file=err)  # fmt: skip
-            return CONFIGURATION
-        except (FencingError, OSError) as exc:
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
-            return CONFIGURATION
-        except sqlite3.Error as exc:
-            return _unreadable(exc, err=err)
-        with ownership:
-            at = now()
-            context = EventContext(
-                at=at, instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
-            )
-            try:
-                current = store.suspension()
-            except (OSError, sqlite3.Error) as exc:
-                return _unreadable(exc, err=err)
-            if args.command == "suspend":
-                if current is not None:
-                    print(
-                        f"already suspended: {current.reason.value} since {current.since}", file=out
-                    )
-                    return OK
-                note = args.note[:_DETAIL_LIMIT]
-                if not note.isprintable():
-                    print("error: --note must be printable text", file=err)
-                    return CONFIGURATION
-                commit = Commit(suspend=Suspension(SuspensionReason.OPERATOR, at, note))
-                store.commit(ownership.fence, commit, context=context)
-                print("suspended: no new work starts until 'ilmar resume'", file=out)
-                return OK
-            if current is None:
-                print("not suspended", file=out)
-                return OK
-            limits = config.budget.limits if config.budget else None
-            restart_breach = None
-            if current.reason is SuspensionReason.RESTART_LOOP:
-                try:
-                    restart_breach = breach_if_started(
-                        read_starts(start_log_path(layout.coordinator_root)),
-                        now=at,
-                        limits=start_limits(config),
-                    )
-                except StartLogError as exc:
-                    restart_breach = f"an unusable start log ({exc})"
-            try:
-                pending = unreviewed_spend(store.events(types=SPEND_EVENTS))
-                totals = store.budget_totals(at)
-                latest = store.latest_update()
-            except (OSError, sqlite3.Error) as exc:
-                return _unreadable(exc, err=err)
-            blocker = resume_blocker(
-                current,
-                now=at,
-                totals=totals,
-                limits=limits,
-                latest_update=latest,
-                provider_cap_raised=args.provider_cap_resolved,
-                check_fault_resolved=args.check_fault_resolved,
-                kill_switch_present=kill_switch.checker(
-                    config.budget.kill_switch_file if config.budget else None
-                )(),
-                restart_breach=restart_breach,
-                unreviewed=len(pending),
-                spend_reviewed=args.provider_spend_reviewed,
-            )
-            for event in pending:
-                print(f"uncertain gateway spend: execution {event.execution} "
-                      f"attempt {event.attempt}", file=err)  # fmt: skip
-            if blocker is not None:
-                print(f"still suspended ({current.reason.value}): {blocker}", file=err)
-                return SUSPENDED
-            reviews = spend_reviews(pending, at=at, instance=config.instance_id,
-                                    epoch=ownership.fence.epoch, actor=actor)  # fmt: skip
-            try:
-                store.commit(
-                    ownership.fence, Commit(resume=at, extra_events=reviews), context=context
-                )
-            except LedgerIntegrityError as exc:
-                print(f"error: {exc}", file=err)
-                return CONFIGURATION
-            print(f"resumed: the {current.reason.value} suspension is lifted", file=out)
-            return OK
+        return _take_and_run(args, config, layout, store, actor, out=out, err=err, now=now)
     finally:
         close = getattr(store, "close", None)
         if callable(close):
             close()
+
+
+def _take_and_run(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    store: ExecutionStore,
+    actor: Actor,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+) -> int:
+    try:
+        ownership = Ownership.take(
+            layout=layout, store=store, instance_id=config.instance_id, now=now()
+        )
+    except InstanceLockedError as exc:
+        if args.command == "suspend":  # ADR-0047: ask the running loop instead
+            return _request_suspend(config, layout, args, now(), out=out, err=err)
+        print(
+            f"error: cannot own this instance (is a coordinator running?): {exc}; a "
+            "suspended loop has stopped, so resume once it has",
+            file=err,
+        )
+        return CONFIGURATION
+    except (FencingError, OSError) as exc:
+        print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
+        return CONFIGURATION
+    except sqlite3.Error as exc:
+        return _unreadable(exc, err=err)
+    with ownership:
+        return _owned(args, config, layout, store, ownership, actor, out=out, err=err, now=now)
+
+
+def _owned(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    store: ExecutionStore,
+    ownership: Ownership,
+    actor: Actor,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+) -> int:
+    """Everything here runs while the instance is owned; the commit is the last step."""
+    context = EventContext(
+        at=now(), instance=config.instance_id, epoch=ownership.fence.epoch, actor=actor
+    )
+    try:
+        current = store.suspension()
+    except (OSError, sqlite3.Error) as exc:
+        return _unreadable(exc, err=err)
+    if args.command == "suspend":
+        return _suspend(args, store, ownership, context, current, out=out, err=err)
+    if current is None:
+        print("not suspended", file=out)
+        return OK
+    return _resume(args, config, layout, store, ownership, context, current, out=out, err=err)
+
+
+def _suspend(
+    args: argparse.Namespace,
+    store: ExecutionStore,
+    ownership: Ownership,
+    context: EventContext,
+    current: Suspension | None,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    if current is not None:
+        print(f"already suspended: {current.reason.value} since {current.since}", file=out)
+        return OK
+    note = args.note[:_DETAIL_LIMIT]
+    if not note.isprintable():
+        print("error: --note must be printable text", file=err)
+        return CONFIGURATION
+    commit = Commit(suspend=Suspension(SuspensionReason.OPERATOR, context.at, note))
+    store.commit(ownership.fence, commit, context=context)
+    print("suspended: no new work starts until 'ilmar resume'", file=out)
+    return OK
+
+
+def _resume(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    store: ExecutionStore,
+    ownership: Ownership,
+    context: EventContext,
+    current: Suspension,
+    *,
+    out: TextIO,
+    err: TextIO,
+) -> int:
+    at = context.at
+    limits = config.budget.limits if config.budget else None
+    restart_breach = _restart_breach(config, layout, current, at)
+    try:
+        pending = unreviewed_spend(store.events(types=SPEND_EVENTS))
+        totals = store.budget_totals(at)
+        latest = store.latest_update()
+    except (OSError, sqlite3.Error) as exc:
+        return _unreadable(exc, err=err)
+    blocker = resume_blocker(
+        current,
+        now=at,
+        totals=totals,
+        limits=limits,
+        latest_update=latest,
+        provider_cap_raised=args.provider_cap_resolved,
+        check_fault_resolved=args.check_fault_resolved,
+        kill_switch_present=kill_switch.checker(
+            config.budget.kill_switch_file if config.budget else None
+        )(),
+        restart_breach=restart_breach,
+        unreviewed=len(pending),
+        spend_reviewed=args.provider_spend_reviewed,
+    )
+    for event in pending:
+        print(
+            f"uncertain gateway spend: execution {event.execution} attempt {event.attempt}",
+            file=err,
+        )
+    if blocker is not None:
+        print(f"still suspended ({current.reason.value}): {blocker}", file=err)
+        return SUSPENDED
+    reviews = spend_reviews(
+        pending,
+        at=at,
+        instance=config.instance_id,
+        epoch=ownership.fence.epoch,
+        actor=context.actor,
+    )
+    try:
+        store.commit(ownership.fence, Commit(resume=at, extra_events=reviews), context=context)
+    except LedgerIntegrityError as exc:
+        print(f"error: {exc}", file=err)
+        return CONFIGURATION
+    print(f"resumed: the {current.reason.value} suspension is lifted", file=out)
+    return OK
+
+
+def _restart_breach(
+    config: IlmarConfig, layout: WorkspaceLayout, current: Suspension, at: datetime
+) -> str | None:
+    """Only a restart-loop suspension is judged against the start log."""
+    if current.reason is not SuspensionReason.RESTART_LOOP:
+        return None
+    try:
+        return breach_if_started(
+            read_starts(start_log_path(layout.coordinator_root)),
+            now=at,
+            limits=start_limits(config),
+        )
+    except StartLogError as exc:
+        return f"an unusable start log ({exc})"
 
 
 def _unreadable(exc: BaseException, *, err: TextIO) -> int:
