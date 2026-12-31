@@ -37,8 +37,8 @@ exhausted budget always ends in a suspended state.
   the running release and the operator's configuration, never from a
   candidate.
   - **In Ilmar's own code**, ADR-0053 lists the protected parts. Ilmar may
-    propose changes to the rest. Its loop still refuses Ilmar's own repository
-    until Gate 3.
+    propose changes to the rest. Ilmar's own repository is a target only
+    under the conditions of ADR-0054.
 - **Reservations are accounting, not cost limits.** In Mode 1 each execution
   is charged a fixed, conservative reservation before it starts, and the
   charge is never reduced. A reservation decides only whether new work may
@@ -123,8 +123,7 @@ safety controls) and #59 (quarantine recovery). #87 (stray labels) is off the
 critical path. #14 and #51 are outside the autonomy path.
 
 Gate 1 runs on a dedicated test repository. MANIFEST §10 places work on
-Ilmar's own repository in M4, so pointing the loop at this repository waits
-for the maintainer's decision after Gate 1.
+Ilmar's own repository in M4; ADR-0054 decides how the loop gets there.
 
 ### Credential containment by gate (maintainer decisions, 2026-11-11)
 

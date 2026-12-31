@@ -220,7 +220,7 @@ TRIAL = [
 
 @pytest.fixture
 def supervised(config: Path) -> Path:
-    text = config.read_text().replace("Obtuse8053/Ilmar", "someone/ilmar-disposable")
+    text = config.read_text().replace("your-account/your-project", "someone/ilmar-disposable")
     text = text.replace(
         'api_key_env = "ANTHROPIC_API_KEY" }',
         'api_key_env = "ANTHROPIC_API_KEY", expected_version = "2.1.318" }',

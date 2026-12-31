@@ -47,15 +47,18 @@ kind = "github"
 # Ilmar's. That account is read from GET /user; a GitHub App installation token
 # cannot read it, so set bot_login = "<app-slug>[bot]" there. Without either,
 # Ilmar fails closed: it neither releases nor cancels anything.
+# ADR-0054: in a public repository, set task_authors = ["<login>", ...]. Then only issues
+# written by these accounts are tasks. An issue's author can change its text after you
+# labelled it. Without the setting, the label alone decides.
 # ADR-0052: retry_label (default "ilmar:retry") on an open, ready issue asks for a
 # failed task to be tried once more. Create the label in the repository.
-options = { repository = "Obtuse8053/Ilmar", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked", "proposal"], token_env = "GITHUB_TOKEN" }
+options = { repository = "your-account/your-project", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked", "proposal"], token_env = "GITHUB_TOKEN" }
 
 [adapters.source_control]
 kind = "github"
 # ADR-0016: use a token with contents and pull-request write access and *no*
 # workflow permission, so CI-configuration changes can never be pushed by Ilmar.
-options = { repository = "Obtuse8053/Ilmar", base_branch = "main", token_env = "GITHUB_TOKEN" }
+options = { repository = "your-account/your-project", base_branch = "main", token_env = "GITHUB_TOKEN" }
 
 [adapters.container_runtime]
 kind = "podman"
@@ -97,8 +100,9 @@ memory_mb = 4096
 extra_protected_paths = ["docs/architecture/decisions/"]
 # Safety controls (ADR-0031): a candidate touching one is never pushed and its
 # task stays claimed and blocked for a maintainer. CI configuration,
-# .gitattributes and .gitmodules are always protected. Set self_repository when
-# the target is Ilmar's own repository to protect its safety-control code too.
+# .gitattributes and .gitmodules are always protected. self_repository protects
+# Ilmar's own safety-control code too. Ilmar's own repository as the target needs it,
+# with task_authors and the model gateway (ADR-0054).
 # Additions only; nothing removes a built-in entry.
 # self_repository = false
 # extra_safety_controls = []

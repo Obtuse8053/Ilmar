@@ -15,6 +15,7 @@ from ilmar.core import gate_review
 from ilmar.domain.events import EventType
 from ilmar.domain.execution import ExecutionState
 from ilmar.domain.gates import (
+    ILMAR_REPOSITORY_ID,
     GateEvidence,
     GateRecord,
     RehearsalTerms,
@@ -129,6 +130,13 @@ def test_executions_under_an_earlier_autonomous_record_do_not_count() -> None:
     for day in (9, 10, 11, 12):  # after the revocation a person is there again
         store.ran(day, "merged")
     assert blocker(store) is None
+
+
+def test_ilmars_own_repository_needs_the_five_as_well() -> None:
+    """ADR-0054 §2: Gate 3's evidence, on the copy, does not replace them."""
+    refused = blocker(Store(), replace(GATE_2, repository_id=ILMAR_REPOSITORY_ID))
+    assert refused is not None
+    assert "0 of the 5 attended executions" in refused
 
 
 def test_the_rehearsed_repository_needs_no_attended_executions() -> None:

@@ -229,13 +229,18 @@ def _authority_blocker(
 
 
 def _target_blocker(facts: LoopFacts, approved_id: int) -> tuple[int, str] | None:
-    """The live target repository must be the approved one, and neither Ilmar's own
-    repository nor a fork of it."""
+    """The live target repository must be the approved one, and never a fork of Ilmar's own.
+    Ilmar's own repository itself is a target in ``autonomous`` mode only (ADR-0054)."""
     live = facts.live_repository
     if isinstance(live, str):
         return NOT_ENABLED, f"the target's repository identity cannot be read: {live}"
-    if live.is_or_descends_from(ILMAR_REPOSITORY_ID) or approved_id == ILMAR_REPOSITORY_ID:
-        return NOT_ENABLED, "the target is Ilmar's own repository, or a fork of it (ADR-0030 §5)"
+    itself = facts.mode == AUTONOMOUS and live.id == approved_id == ILMAR_REPOSITORY_ID
+    related = live.is_or_descends_from(ILMAR_REPOSITORY_ID) or approved_id == ILMAR_REPOSITORY_ID
+    if related and not itself:
+        return NOT_ENABLED, (
+            "the target is Ilmar's own repository, or a fork of it: only the repository itself "
+            "is allowed, and only in autonomous mode (ADR-0054)"
+        )
     if live.id != facts.repository_id:
         return NOT_ENABLED, (
             f"the target is repository {live.id}, not the approved "

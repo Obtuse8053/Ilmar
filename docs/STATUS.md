@@ -27,10 +27,10 @@ code is on `main`; closing them is the maintainer's decision.
 
 Gates 1 to 3 are behind us. What follows is ADR-0054:
 
-1. Build it: the check on a task's author, and the narrower refusals.
-2. Set it up: a new instance with its own token, for Ilmar's own repository.
-3. Five tasks there, with the maintainer deciding on each pull request.
-4. Then merging and installing by rule (ADR-0053).
+1. Set it up: a new instance with its own token, for Ilmar's own repository
+   (`operations/own-repository.md`).
+2. Five tasks there, with the maintainer deciding on each pull request.
+3. Then merging and installing by rule (ADR-0053).
 
 Beside it: the functions above the size limits (#256).
 
@@ -40,7 +40,8 @@ Step 1. The first runs on Ilmar's own repository cost money and wait for the mai
 
 What stays in force:
 - Ilmar runs unattended only where its gates are recorded: today, the disposable test
-  repository. Its own repository is refused in `supervised` and `autonomous` mode.
+  repository. Its own repository is a target only under ADR-0054's conditions, and no
+  gate is recorded for it yet.
 - Merging without a person is off in Ilmar's own repository (`operations/merging.md`).
 - The model gateway (#111) is required for unattended operation, untrusted repositories
   and self-hosting.
@@ -64,6 +65,10 @@ What stays in force:
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
 - 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. The
   maintainer accepted the gate the same day. ADR-0054 decides the next step.
+- 2026-12-31 (#98, ADR-0054): `task_authors` limits tasks to issues written by the
+  accounts on the list. Ilmar's own repository is a possible target, in `manual` and
+  `autonomous` mode, only with this list, `self_repository = true` and the model gateway.
+  Trials, `supervised` mode and forks of Ilmar stay refused.
 - 2026-12-30 (#246): the agent is told which files stop a change (the protected
   paths and CI configuration in force), and to name one that needs a change in its
   summary instead. The checks are unchanged.

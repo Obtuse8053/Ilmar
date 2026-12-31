@@ -42,8 +42,9 @@ def test_validate_shows_mode_and_budget_limits(
 def test_validate_shows_the_configured_mode(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    # Mode 1 refuses Ilmar's own repository as its target, so retarget the example.
-    text = EXAMPLE.read_text(encoding="utf-8").replace("Obtuse8053/Ilmar", "Obtuse8053/disposable")
+    text = EXAMPLE.read_text(encoding="utf-8").replace(
+        "your-account/your-project", "Obtuse8053/disposable"
+    )
     text = text.replace(
         'api_key_env = "ANTHROPIC_API_KEY" }',
         'api_key_env = "ANTHROPIC_API_KEY", expected_version = "1.2.3" }',

@@ -45,9 +45,9 @@ ATTENDED_EXECUTIONS = 5
 """ADR-0050 §2: finished executions a repository other than the rehearsed one needs."""
 ILMAR_REPOSITORY_ID = 1441625109
 """Ilmar's own repository on GitHub (Obtuse8053/Ilmar), by its immutable ID.
-No gate record, trial or Mode 1 configuration may name it, and the loop refuses
-it, or any fork of it, as the live target (ADR-0030 §5, ADR-0041). Its name is
-refused too, as defence in depth."""
+It may get gate records, and the loop accepts it in ``autonomous`` mode only
+(ADR-0054). No trial or Mode 1 configuration may name it, and a fork of it is never a
+target (ADR-0041)."""
 
 _VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -80,8 +80,6 @@ class GateEvidence:
             raise ValueError(f"no gate is recorded for mode {self.mode!r}")
         if type(self.repository_id) is not int or not 0 < self.repository_id < 2**53:
             raise ValueError("repository_id must be a positive integer")
-        if self.repository_id == ILMAR_REPOSITORY_ID:
-            raise ValueError("a gate is never recorded for Ilmar's own repository")
         checks = (
             ("repository", _REPOSITORY, "owner/name"),
             ("agent_version", _VERSION, "an exact x.y.z"),

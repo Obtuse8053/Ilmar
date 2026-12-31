@@ -158,7 +158,7 @@ LOOP_MODES = ("supervised", "autonomous")
 """Modes in which ``ilmar run --loop`` may run, each with its gate record."""
 LATER_MODES = ("self-hosting",)
 ILMAR_REPOSITORY = "obtuse8053/ilmar"
-"""Ilmar's own repository: never a Mode 1 target (ADR-0030 §5)."""
+"""Ilmar's own repository. As a target it has its own conditions (ADR-0054 §4)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +251,14 @@ def parse_config(
         base_dir=base_dir,
         source=source,
     )
+    _check_mode(config)
+    if targets_ilmar(config):
+        _check_own_repository(config)
+    return config
+
+
+def _check_mode(config: IlmarConfig) -> None:
+    """What each operating mode needs, and which modes the supervisor may run in."""
     if config.autonomy.mode in LOOP_MODES:
         _check_supervised(config)
     if config.autonomy.mode == "autonomous":
@@ -270,7 +278,6 @@ def parse_config(
             "supervisor restarts need Mode 2 and its gate (ADR-0043), or a Gate 2 rehearsal "
             "(ADR-0046)"
         )
-    return config
 
 
 SECRET_SOURCES = ("environment", "systemd-credentials")
@@ -373,8 +380,6 @@ def _check_supervised(config: IlmarConfig) -> None:
     """Mode 1's own rules, which Mode 2 keeps, refused here so they never reach a
     running loop."""
     where = f'[autonomy] mode = "{config.autonomy.mode}"'
-    if config.autonomy.repository_id == ILMAR_REPOSITORY_ID:
-        raise ConfigError(f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5)")
     if config.autonomy.repository_id is None:
         raise ConfigError(
             f"{where} needs [autonomy] repository_id: the approved target's immutable "
@@ -393,16 +398,38 @@ def _check_supervised(config: IlmarConfig) -> None:
             f"{where} needs [adapters.agent_runner] expected_version as an exact x.y.z "
             "(ADR-0035): the gate evidence is for one pinned version"
         )
-    repositories = {
-        str(adapter.options.get("repository", "")).lower() for adapter in config.adapters.values()
-    }
-    # self_repository is allowed: it only adds protected paths, and a disposable copy
-    # of Ilmar needs them (ADR-0053). Ilmar's own repository is refused by its ID above,
-    # by its name here, and live, with its forks, by the loop.
-    if ILMAR_REPOSITORY in repositories:
+
+
+def _repositories(config: IlmarConfig) -> set[str]:
+    return {str(a.options.get("repository", "")).lower() for a in config.adapters.values()}
+
+
+def targets_ilmar(config: IlmarConfig) -> bool:
+    """Whether the target is Ilmar's own repository, by its ID or its name."""
+    by_id = config.autonomy.repository_id == ILMAR_REPOSITORY_ID
+    return by_id or ILMAR_REPOSITORY in _repositories(config)
+
+
+def _check_own_repository(config: IlmarConfig) -> None:
+    """ADR-0054 §4, in every mode. The gateway is checked with the adapters (``registry``),
+    and forks of Ilmar are refused live, by the loop."""
+    where = "Ilmar's own repository as the target"
+    if config.autonomy.mode == "supervised":
+        raise ConfigError(f'[autonomy] mode = "supervised" refuses {where} (ADR-0054)')
+    if _repositories(config) - {"", ILMAR_REPOSITORY} or (
+        config.autonomy.repository_id not in {None, ILMAR_REPOSITORY_ID}
+    ):
+        raise ConfigError(f"{where}: [autonomy] repository_id and the adapters name another one")
+    policy = config.verification
+    if policy is None or not set(safety_controls(self_repository=True)) <= set(
+        policy.safety_controls
+    ):
+        raise ConfigError(f"{where} needs [verification] self_repository = true (ADR-0054)")
+    tasks = config.adapters.get("task_provider")
+    if tasks is None or not tasks.options.get("task_authors"):
         raise ConfigError(
-            f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5): "
-            "Mode 1 uses a dedicated test repository"
+            f"{where} needs [adapters.task_provider] task_authors: anyone can open an issue "
+            "there, and change its text after it was labelled (ADR-0054)"
         )
 
 
