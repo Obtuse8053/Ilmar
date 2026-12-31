@@ -289,5 +289,10 @@ The unit runs `ilmar run --loop`, without `--trial`.
   Merge or close one, and the next pass takes a new task.
 - **It waits, and is not suspended, when the daily allowance is used up.** It
   goes on by itself after midnight UTC. The monthly allowance still suspends it.
+- **`ilmar budget` shows three amounts for the day and the month.** "Spent" is
+  what attempts have cost in final terms. "Reserved" is what running attempts
+  hold: a try reserves its amount when it starts, and its real cost replaces the
+  reservation when it ends. "Free" is the allowance minus spent and reserved, and
+  never below 0.
 - **Every suspension stays until a person resumes it** with `ilmar resume`, also
   after an outage has passed.

@@ -25,7 +25,15 @@ from ilmar.config import load_config
 from ilmar.core import operator_requests
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import InstanceLock, Ownership
-from ilmar.domain.budget import Suspension, SuspensionReason
+from ilmar.core.state_machine import ExecutionStateMachine
+from ilmar.domain.budget import (
+    BudgetLimits,
+    Charge,
+    ChargeKind,
+    FinalCost,
+    Suspension,
+    SuspensionReason,
+)
 from ilmar.domain.events import COORDINATOR, ActorKind, Event, EventType
 from ilmar.domain.execution import Execution, ExecutionState, Transition
 from ilmar.domain.ledger import Commit
@@ -33,6 +41,9 @@ from ilmar.domain.tasks import TaskRef
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NOW = datetime(2026, 3, 1, 12, tzinfo=UTC)
+BUDGET_LIMITS = BudgetLimits(
+    daily_micros=2_000_000, monthly_micros=10_000_000, reserve_micros=1_000_000
+)
 BUDGET = """
 [budget]
 daily_usd = 2.0
@@ -85,11 +96,59 @@ def test_budget_reports_and_exits_78_while_suspended(config: Path) -> None:
     ilmar("suspend", "--config", str(config), "--as", "alice")
     code, out, _ = ilmar("budget", "--config", str(config))
     assert code == 78
-    assert "0 of 2 USD reserved" in out
+    assert "today (UTC): 0 USD spent, 0 USD reserved, 2 of 2 USD free" in out
     assert "suspended: operator-suspended" in out
     ilmar("resume", "--config", str(config), "--as", "alice")
     code, out, _ = ilmar("budget", "--config", str(config))
     assert (code, "not suspended" in out) == (0, True)
+
+
+def record_attempts(state: Path, *, reservations: dict[str, int], finals: dict[str, int]) -> None:
+    """One execution per name, its first attempt started with the given reservation,
+    and the final cost of those that have one."""
+    state.mkdir()
+    machine = ExecutionStateMachine(max_attempts=3)
+    with store(state) as opened:
+        fence = opened.claim_instance("inst", now=NOW)
+        for name, micros in reservations.items():
+            execution, created = machine.start(
+                TaskRef("github", f"o/{name}#1"), execution_id=name, now=NOW
+            )
+            opened.commit(fence, Commit(created=((execution, created),)))
+            claimed, step = machine.advance(execution, ExecutionState.CLAIMED, now=NOW, reason="r")
+            opened.commit(fence, Commit(applied=((claimed, step),)))
+            started, step = machine.advance(claimed, ExecutionState.PROVISIONING, now=NOW,
+                                            reason="r")  # fmt: skip
+            opened.commit(fence, Commit(
+                applied=((started, step),),
+                charges=(Charge(name, 1, ChargeKind.RESERVATION, micros, step.at),),
+                budget=BUDGET_LIMITS,
+            ))  # fmt: skip
+        if finals:
+            opened.commit(
+                fence, Commit(final_costs=tuple(FinalCost(n, 1, m, NOW) for n, m in finals.items()))
+            )
+
+
+def test_budget_shows_spent_reserved_and_free_for_the_day_and_the_month(
+    config: Path, state: Path
+) -> None:
+    record_attempts(
+        state, reservations={"settled": 1_000_000, "open": 1_000_000}, finals={"settled": 50_000}
+    )
+    code, out, _ = ilmar("budget", "--config", str(config))
+    assert code == 0
+    assert "today (UTC): 0.05 USD spent, 1 USD reserved, 0.95 of 2 USD free" in out
+    assert "this month: 0.05 USD spent, 1 USD reserved, 8.95 of 10 USD free" in out
+
+
+def test_budget_shows_no_free_amount_when_spending_exceeds_the_allowance(
+    config: Path, state: Path
+) -> None:
+    record_attempts(state, reservations={"overspent": 1_000_000}, finals={"overspent": 3_000_000})
+    code, out, _ = ilmar("budget", "--config", str(config))
+    assert code == 0
+    assert "today (UTC): 3 USD spent, 0 USD reserved, 0 of 2 USD free" in out
 
 
 def test_resume_lifts_an_operator_suspension(config: Path, state: Path) -> None:
