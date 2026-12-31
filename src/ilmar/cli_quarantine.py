@@ -23,14 +23,15 @@ Exit codes: 0 done; 1 refused (something remains, or it does not match);
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from ilmar.adapters.registry import runtime_reader, store_writer
-from ilmar.config import load_config
+from ilmar.adapters.registry import event_reader, runtime_reader, store_writer
+from ilmar.config import IlmarConfig, load_config
 from ilmar.core.ownership import Ownership
 from ilmar.core.quarantine import resolved_keys
 from ilmar.core.safe_fs import directory_identity
@@ -86,6 +87,8 @@ def run(  # noqa: C901 - older than the size limit
     """``runtime`` replaces the configured container runtime (tests)."""
     try:
         config = load_config(Path(args.config))
+        if args.quarantine_command == "list":  # reads only: never creates the store
+            return _list(config, out=out, err=err)
         layout, open_store = store_writer(config)
     except ConfigError as exc:
         print(f"error: {exc}", file=err)
@@ -93,8 +96,6 @@ def run(  # noqa: C901 - older than the size limit
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = cast(ExecutionStore, open_store())
     try:
-        if args.quarantine_command == "list":
-            return _list(store, out)
         try:
             actor = Actor(ActorKind.HUMAN, args.actor)
         except ValueError as exc:
@@ -178,12 +179,41 @@ def _verify(row: Resource, config: Any, runtime: Any) -> str | list[str]:
     return [f"a {row.kind.value} cannot be checked from here (ADR-0042 §2)"]
 
 
-def _list(store: ExecutionStore, out: TextIO) -> int:
+def _list(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
+    try:
+        opener = event_reader(config)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        store = cast(ExecutionStore, opener())
+    except FileNotFoundError:  # nothing was ever written here: create nothing
+        print("no quarantined resources", file=out)
+        return OK
+    except (OSError, sqlite3.Error) as exc:  # it exists, but cannot be opened: say so
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        lines = _listing(store)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+    for line in lines:
+        print(line, file=out)
+    return OK
+
+
+def _listing(store: ExecutionStore) -> list[str]:
     rows = store.resources(statuses={ResourceStatus.QUARANTINED})
     if not rows:
-        print("no quarantined resources", file=out)
+        return ["no quarantined resources"]
+    lines = []
     for row in rows:
         done = row.key in resolved_keys(store, row.execution_id)
-        print(f"{row.key} execution={row.execution_id} kind={row.kind.value} "
-              f"{'resolved' if done else 'unresolved'}", file=out)  # fmt: skip
-    return OK
+        lines.append(f"{row.key} execution={row.execution_id} kind={row.kind.value} "
+                     f"{'resolved' if done else 'unresolved'}")  # fmt: skip
+    return lines

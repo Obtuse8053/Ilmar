@@ -204,3 +204,51 @@ def test_a_second_resolution_is_not_recorded(deployment: tuple[Path, str]) -> No
     assert resolve(path, key, Parts())[0] == 0
     assert resolve(path, key, Parts())[0] == 0  # "already resolved", read under the lock
     assert resolutions(path) == 1
+
+
+# -- `list` reads only (#267): no store yet, a broken store, a directory at its path ----
+
+
+def _configuration(tmp_path: Path) -> Path:
+    path = tmp_path.resolve() / "ilmar.toml"
+    path.write_text((REPO_ROOT / "ilmar.example.toml").read_text())
+    return path
+
+
+def _store_file(path: Path) -> Path:
+    return load_config(path).state_dir / "executions.sqlite3"
+
+
+def _list(path: Path) -> tuple[int, str, str]:
+    args: argparse.Namespace = _build_parser().parse_args(
+        ["quarantine", "list", "--config", str(path)])  # fmt: skip
+    out, err = io.StringIO(), io.StringIO()
+    code = cli_quarantine.run(args, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def test_list_without_a_store_says_so_and_creates_nothing(tmp_path: Path) -> None:
+    path = _configuration(tmp_path)
+    assert _list(path) == (0, "no quarantined resources\n", "")
+    assert not load_config(path).state_dir.exists()
+
+
+def test_list_refuses_a_file_that_is_not_a_database(tmp_path: Path) -> None:
+    path = _configuration(tmp_path)
+    store = _store_file(path)
+    store.parent.mkdir(mode=0o700, parents=True)
+    store.write_text("this is not a database")
+    code, out, err = _list(path)
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read: ")
+    assert store.read_text() == "this is not a database"
+
+
+def test_list_refuses_a_directory_at_the_store_path(tmp_path: Path) -> None:
+    path = _configuration(tmp_path)
+    store = _store_file(path)
+    store.mkdir(mode=0o700, parents=True)
+    code, out, err = _list(path)
+    assert (code, out) == (3, "")
+    assert err.startswith("error: the execution store cannot be read: ")
+    assert store.is_dir()
