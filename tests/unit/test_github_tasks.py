@@ -13,7 +13,7 @@ import pytest
 from ilmar.adapters.github import GitHubClient, GitHubTaskProvider
 from ilmar.adapters.github.client import HttpRequest
 from ilmar.domain.errors import ProviderError
-from ilmar.domain.tasks import ClaimOutcome, TaskRef
+from ilmar.domain.tasks import ClaimOutcome, Standing, TaskRef
 
 from fake_github import TOKEN, FakeGitHub, claim_comment
 
@@ -76,6 +76,44 @@ def test_assigned_issues_can_be_allowed() -> None:
     assert len(provider(api, skip_assigned=False).list_eligible()) == 1
 
 
+# -- whose tasks (ADR-0054 §3) ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("author", ["mallory", None, "alice2"], ids=["other", "deleted", "alike"])
+def test_an_issue_by_another_author_is_never_a_task(author: str | None) -> None:
+    """Labelled or not: its author could change the text after the label was added."""
+    api = FakeGitHub()
+    api.add_issue(2, labels={READY}, author=author)
+    p = provider(api, task_authors=("alice", "bob"))
+    assert p.list_eligible() == ()
+    assert p.claim(ref(2)).outcome is ClaimOutcome.NOT_ELIGIBLE
+    assert claims(api, 2) == []
+    assert CLAIMED not in api.issues[2].labels
+    api.issues[2].labels.add("ilmar:retry")
+    assert p.take_retry_request(ref(2)) is None
+
+
+def test_a_listed_author_is_matched_as_github_does() -> None:
+    api = FakeGitHub()
+    api.add_issue(2, labels={READY}, author="Alice")
+    p = provider(api, task_authors=("aLICE",))
+    assert [task.ref for task in p.list_eligible()] == [ref(2)]
+    assert p.claim(ref(2)).outcome is ClaimOutcome.CLAIMED
+    assert p.standing(ref(2)).standing is Standing.HELD
+
+
+def test_an_unlisted_author_ends_a_claim_that_is_already_held(api: FakeGitHub) -> None:
+    """The same instance, restarted with a list: the read before publishing refuses it."""
+    assert provider(api).claim(ref(1)).outcome is ClaimOutcome.CLAIMED
+    standing = provider(api, task_authors=("bob",)).standing(ref(1))
+    assert (standing.standing, standing.reason) == (Standing.INELIGIBLE, "task-author-unlisted")
+
+
+def test_without_a_list_the_label_alone_decides(api: FakeGitHub) -> None:
+    api.issues[1].author = "mallory"
+    assert len(provider(api).list_eligible()) == 1
+
+
 def test_get_handles_foreign_refs_missing_issues_and_pull_requests(api: FakeGitHub) -> None:
     api.add_issue(3, labels={READY}, pull_request=True)
     p = provider(api)
@@ -105,7 +143,7 @@ HUMAN = "status:in-progress"
 
 
 def human_aware(api: FakeGitHub, instance: str = "a") -> GitHubTaskProvider:
-    """The configuration ilmar.example.toml uses for Ilmar's own repository."""
+    """The human claim label of ilmar.example.toml."""
     return provider(api, instance, human_claim_labels=(HUMAN,))
 
 

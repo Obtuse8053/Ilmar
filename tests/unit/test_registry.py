@@ -872,6 +872,38 @@ def test_autonomous_mode_refuses_the_key_in_the_sandbox(
     assert "only through the gateway" in plan_error(raw, tmp_path)
 
 
+@pytest.mark.parametrize("missing", ["route", "network"])
+def test_ilmars_own_repository_needs_the_gateway_in_manual_mode_too(
+    tmp_path: Path, tools: dict[str, str], missing: str
+) -> None:
+    """ADR-0054 §4 (#111): the model key never enters the sandbox there."""
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    raw["autonomy"] = {"mode": "manual", "repository_id": 1441625109}
+    raw["supervisor"] = {"enabled": False}
+    raw["verification"]["self_repository"] = True
+    for port in ("task_provider", "source_control"):
+        options(raw, port)["repository"] = "Obtuse8053/Ilmar"
+    options(raw, "task_provider")["task_authors"] = ["alice"]
+    assert plan(config(raw, tmp_path)).agent_sandbox.network is NetworkPolicy.GATEWAY
+    runtime = options(raw, "container_runtime")
+    if missing == "network":
+        del runtime["gateway_egress_network"]
+        assert "network of the gateway's own" in plan_error(raw, tmp_path)
+        return
+    for key in [k for k in runtime if k.startswith("gateway")]:
+        del runtime[key]
+    runner = options(raw, "agent_runner")
+    del runner["model_route"]
+    runner["api_key_env"] = "ANTHROPIC_API_KEY"
+    assert "only through the gateway" in plan_error(raw, tmp_path)
+
+
+def test_a_malformed_task_author_is_refused(tmp_path: Path, tools: dict[str, str]) -> None:
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    options(raw, "task_provider")["task_authors"] = ["not a login"]
+    assert "task_authors must be GitHub logins" in plan_error(raw, tmp_path)
+
+
 def test_the_gateway_needs_a_budget(tmp_path: Path, tools: dict[str, str]) -> None:
     raw = gateway_data(tools, tmp_path)
     del raw["budget"]

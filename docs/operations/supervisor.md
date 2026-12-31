@@ -256,6 +256,8 @@ in `autonomous` mode exits 3.
   record, review or revoke, and start it again. To stop work at once, use
   `ilmar suspend` or the kill switch.
 
+For Ilmar's own repository, see [own-repository.md](own-repository.md).
+
 ## Autonomous mode (ADR-0050)
 
 What the configuration needs on top of everything `supervised` needs:

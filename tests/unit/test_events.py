@@ -265,6 +265,7 @@ ADR_CODES = {
 
 
 ADDED_CODES = {
+    "task-author-unlisted",  # ADR-0054
     "no-changes",
     "ci-config-changed",
     "checkout-failed",  # #17 part 3

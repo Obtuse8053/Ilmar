@@ -32,12 +32,15 @@ class FakeIssue:
     state: str = "open"
     assignees: list[str] = field(default_factory=list)
     pull_request: bool = False
+    author: str | None = "alice"
+    """``None``: the account was deleted."""
 
     def as_json(self, repository: str) -> dict[str, Any]:
         data: dict[str, Any] = {
             "number": self.number,
             "title": self.title,
             "body": self.body,
+            "user": None if self.author is None else {"login": self.author},
             "state": self.state,
             "labels": [{"name": name} for name in sorted(self.labels)],
             "assignees": [{"login": login} for login in self.assignees],

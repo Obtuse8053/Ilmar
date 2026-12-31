@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from ilmar.config import PORT_NAMES, Autonomy, parse_config
+from ilmar.config import PORT_NAMES, Autonomy, parse_config, targets_ilmar
 from ilmar.domain.errors import ConfigError
 
 BASE = Path("/srv/ilmar")
@@ -155,5 +155,63 @@ def test_manual_mode_keeps_today_s_rules() -> None:
     data = supervised(mode="manual")
     data["limits"] = {"max_concurrent_executions": 2}
     del data["budget"]
-    data["adapters"]["source_control"]["options"] = {"repository": "Obtuse8053/Ilmar"}
     assert parse_config(data, base_dir=BASE).autonomy.mode == "manual"
+
+
+# -- Ilmar's own repository (ADR-0054 §4) -----------------------------------------------
+
+
+def own(mode: str) -> dict[str, Any]:
+    data = autonomous() if mode == "autonomous" else supervised(mode=mode)
+    data["autonomy"].update(repository_id=1441625109)
+    data["verification"].update(self_repository=True)
+    for port in ("task_provider", "source_control"):
+        data["adapters"][port].setdefault("options", {}).update(repository="Obtuse8053/Ilmar")
+    data["adapters"]["task_provider"]["options"].update(task_authors=["alice"])
+    return data
+
+
+@pytest.mark.parametrize("mode", ["manual", "autonomous"])
+def test_ilmars_own_repository_is_a_target_with_its_conditions(mode: str) -> None:
+    assert targets_ilmar(parse_config(own(mode), base_dir=BASE))
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    [
+        (lambda d: d["verification"].update(self_repository=False), "self_repository = true"),
+        (lambda d: d["adapters"]["task_provider"]["options"].pop("task_authors"), "task_authors"),
+        (lambda d: d["adapters"]["task_provider"]["options"].update(task_authors=[]),
+         "task_authors"),
+        (lambda d: d["autonomy"].update(repository_id=987654321), "name another one"),
+        (lambda d: d["adapters"]["source_control"]["options"].update(repository="someone/other"),
+         "name another one"),
+    ],
+)  # fmt: skip
+@pytest.mark.parametrize("mode", ["manual", "autonomous"])
+def test_ilmars_own_repository_is_refused_without_a_condition(
+    mutate: Any, message: str, mode: str
+) -> None:
+    data = own(mode)
+    mutate(data)
+    with pytest.raises(ConfigError, match=message):
+        parse_config(data, base_dir=BASE)
+
+
+@pytest.mark.parametrize("by", ["id", "name"])
+def test_manual_mode_knows_ilmars_own_repository_by_its_id_or_its_name(by: str) -> None:
+    data = own("manual")
+    data["verification"].update(self_repository=False)
+    if by == "name":
+        del data["autonomy"]["repository_id"]
+        data["adapters"]["source_control"]["options"]["repository"] = "obtuse8053/ILMAR"
+    else:
+        for port in ("task_provider", "source_control"):
+            del data["adapters"][port]["options"]["repository"]
+    with pytest.raises(ConfigError, match="self_repository = true"):
+        parse_config(data, base_dir=BASE)
+
+
+def test_supervised_mode_never_targets_ilmars_own_repository() -> None:
+    with pytest.raises(ConfigError, match='"supervised" refuses Ilmar'):
+        parse_config(own("supervised"), base_dir=BASE)

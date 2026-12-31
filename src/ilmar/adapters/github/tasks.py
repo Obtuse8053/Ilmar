@@ -14,6 +14,9 @@ State model:
 * **Eligible:** an open issue (not a pull request) carrying ``eligible_label``,
   none of ``excluded_labels``, not ``claimed_label``, and unassigned (unless
   ``skip_assigned`` is off).
+* **Whose tasks (ADR-0054 §3).** With ``task_authors``, only an issue written by one
+  of these accounts is a task. An author can change the text after the issue was
+  labelled, so a label alone does not show that anyone approved what it says now.
 * ``claimed_label`` is the workflow state "taken by Ilmar". It is **owned by
   Ilmar**: it is the only label Ilmar ever adds or removes, and it must not be
   a label humans use. Labels carry no provenance, so humans claim work with
@@ -101,8 +104,11 @@ def check_settings(
     human_claim_labels: Sequence[str],
     bot_login: str | None = None,
     retry_label: str = "ilmar:retry",
+    task_authors: Sequence[str] = (),
 ) -> None:
     """The rules for a provider's settings; used before any provider is built (ADR-0019)."""
+    if not all(_LOGIN.match(author) for author in task_authors):
+        raise ValueError("task_authors must be GitHub logins")
     if bot_login is not None and not _LOGIN.match(bot_login):
         raise ValueError("bot_login must be a GitHub login, such as 'my-app[bot]'")
     if not _REPOSITORY.match(repository):
@@ -138,6 +144,7 @@ class GitHubTaskProvider:
         skip_assigned: bool = True,
         bot_login: str | None = None,
         retry_label: str = "ilmar:retry",
+        task_authors: Sequence[str] = (),
         new_token: Callable[[], str] = lambda: secrets.token_hex(16),
     ) -> None:
         check_settings(
@@ -148,6 +155,7 @@ class GitHubTaskProvider:
             human_claim_labels=human_claim_labels,
             bot_login=bot_login,
             retry_label=retry_label,
+            task_authors=task_authors,
         )
         self._client = client
         self._repository = repository
@@ -159,6 +167,7 @@ class GitHubTaskProvider:
         self._excluded = frozenset(excluded_labels)
         self._human_claims = frozenset(human_claim_labels)
         self._skip_assigned = skip_assigned
+        self._authors = frozenset(author.lower() for author in task_authors)
         self._bot_login = bot_login
         self._login: str | None = None  # learned once; never a tracker standing
         self._new_token = new_token
@@ -206,6 +215,8 @@ class GitHubTaskProvider:
         number = self._number(ref)
         issue = None if number is None else self._issue(number)
         if number is None or issue is None or not self._is_open_task(issue):
+            return Claim(ClaimOutcome.NOT_ELIGIBLE)
+        if not self._by_listed_author(issue):
             return Claim(ClaimOutcome.NOT_ELIGIBLE)
         claims = self._claims(number)
         own = [c for c in claims if self._authentic(c)]
@@ -288,6 +299,8 @@ class GitHubTaskProvider:
             reasons.add("task-unlabelled")
         if labels & self._excluded:
             reasons.add("task-excluded")
+        if not self._by_listed_author(issue):
+            reasons.add("task-author-unlisted")
         if self._claimed_by_human(issue):
             reasons.add("task-claimed-by-human")
         if len(own) != len(claims):
@@ -508,6 +521,13 @@ class GitHubTaskProvider:
         labels = _labels(issue)
         return self._eligible in labels and not labels & self._excluded
 
+    def _by_listed_author(self, issue: Any) -> bool:
+        """An unknown author (a deleted account) is never a listed one."""
+        if not self._authors:
+            return True
+        login = (issue.get("user") or {}).get("login")
+        return isinstance(login, str) and login.lower() in self._authors
+
     def _assigned(self, issue: Any) -> bool:
         return self._skip_assigned and bool(issue.get("assignees"))
 
@@ -518,6 +538,7 @@ class GitHubTaskProvider:
         return (
             self._is_open_task(issue)
             and self._has_eligible_labels(issue)
+            and self._by_listed_author(issue)
             and self._claimed not in _labels(issue)
             and not self._claimed_by_human(issue)
         )

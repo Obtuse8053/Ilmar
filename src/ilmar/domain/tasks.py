@@ -129,7 +129,9 @@ STANDING_REASONS: dict[Standing, frozenset[str]] = {
     Standing.CLAIMED_BY_OTHER: frozenset(
         {"task-claimed-by-human", "task-claimed-by-other-instance"}
     ),
-    Standing.INELIGIBLE: frozenset({"task-closed", "task-unlabelled", "task-excluded"}),
+    Standing.INELIGIBLE: frozenset(
+        {"task-closed", "task-unlabelled", "task-excluded", "task-author-unlisted"}
+    ),
     Standing.GONE: frozenset({"task-gone"}),
 }
 """The reason codes each standing may carry; registered in ADR-0024's registry."""
@@ -141,6 +143,7 @@ REASON_PRECEDENCE: tuple[str, ...] = (
     "task-claimed-by-other-instance",
     "task-unlabelled",
     "task-excluded",
+    "task-author-unlisted",
     "task-claim-lost",
 )
 """The most decisive reason first, when several apply (ADR-0026 §1)."""

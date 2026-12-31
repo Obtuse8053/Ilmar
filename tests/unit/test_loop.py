@@ -32,7 +32,7 @@ from ilmar.adapters.memory import InMemoryExecutionStore
 from ilmar.core import operator_requests
 from ilmar.core.components import AgentSandbox, Components, Target
 from ilmar.core.layout import WorkspaceLayout
-from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
+from ilmar.core.loop import LoopFacts, TrialUse, _target_blocker, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
 from ilmar.core.starts import StartLimits, read_starts, start_log_path
 from ilmar.domain.budget import Suspension, SuspensionReason
@@ -754,9 +754,34 @@ def test_ilmar_or_any_fork_of_it_is_never_the_live_target(live: RepositoryIdenti
         assert "Ilmar's own repository, or a fork of it" in refused[1]
 
 
-def test_ilmar_s_id_is_refused_wherever_a_target_is_named() -> None:
-    with pytest.raises(ValueError, match="own repository"):
-        replace(EVIDENCE, repository_id=ILMAR_REPOSITORY_ID)
+def _own_gate(mode: str) -> GateRecord:
+    evidence = replace(EVIDENCE, mode=mode, repository_id=ILMAR_REPOSITORY_ID)
+    return replace(GATE, evidence=evidence)
+
+
+@pytest.mark.parametrize(
+    ("live", "allowed"),
+    [(RepositoryIdentity(ILMAR_REPOSITORY_ID), True),
+     (RepositoryIdentity(REPO_ID, (ILMAR_REPOSITORY_ID,)), False),
+     (RepositoryIdentity(REPO_ID), False)],
+    ids=["itself", "a fork", "another one"],
+)  # fmt: skip
+def test_the_live_target_may_be_ilmar_itself_but_never_a_fork(
+    live: RepositoryIdentity, allowed: bool
+) -> None:
+    """ADR-0054: ``autonomous`` mode, with the gates recorded for that very repository."""
+    given = facts(mode="autonomous", repository_id=ILMAR_REPOSITORY_ID, live_repository=live)
+    assert (_target_blocker(given, ILMAR_REPOSITORY_ID) is None) is allowed
+    supervised = replace(given, mode="supervised")
+    assert _target_blocker(supervised, ILMAR_REPOSITORY_ID) is not None
+
+
+@pytest.mark.parametrize("mode", ["supervised", "autonomous"])
+def test_a_gate_record_may_name_ilmar_itself(mode: str) -> None:
+    assert _own_gate(mode).evidence.repository_id == ILMAR_REPOSITORY_ID
+
+
+def test_a_trial_never_names_ilmar() -> None:
     with pytest.raises(ValueError, match="own repository"):
         replace(TERMS, repository_id=ILMAR_REPOSITORY_ID, repository="someone/renamed")
 
