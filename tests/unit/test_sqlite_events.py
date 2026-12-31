@@ -546,7 +546,7 @@ def test_a_covered_store_migrates_to_5_without_a_new_baseline(schema_4: Path) ->
         assert store.instance_operations() == ()  # readable before the migration
         fence = store.claim_instance("inst", now=at(10))
         added = store.events(after_seq=len(events))
-    assert version(schema_4) == SCHEMA_VERSION == 11
+    assert version(schema_4) == SCHEMA_VERSION == 12
     assert operation_rows(schema_4) == rows  # every row, byte for byte, in order
     assert event_rows(schema_4)[: len(events)] == events
     assert [e.type for e in added] == [EventType.OWNERSHIP_ACQUIRED]  # no baseline
@@ -646,7 +646,7 @@ def test_a_covered_store_migrates_to_6_without_a_new_baseline(tmp_path: Path, st
     with SQLiteExecutionStore(path) as store:
         store.claim_instance("inst", now=at(10))
         added = store.events(after_seq=len(events))
-    assert version(path) == SCHEMA_VERSION == 11
+    assert version(path) == SCHEMA_VERSION == 12
     assert operation_rows(path) == rows
     assert event_rows(path)[: len(events)] == events
     assert [e.type for e in added] == [EventType.OWNERSHIP_ACQUIRED]
@@ -735,7 +735,7 @@ def test_a_schema_6_store_migrates_to_7_keeping_every_row(tmp_path: Path) -> Non
     with SQLiteExecutionStore(path) as store:
         store.claim_instance("inst", now=at(10))
         waiting = store.list_in_states({S.RETRY_WAIT})
-    assert version(path) == SCHEMA_VERSION == 11
+    assert version(path) == SCHEMA_VERSION == 12
     # Every row keeps its values; the new column is empty: an old wait is due at once.
     assert [(*row, None) for row in before] == execution_rows(path)
     assert event_rows(path)[: len(events)] == events
@@ -773,7 +773,7 @@ def test_a_schema_7_store_migrates_to_8_keeping_every_row(tmp_path: Path) -> Non
         store.claim_instance("inst", now=at(10))
         assert store.suspension() is None
         assert store.budget_totals(at(10)) == BudgetTotals()
-    assert version(path) == SCHEMA_VERSION == 11
+    assert version(path) == SCHEMA_VERSION == 12
     assert before == execution_rows(path)
     assert event_rows(path)[: len(events)] == events
     with closing(sqlite3.connect(path)) as conn:
@@ -856,7 +856,7 @@ def test_a_schema_10_store_migrates_to_11_keeping_its_gate_records(tmp_path: Pat
         store.commit(fence, Commit(gate=GateRecorded(evidence, at(11))),
                      context=person(fence, 11))  # fmt: skip
         assert [r.seq for r in store.gate_records()] == [1, 2, 3]  # no number is reused
-    assert version(path) == SCHEMA_VERSION == 11
+    assert version(path) == SCHEMA_VERSION == 12
     assert gate_rows(path)[:2] == rows
     assert event_rows(path)[: len(events)] == events
     names = {name for _, name, _ in schema(path)}

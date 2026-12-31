@@ -48,6 +48,7 @@ from ilmar.domain.budget import (
     BudgetTotals,
     Charge,
     ChargeKind,
+    FinalCost,
     Suspension,
     SuspensionReason,
     utc_day,
@@ -95,10 +96,11 @@ from ilmar.ports.execution_store import (
     check_commit,
     check_create,
     check_fence,
+    check_final_costs,
     check_trial,
 )
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 """The version this code writes. A database is at it once it has been claimed."""
 NEW_DATABASE_VERSION = 3
 """A brand-new database is created at this version: no events yet, since the
@@ -520,6 +522,29 @@ BEGIN SELECT RAISE(ABORT, 'gate reviews cannot be removed'); END;
 CREATE TRIGGER gate_review_cannot_change BEFORE UPDATE ON gate_review
 BEGIN SELECT RAISE(ABORT, 'gate reviews cannot change'); END;
 """,
+    # ADR-0029 amendment (2026-12-31) and #288: an attempt's final cost, written
+    # once when it ends. Attempts that have ended keep what was already charged.
+    11: """
+CREATE TABLE spending_ledger (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id  TEXT NOT NULL REFERENCES executions (id),
+    attempt       INTEGER NOT NULL CHECK (attempt >= 1),
+    amount_micros INTEGER NOT NULL CHECK (amount_micros >= 0),
+    at            TEXT NOT NULL,
+    UNIQUE (execution_id, attempt)
+) STRICT;
+
+CREATE TRIGGER spending_ledger_cannot_be_removed BEFORE DELETE ON spending_ledger
+BEGIN SELECT RAISE(ABORT, 'final costs cannot be removed'); END;
+CREATE TRIGGER spending_ledger_cannot_change BEFORE UPDATE ON spending_ledger
+BEGIN SELECT RAISE(ABORT, 'final costs cannot change'); END;
+
+INSERT INTO spending_ledger (execution_id, attempt, amount_micros, at)
+    SELECT b.execution_id, b.attempt, SUM(b.amount_micros), MAX(b.at)
+    FROM budget_ledger b JOIN executions e ON e.id = b.execution_id
+    WHERE e.is_terminal = 1 OR b.attempt < e.attempt
+    GROUP BY b.execution_id, b.attempt ORDER BY MIN(b.seq);
+""",
 }
 
 GATE_SCHEMA_VERSION = 9
@@ -531,6 +556,8 @@ TRIAL_SCHEMA_VERSION = 10
 
 BUDGET_SCHEMA_VERSION = 8
 """The first version with ``budget_ledger`` and ``suspension`` (#18)."""
+SPENDING_SCHEMA_VERSION = 12
+"""The first version with ``spending_ledger``, the final costs (#288)."""
 
 _BASE_COLUMNS = (
     "id, task_provider, task_key, state, attempt, version, created_at, updated_at, "
@@ -678,6 +705,10 @@ class SQLiteExecutionStore:
             )
             for e, a, k, m, at in rows
         )
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        with self._reading(any_version=True) as conn:
+            return _final_cost(conn, execution_id, attempt)
 
     def list_in_states(self, states: Collection[ExecutionState]) -> Sequence[Execution]:
         values = sorted({state.value for state in states})
@@ -837,6 +868,11 @@ class SQLiteExecutionStore:
                     (_encode_time(at),),
                 ).fetchone()[0]),
             )  # fmt: skip
+            check_final_costs(
+                changes,
+                reserved=lambda e, a: _reserved(conn, e, a),
+                final_cost=lambda e, a: _final_cost(conn, e, a),
+            )
             # Derived and paired against the stored rows, before any is written.
             events = event_log.commit_events(
                 fence,
@@ -1710,7 +1746,44 @@ def _budget_totals(conn: sqlite3.Connection, at: datetime) -> BudgetTotals:
     return BudgetTotals(_integer(day), _integer(month))
 
 
+def _reserved(conn: sqlite3.Connection, execution_id: str, attempt: int) -> bool:
+    if _version(conn) < BUDGET_SCHEMA_VERSION:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM budget_ledger WHERE execution_id = ? AND attempt = ? AND kind = ?",
+        (execution_id, attempt, ChargeKind.RESERVATION.value),
+    ).fetchone()
+    return row is not None
+
+
+def _final_cost(conn: sqlite3.Connection, execution_id: str, attempt: int) -> FinalCost | None:
+    if _version(conn) < SPENDING_SCHEMA_VERSION:
+        return None
+    row = conn.execute(
+        "SELECT amount_micros, at FROM spending_ledger WHERE execution_id = ? AND attempt = ?",
+        (execution_id, attempt),
+    ).fetchone()
+    if row is None:
+        return None
+    amount, at = row
+    return FinalCost(execution_id, attempt, _integer(amount), _decode_time(_text(at)))
+
+
+def _write_final_costs(conn: sqlite3.Connection, costs: Sequence[FinalCost]) -> None:
+    if not costs:
+        return
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store predates final costs; claim it to migrate")
+    for cost in costs:
+        conn.execute(
+            "INSERT INTO spending_ledger (execution_id, attempt, amount_micros, at) "
+            "VALUES (?, ?, ?, ?)",
+            (cost.execution_id, cost.attempt, cost.amount_micros, _encode_time(cost.at)),
+        )
+
+
 def _write_accounting(conn: sqlite3.Connection, changes: Commit) -> None:
+    _write_final_costs(conn, changes.final_costs)
     if not (changes.charges or changes.suspend is not None or changes.resume is not None):
         return
     if _version(conn) < BUDGET_SCHEMA_VERSION:  # pragma: no cover - claim migrates first

@@ -11,6 +11,7 @@ from ilmar.domain.budget import (
     BudgetTotals,
     Charge,
     ChargeKind,
+    FinalCost,
     Suspension,
     exhausted,
     utc_day,
@@ -91,6 +92,9 @@ class ExecutionStore(Protocol):
     Accounting and suspension (ADR-0029 §2 and §3):
 
     * charges are append-only: never changed, removed or refunded;
+    * final costs (ADR-0029 amendment of 2026-12-31) are append-only too: one
+      per attempt, written when the attempt ends, for an attempt that has a
+      stored reservation. :func:`check_final_costs` refuses the rest;
     * :meth:`commit` checks :func:`check_budget` in its transaction, so an
       attempt starts only with its reservation, within the allowances given,
       and never while a suspension is in force.
@@ -148,6 +152,10 @@ class ExecutionStore(Protocol):
 
     def charges(self, execution_id: str) -> Sequence[Charge]:
         """The execution's charges, in the order they were written."""
+        ...
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        """The attempt's final cost, or ``None`` while it has none."""
         ...
 
     def history(self, execution_id: str) -> Sequence[Transition]:
@@ -458,6 +466,26 @@ def check_trial(  # noqa: C901 - older than the size limit
     added = sum(c.amount_micros for c in changes.charges)
     if added and charged_since(cap.since) + added > cap.max_spend_micros:
         refuse("the trial's spending cap would be exceeded")
+
+
+def check_final_costs(
+    changes: Commit,
+    *,
+    reserved: Callable[[str, int], bool],
+    final_cost: Callable[[str, int], FinalCost | None],
+) -> None:
+    """ADR-0029 amendment (2026-12-31): an attempt's final cost is written once.
+    Refused with ``LedgerIntegrityError``, and nothing is written, when it names
+    an attempt with no stored reservation, or one that already has a final cost."""
+    for cost in changes.final_costs:
+        if not reserved(cost.execution_id, cost.attempt):
+            raise LedgerIntegrityError(
+                f"{cost.execution_id} attempt {cost.attempt} has no reservation to settle"
+            )
+        if final_cost(cost.execution_id, cost.attempt) is not None:
+            raise LedgerIntegrityError(
+                f"{cost.execution_id} attempt {cost.attempt} already has a final cost"
+            )
 
 
 def check_commit(  # noqa: C901 - older than the size limit

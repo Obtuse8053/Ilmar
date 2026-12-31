@@ -16,7 +16,15 @@ from collections.abc import Collection, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from ilmar.domain.budget import BudgetTotals, Charge, Suspension, utc_day, utc_month
+from ilmar.domain.budget import (
+    BudgetTotals,
+    Charge,
+    ChargeKind,
+    FinalCost,
+    Suspension,
+    utc_day,
+    utc_month,
+)
 from ilmar.domain.errors import (
     ConcurrencyConflictError,
     DuplicateExecutionError,
@@ -46,6 +54,7 @@ from ilmar.ports.execution_store import (
     check_commit,
     check_create,
     check_fence,
+    check_final_costs,
     check_trial,
 )
 
@@ -59,6 +68,7 @@ class InMemoryExecutionStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._charges: list[Charge] = []
+        self._final_costs: dict[tuple[str, int], FinalCost] = {}
         self._suspension: Suspension | None = None
         self._gates: list[GateRecord] = []
         self._trials: list[TrialRecord] = []
@@ -191,6 +201,11 @@ class InMemoryExecutionStore:
                 ),
                 charged_since=lambda at: sum(c.amount_micros for c in self._charges if c.at >= at),
             )
+            check_final_costs(
+                changes,
+                reserved=self._reserved,
+                final_cost=lambda e, a: self._final_costs.get((e, a)),
+            )
             events = event_log.commit_events(
                 fence,
                 changes,
@@ -219,12 +234,21 @@ class InMemoryExecutionStore:
             for resource in changes.resources:
                 self._resources[resource.key] = resource
             self._charges.extend(changes.charges)
+            for cost in changes.final_costs:
+                self._final_costs[(cost.execution_id, cost.attempt)] = cost
             if changes.suspend is not None:
                 self._suspension = changes.suspend
             if changes.resume is not None:
                 self._suspension = None
             self._write_gate(changes, context)
             self._append(events)
+
+    def _reserved(self, execution_id: str, attempt: int) -> bool:
+        return any(
+            c.execution_id == execution_id and c.attempt == attempt
+            and c.kind is ChargeKind.RESERVATION
+            for c in self._charges
+        )  # fmt: skip
 
     def _totals(self, at: datetime) -> BudgetTotals:
         day, month = utc_day(at), utc_month(at)
@@ -286,6 +310,10 @@ class InMemoryExecutionStore:
     def charges(self, execution_id: str) -> Sequence[Charge]:
         with self._lock:
             return tuple(c for c in self._charges if c.execution_id == execution_id)
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        with self._lock:
+            return self._final_costs.get((execution_id, attempt))
 
     def events(
         self,
