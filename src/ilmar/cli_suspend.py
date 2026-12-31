@@ -281,6 +281,17 @@ def _request_suspend(
     return OK
 
 
+def _spend_line(label: str, *, spent: int, total: int, allowance: int) -> str:
+    """What is final, what is still reserved, and what of the allowance is free.
+    ``total`` is final amounts plus open reservations; free is never below 0."""
+    reserved = total - spent
+    free = max(0, allowance - total)
+    return (
+        f"{label}: {micros_to_usd(spent)} USD spent, {micros_to_usd(reserved)} USD reserved, "
+        f"{micros_to_usd(free)} of {micros_to_usd(allowance)} USD free"
+    )
+
+
 def _status(config: IlmarConfig, *, out: TextIO, err: TextIO, now: datetime) -> int:
     try:
         opener = event_reader(config)
@@ -309,10 +320,20 @@ def _status(config: IlmarConfig, *, out: TextIO, err: TextIO, now: datetime) -> 
         print("budget: none configured (no reservations are charged)", file=out)
     else:
         limits = config.budget.limits
-        print(f"today (UTC): {micros_to_usd(totals.day_micros)} of "
-              f"{micros_to_usd(limits.daily_micros)} USD reserved", file=out)  # fmt: skip
-        print(f"this month: {micros_to_usd(totals.month_micros)} of "
-              f"{micros_to_usd(limits.monthly_micros)} USD reserved", file=out)  # fmt: skip
+        day = _spend_line(
+            "today (UTC)",
+            spent=totals.day_spent_micros,
+            total=totals.day_micros,
+            allowance=limits.daily_micros,
+        )
+        month = _spend_line(
+            "this month",
+            spent=totals.month_spent_micros,
+            total=totals.month_micros,
+            allowance=limits.monthly_micros,
+        )
+        print(day, file=out)
+        print(month, file=out)
         print(f"reservation per attempt: {micros_to_usd(limits.reserve_micros)} USD", file=out)
     for event in pending:  # ADR-0039: blocks every resume until reviewed
         print(f"uncertain gateway spend awaiting review: execution {event.execution} "
