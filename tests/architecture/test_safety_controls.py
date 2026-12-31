@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ADR-0031 §1 and §5, narrowed by ADR-0053 §2 (#92, #98): the protected list
-covers the governance files, the tests that hold the rules, and the parts of Ilmar's
-code that hold the sandbox, the credentials, spending, stopping and the gates.
-Neither the list nor the verification policy has a candidate-side source.
+"""ADR-0031 §1 and §5, amended by ADR-0053 (#92, #98): CI and git configuration are
+never pushed. A change to the governance files, the tests that hold the rules, or the
+parts of Ilmar's code that hold the sandbox, the credentials, spending, stopping and the
+gates may be proposed, and waits for the maintainer.
+Neither the lists nor the verification policy have a candidate-side source.
 
 * **The same list twice.** The merge rule in ``.github/`` cannot import this package,
-  so it has its own copy. Here the two are compared, and every entry must exist.
+  so it has its own copy. **It is what makes such a change wait**, so here it must hold
+  everything on Ilmar's own list, and every entry must exist.
 * **Explicit requirements.** ``REQUIRED`` names paths that must stay
   protected whatever the list's shape.
 * The list is constants in a module with no file, network or environment
@@ -28,7 +30,8 @@ import merge_rule
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "ilmar"
 LIST_MODULE = SRC / "domain" / "safety_controls.py"
-PROTECTED = safety_controls(self_repository=True)
+NEVER_PUSHED = safety_controls()
+PROTECTED = (*NEVER_PUSHED, *ILMAR_REPOSITORY)
 
 REQUIRED = (
     "AGENTS.md",
@@ -74,16 +77,34 @@ def test_every_required_path_is_protected() -> None:
     assert missing == [], f"ADR-0031 §1: these must be protected: {missing}"
 
 
+def test_the_merge_rule_holds_every_required_path() -> None:
+    """Ilmar may push these, except the first list, so only the merge rule holds them."""
+    free = [p for p in REQUIRED if not merge_rule.is_listed(p)]
+    assert free == [], f"ADR-0053: these would merge without the maintainer: {free}"
+
+
+@pytest.mark.parametrize("pattern", ILMAR_REPOSITORY)
+def test_the_merge_rule_holds_everything_on_ilmars_own_list(pattern: str) -> None:
+    for start in ("", "deep/er/") if pattern.startswith("**/") else ("",):
+        path = start + pattern.removeprefix("**/")
+        assert merge_rule.is_listed(f"{path}new" if path.endswith("/") else path)
+
+
+def test_only_ci_and_git_configuration_is_never_pushed() -> None:
+    """GitHub may run a changed workflow as soon as the pull request opens."""
+    assert touched([".github/workflows/ci.yml", "a/.gitattributes", ".gitmodules"], NEVER_PUSHED)
+    assert touched(["src/ilmar/domain/budget.py", "AGENTS.md"], NEVER_PUSHED) == ()
+
+
 def test_the_merge_rule_lists_the_same_code() -> None:
-    """ADR-0053 §2: what Ilmar never pushes and what never merges by itself."""
     code = {p for p in ILMAR_REPOSITORY if p.startswith("src/")}
     assert code == {p for p in merge_rule.LISTED_PATHS if p.startswith("src/")}
 
 
-def test_ilmar_pushes_no_other_listed_path_except_a_decision() -> None:
-    """A proposed decision may be a pull request, which then waits for the maintainer."""
-    pushed = [p for p in merge_rule.LISTED_PATHS if not touched([p, f"{p}x"], PROTECTED)]
-    assert pushed == ["docs/architecture/decisions/"]
+def test_ilmars_own_list_has_every_listed_path_except_the_decisions() -> None:
+    """Those are flagged only where the operator adds them (``extra_protected_paths``)."""
+    unflagged = [p for p in merge_rule.LISTED_PATHS if not touched([p, f"{p}x"], PROTECTED)]
+    assert unflagged == ["docs/architecture/decisions/"]
 
 
 @pytest.mark.parametrize("entry", [p for p in ILMAR_REPOSITORY if "*" not in p])
@@ -95,7 +116,7 @@ def test_every_entry_exists(entry: str) -> None:
 
 
 @pytest.mark.parametrize("path", ["src/ilmar/core/worker.py", "src/ilmar/new.py", "docs/a.md"])
-def test_ilmar_may_propose_changes_to_the_rest(path: str) -> None:
+def test_the_rest_is_not_protected(path: str) -> None:
     assert touched([path], PROTECTED) == ()
 
 

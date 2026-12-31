@@ -36,8 +36,9 @@ exhausted budget always ends in a suspended state.
   for the maintainer. The protected list and the verification policy come from
   the running release and the operator's configuration, never from a
   candidate.
-  - **In Ilmar's own code**, ADR-0053 lists the protected parts. Ilmar may
-    propose changes to the rest. Ilmar's own repository is a target only
+  - **In Ilmar's own repository**, ADR-0053 lists more protected parts. Ilmar
+    may propose a change to them as a pull request, which never merges by rule
+    and waits for the maintainer. Ilmar's own repository is a target only
     under the conditions of ADR-0054.
 - **Reservations are accounting, not cost limits.** In Mode 1 each execution
   is charged a fixed, conservative reservation before it starts, and the

@@ -36,8 +36,16 @@ LISTED_PATHS = (
     "THIRD_PARTY_NOTICES.md",
     # What CI checks, and the decisions themselves.
     "pyproject.toml",
+    "requirements/",
     "scripts/",
     "docs/architecture/decisions/",
+    # The tests that hold the rules, and those that run with real credentials. A new file
+    # here waits too.
+    "tests/architecture/",
+    "tests/contracts/",
+    "tests/integration/",
+    "tests/fixtures/claude_code_streams/",
+    "tests/live_harness.py",
     # Sandbox, gateway and credentials.
     "src/ilmar/adapters/podman/",
     "src/ilmar/adapters/credentials.py",
@@ -60,7 +68,8 @@ LISTED_NAMES = (
     "CLAUDE.md",
     ".claude",
     ".mcp.json",
-    # They change what ruff, mypy or pytest checks, and win over the root pyproject.toml.
+    # They change what ruff, mypy or pytest checks, and most win over the root pyproject.toml.
+    "conftest.py",
     "pyproject.toml",
     "ruff.toml",
     ".ruff.toml",

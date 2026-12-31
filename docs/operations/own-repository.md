@@ -13,7 +13,7 @@ mode = "manual"                # later "autonomous"; never "supervised"
 repository_id = 1441625109
 
 [verification]
-self_repository = true         # protects Ilmar's own safety controls
+self_repository = true         # changes to Ilmar's own safety controls wait for you
 
 [adapters.task_provider.options]
 repository = "Obtuse8053/Ilmar"

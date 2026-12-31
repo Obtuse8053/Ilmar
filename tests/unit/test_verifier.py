@@ -19,7 +19,7 @@ from ilmar.domain.agent import AgentOutcome, AgentResult
 from ilmar.domain.changes import CandidateRevision, RepositoryRef
 from ilmar.domain.errors import ContainmentError, ProviderError
 from ilmar.domain.execution import Execution, ExecutionState
-from ilmar.domain.safety_controls import safety_controls
+from ilmar.domain.safety_controls import ILMAR_REPOSITORY, safety_controls
 from ilmar.domain.verification import (
     CheckClass,
     EvidenceRecord,
@@ -638,7 +638,7 @@ def test_paths_without_a_secret_are_recorded_as_before(world: World) -> None:
 
 # -- protected safety controls (#92, ADR-0031) ---------------------------------------
 
-SAFETY = safety_controls(self_repository=True)
+SAFETY = safety_controls(("ops/",))
 
 
 def safety_verify(
@@ -658,7 +658,7 @@ def safety_verify(
         (workspace / link).symlink_to(to)
     candidate = world.scm.freeze_candidate(REPO, base_revision=base, workspace=workspace,
                                            message="m")  # fmt: skip
-    return world.verifier(safety_controls=SAFETY).verify(
+    return world.verifier(safety_controls=SAFETY, protected_paths=ILMAR_REPOSITORY).verify(
         execution=world.execution(candidate), repository=REPO, candidate=candidate,
         agent_result=COMPLETED, owner=OWNER,
     )  # fmt: skip
@@ -667,11 +667,11 @@ def safety_verify(
 @pytest.mark.parametrize(
     "changes",
     [
-        {"src/ilmar/domain/budget.py": "x\n"},  # spending
-        {"src/ilmar/domain/safety_controls.py": "EVERY_TARGET = ()\n"},  # the list itself
-        {"src/ilmar/adapters/podman/new.py": "x\n"},  # the sandbox
-        {"tests/architecture/test_x.py": "x\n"},
-        {"README.md": None, "AGENTS.md": "moved\n"},  # a rename onto a control
+        {".github/merge_rule.py": "x\n"},
+        {"docs/.gitattributes": "x\n"},
+        {"ops/new.toml": "x\n"},  # the operator's addition
+        {"src/ilmar/domain/budget.py": "x\n", ".gitmodules": "x\n"},  # beside a listed file
+        {"README.md": None, ".github/README.md": "moved\n"},  # a rename onto a control
     ],
 )
 def test_a_candidate_touching_a_safety_control_is_rejected_and_nothing_runs(
@@ -684,16 +684,29 @@ def test_a_candidate_touching_a_safety_control_is_rejected_and_nothing_runs(
     (check,) = [c for c in record.checks if c.name == "safety-controls"]
     assert not check.passed
     for path in changes:
-        if changes[path] is not None:
+        if changes[path] is not None and not path.startswith("src/"):
             assert path in check.detail
     assert record.review_reasons[0] == check.detail
 
 
 def test_a_link_to_a_safety_control_is_rejected(world: World) -> None:
-    record = safety_verify(world, {}, links={"docs/policy.py": "../src/ilmar/domain/budget.py"})
+    record = safety_verify(world, {}, links={"docs/policy.py": "../.github/merge_rule.py"})
     assert record.verdict is Verdict.REJECTED_PROTECTED_PATH
     (check,) = [c for c in record.checks if c.name == "safety-controls"]
     assert "docs/policy.py" in check.detail
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["src/ilmar/domain/budget.py", "src/ilmar/domain/safety_controls.py", "requirements/new.txt"],
+)
+def test_a_change_to_ilmars_own_list_is_checked_and_flagged(world: World, path: str) -> None:
+    """ADR-0053, amended 2026-12-31: it becomes a pull request that waits."""
+    record = safety_verify(world, {"src/app.py": "print(2)\n", path: "x\n"})
+    assert record.verdict is Verdict.PUBLISH_FOR_REVIEW
+    assert world.runtime.started != []
+    assert record.protected_paths == (path,)
+    assert f"protected-paths: {path}" in record.review_reasons
 
 
 def test_a_candidate_clear_of_safety_controls_is_verified_as_before(world: World) -> None:
@@ -711,9 +724,9 @@ def test_ci_configuration_in_a_target_with_safety_controls_is_protected(world: W
 
 @pytest.mark.parametrize("path", ["docs/AGENTS.md", "CLAUDE.md", ".claude/settings.json"])
 def test_agent_instructions_elsewhere_stay_review_only(world: World, path: str) -> None:
-    """Hard-blocked only in Ilmar's own repository; other targets keep the review flag."""
+    """The review flag, as in Ilmar's own repository."""
     execution, candidate = world.candidate({"src/app.py": "print(2)\n", path: "x\n"})
-    record = world.verifier(safety_controls=safety_controls(self_repository=False)).verify(
+    record = world.verifier(safety_controls=safety_controls()).verify(
         execution=execution, repository=REPO, candidate=candidate, agent_result=COMPLETED,
         owner=OWNER,
     )  # fmt: skip

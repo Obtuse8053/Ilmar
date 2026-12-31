@@ -41,7 +41,7 @@ def test_the_agent_gets_every_pattern_the_running_policy_refuses(tmp_path: Path)
     """The built-in list, the operator's additions and the CI configuration paths."""
     guarded = replace(
         policy(),
-        safety_controls=safety_controls(self_repository=False, extra=("docs/rules/",)),
+        safety_controls=safety_controls(("docs/rules/",)),
         ci_config_paths=(*DEFAULT_CI_CONFIG_PATHS, "ci/own.yml"),
     )
     setup = make_setup(tmp_path, verification=guarded)

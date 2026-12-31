@@ -136,3 +136,28 @@ ADR-0055 moved rules from `AGENTS.md`, which is listed, to `src/ilmar/standards/
 steer every agent in every repository. That directory and `core/standards.py`, which
 chooses the text, are therefore listed too: Ilmar never pushes a change to them, and only
 the maintainer changes them.
+
+### 2026-12-31: Ilmar may propose changes to the listed paths (#98)
+
+Until now, a change of Ilmar's to a listed path was thrown away before it was pushed, and
+the merge rule would have held it anyway. So a task that needed one line in
+`domain/budget.py` could not be built by Ilmar at all.
+
+1. **Ilmar opens a pull request for such a change.** It is labelled for review and names
+   the listed files. The merge rule never merges it: it waits until the maintainer merges
+   or closes it. This replaces point 3 of the amendment of 2026-12-29 and the last
+   sentence of the amendment about the shared standards.
+2. **CI configuration, `.gitattributes` and `.gitmodules` are still never pushed**, in
+   any repository (ADR-0031). GitHub may run a changed workflow as soon as the pull
+   request opens, before anyone has looked at it.
+3. **The merge rule now lists everything that Ilmar's own list has.** New are
+   `requirements/`, `tests/architecture/`, `tests/contracts/`, `tests/integration/`,
+   `tests/fixtures/claude_code_streams/`, `tests/live_harness.py`, and `conftest.py` at any
+   depth. Without them, a new file there could have merged by itself. A test compares the
+   two lists.
+
+- Good: Ilmar can build a whole task, and a proposal changes nothing until it is merged,
+  because Ilmar runs its installed version.
+- Bad: one lock is left instead of two. A mistake in the merge rule could merge such a
+  change, and GitHub itself does not stop a person with write access from merging one.
+- Bad: the maintainer's look at the pull request is the last one before it is installed.

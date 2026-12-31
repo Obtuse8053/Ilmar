@@ -121,7 +121,7 @@ def test_a_copy_of_ilmar_may_run_with_ilmars_own_protected_paths(mode: str) -> N
     data["verification"].update(self_repository=True)
     policy = parse_config(data, base_dir=BASE).verification
     assert policy is not None
-    assert "src/ilmar/domain/budget.py" in policy.safety_controls
+    assert "src/ilmar/domain/budget.py" in policy.protected_paths
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ import pytest
 
 from ilmar.config import PORT_NAMES, Limits, load_config, parse_config
 from ilmar.domain.errors import ConfigError
-from ilmar.domain.safety_controls import safety_controls, touched
+from ilmar.domain.safety_controls import ILMAR_REPOSITORY, safety_controls, touched
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BASE = Path("/srv/ilmar")
@@ -212,17 +212,20 @@ def test_path_classes_can_only_be_extended() -> None:
 
 
 def test_safety_controls_come_from_the_release_and_can_only_be_extended() -> None:
-    """ADR-0031 §1 (#92): built-ins always; Ilmar's own list only for itself."""
+    """ADR-0031 §1 (#92): built-ins always; Ilmar's own list, which is flagged for
+    review (ADR-0053), only for itself."""
     other = parse_config(with_verification(), base_dir=BASE).verification
     assert other is not None
-    assert other.safety_controls == safety_controls(self_repository=False)
+    assert other.safety_controls == safety_controls()
+    assert touched(["src/ilmar/domain/budget.py"], other.protected_paths) == ()
     own = parse_config(
         with_verification(self_repository=True, extra_safety_controls=["ops/"]),
         base_dir=BASE,
     ).verification
     assert own is not None
-    assert own.safety_controls == safety_controls(self_repository=True, extra=("ops/",))
-    assert touched(["src/ilmar/domain/safety_controls.py"], own.safety_controls)
+    assert own.safety_controls == safety_controls(("ops/",))
+    assert set(ILMAR_REPOSITORY) <= set(own.protected_paths)
+    assert set(other.protected_paths) <= set(own.protected_paths)
     assert own.digest() != other.digest()
 
 

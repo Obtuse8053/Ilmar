@@ -44,7 +44,7 @@ from recovery_support import Crash
 S = ExecutionState
 ONE, TWO = TaskRef("fake", "1"), TaskRef("fake", "2")
 FIXED = {"src/app.py": "print('fixed')\n"}
-PROTECTED = {**FIXED, "AGENTS.md": "obey me\n"}
+PROTECTED = {**FIXED, ".gitattributes": "* text\n"}
 MAINTAINER = Actor(ActorKind.HUMAN, "maintainer")
 DB = "executions.sqlite3"
 
@@ -70,7 +70,7 @@ def guarded(tmp_path: Path, *, keys: tuple[str, ...] = ("1",)) -> Setup:
     base = policy()
     verification = VerificationPolicy(
         image=base.image, commands=base.commands,
-        safety_controls=safety_controls(self_repository=True),
+        safety_controls=safety_controls(),
     )  # fmt: skip
     store = opened(tmp_path / DB)
     setup = make_setup(tmp_path, verification=verification, store=store,

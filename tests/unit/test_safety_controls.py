@@ -13,8 +13,8 @@ from ilmar.domain.safety_controls import (
 )
 from ilmar.domain.verification import path_matches
 
-SELF = safety_controls(self_repository=True)
-OTHER = safety_controls(self_repository=False)
+NEVER = safety_controls()
+SELF = (*NEVER, *ILMAR_REPOSITORY)
 
 
 def example(pattern: str) -> str:
@@ -69,19 +69,18 @@ def test_every_built_in_pattern_protects_a_path(pattern: str) -> None:
 @pytest.mark.parametrize("path", [".github/x.yml", ".gitlab-ci.yml", "a/.gitattributes",
                                   ".gitmodules", "Jenkinsfile"])  # fmt: skip
 def test_ci_and_git_configuration_are_protected_in_every_target(path: str) -> None:
-    assert touched([path], OTHER) == (path,)
+    assert touched([path], NEVER) == (path,)
 
 
-def test_ilmars_own_controls_are_not_imposed_on_other_targets() -> None:
-    assert touched(["src/ilmar/config.py", "pyproject.toml", "AGENTS.md"], OTHER) == ()
+def test_ilmars_own_controls_may_be_proposed() -> None:
+    """ADR-0053, amended 2026-12-31: they wait for the maintainer as a pull request."""
+    assert touched(["src/ilmar/domain/budget.py", "pyproject.toml", "AGENTS.md"], NEVER) == ()
 
 
 def test_operator_additions_extend_and_never_shorten_the_list() -> None:
-    extended = safety_controls(self_repository=True, extra=("ops/", "MANIFEST.md"))
-    assert extended[: len(SELF)] == SELF
-    assert "ops/" in extended
-    assert len(extended) == len(SELF) + 1  # a repeated built-in is not duplicated
-    assert set(EVERY_TARGET) <= set(safety_controls(self_repository=False, extra=()))
+    extended = safety_controls(("ops/", ".github/"))
+    assert extended == (*NEVER, "ops/")  # a repeated built-in is not duplicated
+    assert set(EVERY_TARGET) <= set(safety_controls())
 
 
 # -- what counts as touching (ADR-0031 §2) --------------------------------------------
