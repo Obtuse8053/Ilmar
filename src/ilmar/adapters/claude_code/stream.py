@@ -227,36 +227,54 @@ class StreamValidator:
         self._partial += piece
         self.held_peak = max(self.held_peak, len(self._partial))
 
-    def _complete_line(self) -> bool:  # noqa: C901 - older than the size limit
+    def _complete_line(self) -> bool:
         """Validate the finished line; return whether it is progress."""
         self.lines += 1
-        line = bytes(self._partial)
-        self._partial.clear()
-        event = self._parse(line)
+        event = self._parse(self._take_line())
         kind, subtype = event["type"], event.get("subtype")
         entry = self._telemetry_entry(kind, subtype)
         self._observe(kind, subtype)
         if entry is not None:
-            if self.result is not None:
-                if not entry.after_result:
-                    _reject(Violation.DATA_AFTER_RESULT)
-                self.telemetry_after_result += 1
-                if self.telemetry_after_result > self._max_trailing:
-                    _reject(Violation.DATA_AFTER_RESULT)
-            self.events += 1
+            self._accept_telemetry(entry)
             return False
         if kind == RESULT_TYPE:
-            if self.result is not None:
-                _reject(Violation.DUPLICATE_RESULT)
-            self.result = event
-            self.events += 1
+            self._accept_result(event)
             return True
         if kind in ACTIVITY_TYPES:
-            if self.result is not None:
-                _reject(Violation.DATA_AFTER_RESULT)
-            self.events += 1
+            self._accept_activity()
             return True
         _malformed(f"unknown type {kind}" if _PLAIN_NAME.fullmatch(kind) else "unknown type")
+
+    def _take_line(self) -> bytes:
+        """Return the finished line and empty the buffer for the next one."""
+        line = bytes(self._partial)
+        self._partial.clear()
+        return line
+
+    def _accept_telemetry(self, entry: TelemetryEntry) -> None:
+        if self.result is not None:
+            self._check_trailing_telemetry(entry)
+        self.events += 1
+
+    def _check_trailing_telemetry(self, entry: TelemetryEntry) -> None:
+        """Telemetry after the result is accepted only where the entry allows it, and
+        only up to the trailing limit."""
+        if not entry.after_result:
+            _reject(Violation.DATA_AFTER_RESULT)
+        self.telemetry_after_result += 1
+        if self.telemetry_after_result > self._max_trailing:
+            _reject(Violation.DATA_AFTER_RESULT)
+
+    def _accept_result(self, event: dict[str, Any]) -> None:
+        if self.result is not None:
+            _reject(Violation.DUPLICATE_RESULT)
+        self.result = event
+        self.events += 1
+
+    def _accept_activity(self) -> None:
+        if self.result is not None:
+            _reject(Violation.DATA_AFTER_RESULT)
+        self.events += 1
 
     def _parse(self, line: bytes) -> dict[str, Any]:
         try:
