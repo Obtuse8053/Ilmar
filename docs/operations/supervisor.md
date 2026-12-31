@@ -287,5 +287,7 @@ The unit runs `ilmar run --loop`, without `--trial`.
   it writes one `notice:` line a day to the log.
 - **It waits, and is not suspended,** while three of its pull requests are open.
   Merge or close one, and the next pass takes a new task.
+- **It waits, and is not suspended, when the daily allowance is used up.** It
+  goes on by itself after midnight UTC. The monthly allowance still suspends it.
 - **Every suspension stays until a person resumes it** with `ilmar resume`, also
   after an outage has passed.

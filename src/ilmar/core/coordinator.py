@@ -148,9 +148,11 @@ class Coordinator:
         events: PassEvents | None = None,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
         max_open_change_requests: int | None = None,
+        wait_for_next_day: bool = False,
     ) -> None:
         self._c = components
         self._max_open_change_requests = max_open_change_requests
+        self._wait_for_next_day = wait_for_next_day
         self._effects = effects
         self._events = events or effects.events
         self._machine = machine
@@ -193,6 +195,7 @@ class Coordinator:
         new_pass_id: Callable[[], str] = new_pass_id,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
         max_open_change_requests: int | None = None,
+        wait_for_next_day: bool = False,
     ) -> Coordinator:
         """Wire the journal, the fenced Verifier and the effects for ``components``.
 
@@ -211,6 +214,12 @@ class Coordinator:
 
         While ``max_open_change_requests`` of its change requests are open, no new
         task is taken (ADR-0050 §4). Work already begun goes on.
+
+        With ``wait_for_next_day``, a used-up daily allowance is a wait, not a
+        suspension: no new task is taken until the next UTC day, when the
+        allowance is back. The monthly allowance, a store refusal and every other
+        reason still suspend, and a ``budget-daily`` suspension already in force
+        still needs ``ilmar resume``.
         """
         lifetime = agent_sandbox_lifetime(
             execution_wall(agent_timeout_seconds, execution_wall_seconds)
@@ -257,6 +266,7 @@ class Coordinator:
             events=events,
             watch_interval_seconds=watch_interval_seconds,
             max_open_change_requests=max_open_change_requests,
+            wait_for_next_day=wait_for_next_day,
         )
         if new_id is not None:
             coordinator._new_id = new_id
@@ -279,7 +289,9 @@ class Coordinator:
         suspended = self.suspend_if_exhausted(results, now)
         stopping = self._worker.process_stop.is_set()  # #238: nothing new starts
         admitting = behind is None and suspended is None and not stopping
-        full = self._waiting_for_review() if admitting else None
+        full = None
+        if admitting:
+            full = self._waiting_for_review() or self._waiting_for_next_day(now)
         if full is not None:
             results.append(WorkerResult("admission", Outcome.WAITING, full))
         if admitting and full is None:  # otherwise the label stays for a later pass
@@ -339,6 +351,35 @@ class Coordinator:
             return None
         return f"{waiting} change requests wait for a person; no new task until one is decided"
 
+    def _waiting_for_next_day(self, now: datetime) -> str | None:
+        """A wait, not a suspension, when the daily allowance is used up and
+        ``wait_for_next_day`` is on. The allowance is back after midnight UTC, and
+        the next pass that finds it so takes new work."""
+        if not self._wait_for_next_day or self._budget is None:
+            return None
+        totals = self._store.budget_totals(now)
+        reason = exhausted(self._budget, totals, self._budget.reserve_micros)
+        if reason is SuspensionReason.BUDGET_DAILY:
+            return "the daily allowance is used up; new work starts after midnight UTC"
+        return None
+
+    def _budget_reason(self, results: list[WorkerResult], now: datetime) -> SuspensionReason | None:
+        """The budget reason that suspends now, or ``None``. A ``budget-*`` refusal
+        in ``results`` always counts; otherwise the allowances are checked, and a
+        used-up daily one does not count when ``wait_for_next_day`` is on."""
+        reason: SuspensionReason | None = None
+        for result in results:
+            if result.outcome is Outcome.SUSPENDED and result.code in _BUDGET_REASONS:
+                reason = SuspensionReason(result.code)
+        if reason is not None or self._budget is None:
+            return reason
+        reason = exhausted(
+            self._budget, self._store.budget_totals(now), self._budget.reserve_micros
+        )
+        if reason is SuspensionReason.BUDGET_DAILY and self._wait_for_next_day:
+            return None
+        return reason
+
     def suspend_if_exhausted(self, results: list[WorkerResult], now: datetime) -> Suspension | None:
         """The suspension in force after this check (ADR-0029 §2 and §3).
 
@@ -353,14 +394,7 @@ class Coordinator:
             return self._suspend(
                 Suspension(SuspensionReason.KILL_SWITCH, now, detail="the kill-switch file exists")
             )
-        reason: SuspensionReason | None = None
-        for result in results:
-            if result.outcome is Outcome.SUSPENDED and result.code in _BUDGET_REASONS:
-                reason = SuspensionReason(result.code)
-        if reason is None and self._budget is not None:
-            reason = exhausted(
-                self._budget, self._store.budget_totals(now), self._budget.reserve_micros
-            )
+        reason = self._budget_reason(results, now)
         if reason is None:
             return None
         period = "daily" if reason is SuspensionReason.BUDGET_DAILY else "monthly"
