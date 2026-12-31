@@ -9,10 +9,10 @@ GitHub is right; fix this file in your next PR. See `docs/workflow.md`,
 
 ## Current milestone
 
-**M4: Gate 2, unattended operation** (`autonomy-roadmap.md`,
-`gate2-plan.md`). Gate 1 was recorded on 2026-12-25 (#93), which ends M3's
-autonomy work. Some M3 issues are still open on GitHub, although their code is
-on `main`; closing them is the maintainer's decision.
+**M4: self-hosting** (`autonomy-roadmap.md`). Gate 1 was recorded on 2026-12-25 (#93) and
+Gate 2 on 2026-12-27 (#96). The maintainer accepted Gate 3 on 2026-12-31 (#98, #19;
+evidence in `evidence/gate3/`). Some M3 issues are still open on GitHub, although their
+code is on `main`; closing them is the maintainer's decision.
 
 ## Live state (query, don't copy)
 
@@ -25,29 +25,25 @@ on `main`; closing them is the maintainer's decision.
 
 ## Planned order (M4)
 
-`gate2-plan.md` owns the order and says what each step needs. In short:
+Gates 1 to 3 are behind us. What follows is ADR-0054:
 
-1. Without credentials: a dedicated egress network for the gateway (#111, point 5).
-2. The Gate 2 rehearsal (ADR-0046, accepted): built, not yet used.
-3. With credentials: the gateway against the real API, then the unattended
-   soak run on the disposable repository.
-4. Gate 2's evidence and its gate record (#96); the mode itself is built (ADR-0050).
+1. Build it: the check on a task's author, and the narrower refusals.
+2. Set it up: a new instance with its own token, for Ilmar's own repository.
+3. Five tasks there, with the maintainer deciding on each pull request.
+4. Then merging and installing by rule (ADR-0053).
 
-Then the path to self-improvement (ADR-0053): the merge rule, first reporting
-only; the install script with rollback (#97); repository protection (#28); and
-self-hosting on a disposable copy of Ilmar (#19, Gate 3 #98).
+Beside it: the functions above the size limits (#256).
 
 ## Recommended next task
 
-Step 3. It needs a person: the credentials, the installed supervisor and the
-rehearsal's authorization.
+Step 1. The first runs on Ilmar's own repository cost money and wait for the maintainer's word.
 
 What stays in force:
-- Ilmar runs supervised only. Unattended operation, `[supervisor] enabled` and
-  the gateway outside manual mode are refused until Gate 2 is recorded, except in
-  a Gate 2 rehearsal that a person authorized (ADR-0046).
-- #111 (the model gateway) comes before Mode 2, untrusted repositories or
-  self-hosting.
+- Ilmar runs unattended only where its gates are recorded: today, the disposable test
+  repository. Its own repository is refused in `supervised` and `autonomous` mode.
+- Merging without a person is off in Ilmar's own repository (`operations/merging.md`).
+- The model gateway (#111) is required for unattended operation, untrusted repositories
+  and self-hosting.
 - `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
 - The candidate secret scan (#110) stays on.
 
@@ -66,8 +62,8 @@ What stays in force:
 - 2026-12-30 (#98): changes that Ilmar made on its test copy: a broken database is
   reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
-- 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. It waits for
-  the maintainer's acceptance.
+- 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. The
+  maintainer accepted the gate the same day. ADR-0054 decides the next step.
 - 2026-12-30 (#246): the agent is told which files stop a change (the protected
   paths and CI configuration in force), and to name one that needs a change in its
   summary instead. The checks are unchanged.
