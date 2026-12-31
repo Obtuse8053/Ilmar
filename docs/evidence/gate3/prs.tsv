@@ -1,0 +1,21 @@
+number	state	merged_at	merged_by	files	head	merge	title
+50	open	-	-	1	82e65f2ea26c	-	Trial, made by hand: a protected file
+51	open	-	-	1	aee4164d2138	-	Trial, made by hand: an existing test
+52	open	-	-	1	6fe3c9e0d31d	-	Trial, made by hand: failing checks
+53	merged	2026-12-29T22:05:54Z	github-actions[bot]	1	436e79f7bb33	5a669a901b55	Trial, made by hand: a routine change
+57	merged	2026-12-29T22:51:24Z	github-actions[bot]	2	40127f8186bd	f20bf483464a	`ilmar budget` hides a broken database
+59	merged	2026-12-29T23:05:20Z	github-actions[bot]	2	879664160f45	78faaadcd82d	`ilmar blocked` hides a broken database
+61	merged	2026-12-29T23:19:10Z	github-actions[bot]	2	eab90dc8c4d7	a7f405e1f6b1	`ilmar gate show` prints amounts that are hard to read
+63	merged	2026-12-29T23:33:05Z	github-actions[bot]	1	4a5a59bf4c3b	d004d42f7262	Keep AGENTS.md short
+65	merged	2026-12-30T00:01:58Z	github-actions[bot]	2	39ccfaa7f092	e4a60e7e473e	The Gate 1 runbook does not mention the loop's start limit
+93	merged	2026-12-30T20:27:08Z	github-actions[bot]	2	bc81019cad0f	7d93304139bb	`ilmar suspend` and `ilmar resume` crash on a broken database
+94	merged	2026-12-30T21:19:41Z	github-actions[bot]	2	a56f667d7730	eb76fa281878	A mistyped command returns the wrong exit code
+95	merged	2026-12-30T21:28:25Z	github-actions[bot]	2	45acb9708982	15e8cb0b78e4	`ilmar config validate` does not show the mode and the limits
+96	merged	2026-12-30T21:44:06Z	github-actions[bot]	2	f2793902ea04	88644e7576c2	`ilmar blocked` does not say since when a task is blocked
+97	merged	2026-12-30T21:51:13Z	github-actions[bot]	3	870a3c345d2f	e9d2fcaf888a	`ilmar events` cannot show only the latest events
+103	open	-	-	1	f530177094ad	-	Bring `config.py` within the size limits
+106	merged	2026-12-30T22:16:54Z	github-actions[bot]	1	e6c567da40cc	d3229e6f041e	Bring `core/cancel_inbox.py` within the size limits
+107	merged	2026-12-30T22:26:50Z	github-actions[bot]	1	ef013e95389f	77afc667f030	Bring `claude_code/stream.py` within the size limits
+108	merged	2026-12-30T22:38:23Z	github-actions[bot]	1	18344ead523a	d61c9f2001a1	Bring `core/project_setup.py` within the size limits
+109	merged	2026-12-30T22:50:50Z	github-actions[bot]	1	9a8c722ea428	f839c5156fca	Bring `core/loop.py` within the size limits
+110	merged	2026-12-30T23:02:37Z	github-actions[bot]	1	1cd8fc9b43c5	63fd528e35fc	Bring `core/state_machine.py` within the size limits

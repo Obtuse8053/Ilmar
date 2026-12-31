@@ -53,6 +53,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. It waits for
+  the maintainer's acceptance.
 - 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
   statements), no unexplained catch-all handlers, no unused parameters, and more. The 130
   functions that were already larger are marked. The merge rule holds a change that

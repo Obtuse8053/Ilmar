@@ -1,0 +1,75 @@
+22:22:41 task 1 posted as 54: `ilmar budget` hides a broken database
+22:22:41   ([], None)
+22:24:12   ([('xbd9ae4b6afae', 'running_agent', 0.0)], None)
+22:25:43   ([('xbd9ae4b6afae', 'verifying', 0.652835)], None)
+--- restarted
+22:27:25   ([('xbd9ae4b6afae', 'verifying', 0.652835)], None)
+22:30:18   ([('xbd9ae4b6afae', 'publishing', 0.652835)], None)
+22:30:33   ([('xbd9ae4b6afae', 'succeeded', 0.652835)], (55, 'open', False))
+--- the agent container is fixed; task 1 again
+22:38:28 task 1 posted as 56: `ilmar budget` hides a broken database
+22:38:28   ([], None)
+--- now installs after every merge
+22:40:01   ([], None)
+22:40:32   ([('x004aafb6a886', 'queued', 0.0)], None)
+22:40:47   ([('x004aafb6a886', 'running_agent', 0.0)], None)
+22:41:35   ([('x004aafb6a886', 'verifying', 0.671918)], None)
+22:45:45   ([('x004aafb6a886', 'succeeded', 0.671918)], (57, 'open', False))
+22:51:02   checks passed: the merge rule runs now (1)
+22:51:48   ([('x004aafb6a886', 'succeeded', 0.671918)], (57, 'closed', True))
+22:51:48 task 1 merged by itself as pull request 57
+22:53:56   install: installed f20bf483464a (before: c15c96df83b8)
+22:53:58 task 2 posted as 58: `ilmar blocked` hides a broken database
+22:53:58   ([], None)
+22:54:29   ([('x02a7bbf63cbb', 'running_agent', 0.0)], None)
+22:55:32   ([('x02a7bbf63cbb', 'verifying', 0.655784)], None)
+22:59:58   ([('x02a7bbf63cbb', 'succeeded', 0.655784)], (59, 'open', False))
+23:04:58   checks passed: the merge rule runs now (1)
+23:05:43   ([('x02a7bbf63cbb', 'succeeded', 0.655784)], (59, 'closed', True))
+23:05:43 task 2 merged by itself as pull request 59
+23:07:52   install: installed 78faaadcd82d (before: f20bf483464a)
+23:07:53 task 3 posted as 60: `ilmar gate show` prints amounts that are hard to read
+23:07:54   ([], None)
+23:08:26   ([('x91c9aa8c991e', 'running_agent', 0.0)], None)
+23:09:44   ([('x91c9aa8c991e', 'verifying', 0.796162)], None)
+23:14:10   ([('x91c9aa8c991e', 'publishing', 0.796162)], None)
+23:14:25   ([('x91c9aa8c991e', 'succeeded', 0.796162)], (61, 'open', False))
+23:18:51   checks passed: the merge rule runs now (1)
+23:19:37   ([('x91c9aa8c991e', 'succeeded', 0.796162)], (61, 'closed', True))
+23:19:37 task 3 merged by itself as pull request 61
+23:21:45   install: installed a7f405e1f6b1 (before: 78faaadcd82d)
+23:21:47 task 4 posted as 62: Keep AGENTS.md short
+23:21:47   ([], None)
+23:22:18   ([('xbd7e4f454a18', 'running_agent', 0.0)], None)
+23:23:05   ([('xbd7e4f454a18', 'verifying', 0.506971)], None)
+23:27:15   ([('xbd7e4f454a18', 'publishing', 0.506971)], None)
+23:27:31   ([('xbd7e4f454a18', 'succeeded', 0.506971)], (63, 'open', False))
+23:32:45   checks passed: the merge rule runs now (1)
+23:33:30   ([('xbd7e4f454a18', 'succeeded', 0.506971)], (63, 'closed', True))
+23:33:30 task 4 merged by itself as pull request 63
+23:35:38   install: installed d004d42f7262 (before: a7f405e1f6b1)
+23:35:40 task 5 posted as 64: The Gate 1 runbook does not mention the loop's start limit
+23:35:40   ([], None)
+23:36:12   ([('x4c88d7838aa9', 'running_agent', 0.0)], None)
+23:38:16   ([('x4c88d7838aa9', 'verifying', 1.123967)], None)
+23:42:27   ([('x4c88d7838aa9', 'succeeded', 1.123967)], (65, 'open', False))
+task 5: a check failed on pull request 65
+--- check rerun by hand; going on with task 5
+00:01:27   ([('x004aafb6a886', 'succeeded', 0.671918)], (57, 'closed', True))
+00:01:27 task 1 merged by itself as pull request 57
+00:01:28   install: up to date: d004d42f7262
+00:01:29   ([('x02a7bbf63cbb', 'succeeded', 0.655784)], (59, 'closed', True))
+00:01:29 task 2 merged by itself as pull request 59
+00:01:30   install: up to date: d004d42f7262
+00:01:30   ([('x91c9aa8c991e', 'succeeded', 0.796162)], (61, 'closed', True))
+00:01:30 task 3 merged by itself as pull request 61
+00:01:31   install: up to date: d004d42f7262
+00:01:31   ([('xbd7e4f454a18', 'succeeded', 0.506971)], (63, 'closed', True))
+00:01:31 task 4 merged by itself as pull request 63
+00:01:32   install: up to date: d004d42f7262
+00:01:33   ([('x4c88d7838aa9', 'succeeded', 1.123967)], (65, 'open', False))
+00:01:35   checks passed: the merge rule runs now (1)
+00:02:20   ([('x4c88d7838aa9', 'succeeded', 1.123967)], (65, 'closed', True))
+00:02:20 task 5 merged by itself as pull request 65
+00:04:29   install: installed e4a60e7e473e (before: d004d42f7262)
+00:04:29 all five tasks merged and installed

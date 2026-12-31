@@ -1,0 +1,67 @@
+# Gate 3 trials: Ilmar works on ilmar-disposable, a copy of its own code (ADR-0053).
+# Based on ilmar.rehearsal3.toml; the same database, because it holds the gate records.
+[ilmar]
+state_dir = "/home/ilmar/.local/state/ilmar-gate2"
+instance_id = "gate2"
+[limits]
+max_attempts = 1                     # the paid trial: $2 a task at most
+max_concurrent_executions = 1
+agent_timeout_seconds = 3600
+stall_timeout_seconds = 900          # Ilmar's whole test suite takes about 7 minutes here
+execution_wall_seconds = 4200
+retry_backoff_base_seconds = 300
+retry_backoff_max_seconds = 3600
+[autonomy]
+mode = "autonomous"
+poll_interval_seconds = 120
+repository_id = 1449724127           # Obtuse8053/ilmar-disposable
+[adapters.task_provider]
+kind = "github"
+options = { repository = "Obtuse8053/ilmar-disposable", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked"], token_env = "ILMAR_GITHUB_TOKEN" }
+[adapters.source_control]
+kind = "github"
+options = { repository = "Obtuse8053/ilmar-disposable", base_branch = "main", token_env = "ILMAR_GITHUB_TOKEN" }
+[adapters.container_runtime]
+kind = "podman"
+options = { proxy_image = "docker.io/library/python@sha256:a61cbd76a882645de7f91423329fe43a67eed60d7da24f9e5331414bb3618b20", gateway_image = "docker.io/library/python@sha256:a61cbd76a882645de7f91423329fe43a67eed60d7da24f9e5331414bb3618b20", gateway_egress_network = "ilmar-egress", gateway_key_env = "ANTHROPIC_API_KEY", gateway_policy = "/home/ilmar/.config/ilmar/prices.haiku.json" }
+[adapters.agent_runner]
+kind = "claude-code"
+options = { image = "localhost/ilmar-copy-agent@sha256:3e715ff6d3b822438d0f9fabc48480e5caf5ce41a8e090546738d336e8fa32df", model_route = "gateway", model = "claude-haiku-5-5", expected_version = "2.1.318", max_turns = 60 }
+[adapters.execution_store]
+kind = "sqlite"
+options = { path = "/home/ilmar/.local/state/ilmar-gate2/executions.sqlite3" }
+[verification]
+image = "localhost/ilmar-copy-check@sha256:acc3ca02e3b57b5be0eff7bca85b7a7e9d7a216f32ed480b7f71382bdc804d05"
+memory_mb = 3072
+self_repository = true               # Ilmar's own protected paths
+[[verification.commands]]
+name = "lint"
+job = "static"
+argv = ["ruff", "check", "."]
+timeout_seconds = 300
+[[verification.commands]]
+name = "format"
+job = "static"
+argv = ["ruff", "format", "--check", "."]
+timeout_seconds = 300
+[[verification.commands]]
+name = "types"
+job = "static"
+argv = ["mypy"]
+timeout_seconds = 600
+[[verification.commands]]
+name = "tests"
+job = "tests"
+# Two tests need a writable /dev/shm, which the sandbox does not have. GitHub's checks run them.
+argv = ["pytest", "-q", "-n", "2", "--dist", "worksteal", "-p", "no:cacheprovider", "--deselect", "tests/unit/test_cancel_inbox.py::test_concurrent_submitters_publish_exactly_one_request", "--deselect", "tests/unit/test_cli_cancel.py::test_sixteen_concurrent_cancels_publish_exactly_one_request"]
+timeout_seconds = 1800
+[budget]
+daily_usd = 32
+monthly_usd = 70
+reserve_per_execution_usd = 0.5
+provider_cap_attested_usd = 50       # the workspace's real monthly limit
+kill_switch_file = "/home/ilmar/.local/state/ilmar-gate2-KILL"
+[secrets]
+source = "systemd-credentials"
+[supervisor]
+enabled = true
