@@ -213,69 +213,96 @@ class InMemoryExecutionStore:
         with self._lock:
             return self._owner
 
-    def commit(self, fence: Fence, changes: Commit, *, context: EventContext | None = None) -> None:  # noqa: C901 - older than the size limit
+    def commit(self, fence: Fence, changes: Commit, *, context: EventContext | None = None) -> None:
         with self._lock:
-            check_fence(self._owner, fence)
-            check_commit(
-                fence,
-                changes,
-                execution=self._executions.get,
-                operation=self._operations.get,
-                resource=self._resources.get,
-                latest_update=max((e.updated_at for e in self._executions.values()), default=None),
-                suspension=self._suspension,
-                totals=self._totals,
-            )
-            check_trial(
-                changes,
-                trial=lambda seq: next((t for t in self._trials if t.seq == seq), None),
-                gates=lambda: self._gates,
-                created_since=lambda at: sum(
-                    1 for e in self._executions.values() if e.created_at >= at
-                ),
-                charged_since=self._charged_since,
-            )
-            check_final_costs(
-                changes,
-                reserved=self._reserved,
-                final_cost=lambda e, a: self._final_costs.get((e, a)),
-            )
-            events = event_log.commit_events(
-                fence,
-                changes,
-                context,
-                execution=self._executions.get,
-                operation=self._operations.get,
-                resource=self._resources.get,
-                suspended=self._suspension,
-                gated=self._active_gate(changes),
-            )
-            new_tasks = [e.task for e, _ in changes.created if not e.state.is_terminal]
-            if len(new_tasks) != len(set(new_tasks)):
-                raise DuplicateExecutionError("two active executions for one task in one commit")
-            for execution, _ in changes.created:
-                self._check_new(execution)
-            for execution, transition in changes.applied:
-                self._check_update(execution, transition)
-            # Everything is valid: apply it all (nothing above has changed state).
-            for execution, transition in changes.created:
-                self._store_new(execution, transition)
-            for execution, transition in changes.applied:
-                self._executions[execution.id] = execution
-                self._history[execution.id].append(transition)
-            for operation in changes.operations:
-                self._operations[operation.key] = operation
-            for resource in changes.resources:
-                self._resources[resource.key] = resource
-            self._charges.extend(changes.charges)
-            for cost in changes.final_costs:
-                self._final_costs[(cost.execution_id, cost.attempt)] = cost
-            if changes.suspend is not None:
-                self._suspension = changes.suspend
-            if changes.resume is not None:
-                self._suspension = None
-            self._write_gate(changes, context)
-            self._append(events)
+            events = self._validate_commit(fence, changes, context)
+            self._apply_commit(changes, context, events)
+
+    def _validate_commit(
+        self, fence: Fence, changes: Commit, context: EventContext | None
+    ) -> Sequence[Event]:
+        """Run every check for a commit without changing state; return the events it writes."""
+        check_fence(self._owner, fence)
+        self._check_rules(fence, changes)
+        events = event_log.commit_events(
+            fence,
+            changes,
+            context,
+            execution=self._executions.get,
+            operation=self._operations.get,
+            resource=self._resources.get,
+            suspended=self._suspension,
+            gated=self._active_gate(changes),
+        )
+        self._check_executions(changes)
+        return events
+
+    def _check_rules(self, fence: Fence, changes: Commit) -> None:
+        check_commit(
+            fence,
+            changes,
+            execution=self._executions.get,
+            operation=self._operations.get,
+            resource=self._resources.get,
+            latest_update=max((e.updated_at for e in self._executions.values()), default=None),
+            suspension=self._suspension,
+            totals=self._totals,
+        )
+        check_trial(
+            changes,
+            trial=lambda seq: next((t for t in self._trials if t.seq == seq), None),
+            gates=lambda: self._gates,
+            created_since=lambda at: sum(
+                1 for e in self._executions.values() if e.created_at >= at
+            ),
+            charged_since=self._charged_since,
+        )
+        check_final_costs(
+            changes,
+            reserved=self._reserved,
+            final_cost=lambda e, a: self._final_costs.get((e, a)),
+        )
+
+    def _check_executions(self, changes: Commit) -> None:
+        new_tasks = [e.task for e, _ in changes.created if not e.state.is_terminal]
+        if len(new_tasks) != len(set(new_tasks)):
+            raise DuplicateExecutionError("two active executions for one task in one commit")
+        for execution, _ in changes.created:
+            self._check_new(execution)
+        for execution, transition in changes.applied:
+            self._check_update(execution, transition)
+
+    def _apply_commit(
+        self, changes: Commit, context: EventContext | None, events: Sequence[Event]
+    ) -> None:
+        # Everything is valid: apply it all (nothing in the checks has changed state).
+        self._apply_executions(changes)
+        self._apply_records(changes)
+        self._apply_suspension(changes)
+        self._write_gate(changes, context)
+        self._append(events)
+
+    def _apply_executions(self, changes: Commit) -> None:
+        for execution, transition in changes.created:
+            self._store_new(execution, transition)
+        for execution, transition in changes.applied:
+            self._executions[execution.id] = execution
+            self._history[execution.id].append(transition)
+
+    def _apply_records(self, changes: Commit) -> None:
+        for operation in changes.operations:
+            self._operations[operation.key] = operation
+        for resource in changes.resources:
+            self._resources[resource.key] = resource
+        self._charges.extend(changes.charges)
+        for cost in changes.final_costs:
+            self._final_costs[(cost.execution_id, cost.attempt)] = cost
+
+    def _apply_suspension(self, changes: Commit) -> None:
+        if changes.suspend is not None:
+            self._suspension = changes.suspend
+        if changes.resume is not None:
+            self._suspension = None
 
     def _reserved(self, execution_id: str, attempt: int) -> bool:
         return any(
