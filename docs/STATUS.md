@@ -66,6 +66,8 @@ What stays in force:
 - 2026-12-30 (#98): changes that Ilmar made on its test copy: a broken database is
   reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
+- 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. It waits for
+  the maintainer's acceptance.
 - 2026-12-30 (#246): the agent is told which files stop a change (the protected
   paths and CI configuration in force), and to name one that needs a change in its
   summary instead. The checks are unchanged.

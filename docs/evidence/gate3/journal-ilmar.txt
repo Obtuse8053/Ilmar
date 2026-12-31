@@ -1,0 +1,152 @@
+2026-12-29T22:08:48+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:08:48+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:08:49+00:00 ubuntu ilmar[862216]: operator request: end-trial by obtuse8053 (q-fb17e8d23a4fd86cc6406485844e724f): stale (trial #4)
+2026-12-29T22:09:16+00:00 ubuntu ilmar[862216]: loop stopped: a pass exited 78
+2026-12-29T22:09:16+00:00 ubuntu ilmar[862216]: admission: suspended [kill-switch] new work is suspended (kill-switch)
+2026-12-29T22:09:16+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-29T22:09:16+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-29T22:10:01+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:10:01+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:11:28+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 862684 (ilmar) on client request.
+2026-12-29T22:11:28+00:00 ubuntu ilmar[862684]: loop stopped by a signal
+2026-12-29T22:11:28+00:00 ubuntu ilmar[862684]: no eligible task
+2026-12-29T22:11:35+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:11:35+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]: Traceback (most recent call last):
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:   File "/home/ilmar/.local/share/ilmar/current/ilmar", line 8, in <module>
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:     sys.exit(main())
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:              ~~~~^^
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:   File "/home/ilmar/.local/share/ilmar/releases/e7c231a5bcde152d08d748d122c50317cb39d47d/src/ilmar/cli.py", line 70, in main
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:     return cli_loop.run(Path(args.config), trial=args.trial)
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:            ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:   File "/home/ilmar/.local/share/ilmar/releases/e7c231a5bcde152d08d748d122c50317cb39d47d/src/ilmar/cli_loop.py", line 156, in run
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]:     raise RuntimeError("Gate 3 trial: this version crashes as a service")
+2026-12-29T22:11:36+00:00 ubuntu ilmar[863171]: RuntimeError: Gate 3 trial: this version crashes as a service
+2026-12-29T22:11:36+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=1/FAILURE
+2026-12-29T22:11:36+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-29T22:11:40+00:00 ubuntu systemd[109238]: Stopped ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:13:11+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:13:11+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:13:12+00:00 ubuntu ilmar[863924]: suspended: restart loop (restart 3 of a chain came 96.073 seconds after the last start (backoff needs 240))
+2026-12-29T22:13:12+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-29T22:13:12+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-29T22:21:46+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:21:46+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:32:09+00:00 ubuntu ilmar[866444]: loop stopped by a signal
+2026-12-29T22:32:09+00:00 ubuntu systemd[109238]: Stopping ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:32:09+00:00 ubuntu ilmar[866444]: no eligible task
+2026-12-29T22:32:09+00:00 ubuntu ilmar[866444]: xbd9ae4b6afae: published https://github.com/Obtuse8053/ilmar-disposable/pull/55
+2026-12-29T22:32:09+00:00 ubuntu systemd[109238]: Stopped ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:38:11+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:38:11+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T22:51:49+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 908911 (ilmar) on client request.
+2026-12-29T22:51:49+00:00 ubuntu ilmar[908911]: loop stopped by a signal
+2026-12-29T22:51:49+00:00 ubuntu ilmar[908911]: no eligible task
+2026-12-29T22:51:49+00:00 ubuntu ilmar[908911]: x004aafb6a886: published https://github.com/Obtuse8053/ilmar-disposable/pull/57
+2026-12-29T22:51:49+00:00 ubuntu ilmar[908911]: no eligible task
+2026-12-29T22:51:56+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T22:51:56+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T23:05:45+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 923122 (ilmar-trial) on client request.
+2026-12-29T23:05:45+00:00 ubuntu ilmar-trial[923122]: loop stopped by a signal
+2026-12-29T23:05:45+00:00 ubuntu ilmar-trial[923122]: no eligible task
+2026-12-29T23:05:45+00:00 ubuntu ilmar-trial[923122]: x02a7bbf63cbb: published https://github.com/Obtuse8053/ilmar-disposable/pull/59
+2026-12-29T23:05:45+00:00 ubuntu ilmar-trial[923122]: no eligible task
+2026-12-29T23:05:51+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T23:05:52+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T23:19:38+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 943016 (ilmar-trial) on client request.
+2026-12-29T23:19:38+00:00 ubuntu ilmar-trial[943016]: loop stopped by a signal
+2026-12-29T23:19:38+00:00 ubuntu ilmar-trial[943016]: no eligible task
+2026-12-29T23:19:38+00:00 ubuntu ilmar-trial[943016]: x91c9aa8c991e: published https://github.com/Obtuse8053/ilmar-disposable/pull/61
+2026-12-29T23:19:38+00:00 ubuntu ilmar-trial[943016]: no eligible task
+2026-12-29T23:19:45+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T23:19:45+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T23:33:31+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 964648 (ilmar-trial) on client request.
+2026-12-29T23:33:31+00:00 ubuntu ilmar-trial[964648]: loop stopped by a signal
+2026-12-29T23:33:31+00:00 ubuntu ilmar-trial[964648]: no eligible task
+2026-12-29T23:33:31+00:00 ubuntu ilmar-trial[964648]: xbd7e4f454a18: published https://github.com/Obtuse8053/ilmar-disposable/pull/63
+2026-12-29T23:33:31+00:00 ubuntu ilmar-trial[964648]: no eligible task
+2026-12-29T23:33:38+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-29T23:33:38+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-29T23:42:25+00:00 ubuntu ilmar-trial[976812]: loop stopped: a pass exited 78
+2026-12-29T23:42:25+00:00 ubuntu ilmar-trial[976812]: no eligible task
+2026-12-29T23:42:25+00:00 ubuntu ilmar-trial[976812]: x4c88d7838aa9: published https://github.com/Obtuse8053/ilmar-disposable/pull/65; admission: suspended [budget-daily] new work is suspended (budget-daily)
+2026-12-29T23:42:25+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-29T23:42:25+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-30T00:00:21+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T00:00:21+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T00:02:21+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 990830 (ilmar-trial) on client request.
+2026-12-30T00:02:21+00:00 ubuntu ilmar-trial[990830]: loop stopped by a signal
+2026-12-30T00:02:21+00:00 ubuntu ilmar-trial[990830]: no eligible task
+2026-12-30T00:02:28+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T00:02:28+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T00:04:47+00:00 ubuntu systemd[109238]: Stopping ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T00:04:51+00:00 ubuntu ilmar-trial[991255]: loop stopped by a signal
+2026-12-30T00:04:51+00:00 ubuntu ilmar-trial[991255]: no eligible task
+2026-12-30T00:04:51+00:00 ubuntu systemd[109238]: Stopped ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T06:13:33+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T06:13:33+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T06:38:41+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 1027230 (ilmar) on client request.
+2026-12-30T06:38:41+00:00 ubuntu ilmar[1027230]: loop stopped by a signal
+2026-12-30T06:38:41+00:00 ubuntu ilmar[1027230]: x131abe5d4fec: published https://github.com/Obtuse8053/ilmar-disposable/pull/70
+2026-12-30T06:38:41+00:00 ubuntu ilmar[1027230]: x43f43a4d06f1: failed [agent-failed] the agent failed: malformed stream: malformed-event at line 94: unknown type tool_progress
+2026-12-30T06:38:41+00:00 ubuntu ilmar[1027230]: xb2aabcead173: failed [attempt-budget-used] the attempt used up its model budget
+2026-12-30T06:38:41+00:00 ubuntu ilmar[1027230]: x39728b1bebc7: failed [agent-failed] the agent failed: malformed stream: malformed-event at line 19: unknown type tool_progress
+2026-12-30T06:38:48+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T06:38:49+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T06:57:45+00:00 ubuntu ilmar[1075368]: loop stopped: a pass exited 78
+2026-12-30T06:57:45+00:00 ubuntu ilmar[1075368]: no eligible task
+2026-12-30T06:57:45+00:00 ubuntu ilmar[1075368]: x7e1209995be5: published https://github.com/Obtuse8053/ilmar-disposable/pull/72
+2026-12-30T06:57:45+00:00 ubuntu ilmar[1075368]: x140f6ecbd1d6: published https://github.com/Obtuse8053/ilmar-disposable/pull/73; admission: suspended [budget-daily] new work is suspended (budget-daily)
+2026-12-30T06:57:45+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-30T06:57:45+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-30T07:35:54+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T07:35:54+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T07:35:55+00:00 ubuntu ilmar[1163765]: loop stopped: new work is suspended (budget-daily)
+2026-12-30T07:35:55+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-30T07:35:55+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-30T07:37:02+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T07:37:02+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T07:37:02+00:00 ubuntu ilmar[1164739]: suspended: restart loop (restart 3 of a chain came 67.2684 seconds after the last start (backoff needs 240))
+2026-12-30T07:37:02+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-30T07:37:02+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-30T07:45:32+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T07:45:32+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T08:00:08+00:00 ubuntu ilmar[1172878]: loop stopped: a pass exited 78
+2026-12-30T08:00:08+00:00 ubuntu ilmar[1172878]: x81791d4c0152: failed [attempt-budget-used] the attempt used up its model budget
+2026-12-30T08:00:08+00:00 ubuntu ilmar[1172878]: x8d0277b1d1d4: published https://github.com/Obtuse8053/ilmar-disposable/pull/80; admission: suspended [budget-daily] new work is suspended (budget-daily)
+2026-12-30T08:00:08+00:00 ubuntu systemd[109238]: ilmar-copy.service: Main process exited, code=exited, status=78/CONFIG
+2026-12-30T08:00:08+00:00 ubuntu systemd[109238]: ilmar-copy.service: Failed with result 'exit-code'.
+2026-12-30T20:00:36+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T20:00:36+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T20:15:05+00:00 ubuntu systemd[109238]: Stopping ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T20:15:10+00:00 ubuntu ilmar[1255923]: loop stopped by a signal
+2026-12-30T20:15:10+00:00 ubuntu ilmar[1255923]: x99c325d313ec: failed [verification-failed] verification checks failed
+2026-12-30T20:15:10+00:00 ubuntu ilmar[1255923]: x549c6cefc84b: failed [verification-failed] verification checks failed
+2026-12-30T20:15:10+00:00 ubuntu systemd[109238]: Stopped ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T20:15:48+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T20:15:48+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
+2026-12-30T23:20:09+00:00 ubuntu systemd[109238]: ilmar-copy.service: Sent signal SIGTERM to main process 1290952 (ilmar) on client request.
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: loop stopped by a signal
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x5e15ff865fa1: published https://github.com/Obtuse8053/ilmar-disposable/pull/93
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: xeb6db567b7ec: failed [verification-failed] verification checks failed
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x9815e101f8c7: published https://github.com/Obtuse8053/ilmar-disposable/pull/94
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x1ac6dac528d1: published https://github.com/Obtuse8053/ilmar-disposable/pull/95
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: xcb7c083a5348: published https://github.com/Obtuse8053/ilmar-disposable/pull/96
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: xe7663cdbbf55: published https://github.com/Obtuse8053/ilmar-disposable/pull/97
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: no eligible task
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x5421133a6cae: published https://github.com/Obtuse8053/ilmar-disposable/pull/103
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x29736ecf7962: published https://github.com/Obtuse8053/ilmar-disposable/pull/106
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x6413d05ff755: published https://github.com/Obtuse8053/ilmar-disposable/pull/107
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: xc3015059cdf8: published https://github.com/Obtuse8053/ilmar-disposable/pull/108
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x35251d09e669: published https://github.com/Obtuse8053/ilmar-disposable/pull/109
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: x3ea0a0cd211c: published https://github.com/Obtuse8053/ilmar-disposable/pull/110
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: admission: waiting 3 change requests wait for a person; no new task until one is decided
+2026-12-30T23:20:09+00:00 ubuntu ilmar[1290952]: no eligible task
+2026-12-30T23:20:16+00:00 ubuntu systemd[109238]: Starting ilmar-copy.service - Ilmar on its test copy (Gate 3)...
+2026-12-30T23:20:16+00:00 ubuntu systemd[109238]: Started ilmar-copy.service - Ilmar on its test copy (Gate 3).
