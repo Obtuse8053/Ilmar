@@ -49,6 +49,8 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-31 (#262): the agent gets the same standards with every task, in every
+  repository (`src/ilmar/standards/`). First step of ADR-0055.
 - 2026-12-31 (#262): ADR-0055 is accepted: the standards Ilmar has for itself, in code and
   documentation, also apply to every repository it builds.
 - 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
