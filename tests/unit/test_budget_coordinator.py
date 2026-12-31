@@ -18,6 +18,7 @@ import pytest
 
 from coordinator_support import Setup, make_setup, task
 from ilmar.adapters.sqlite import SQLiteExecutionStore
+from ilmar.core import coordinator as coordinator_module
 from ilmar.core.coordinator import ExitCode
 from ilmar.core.state_machine import RetryBackoff
 from ilmar.core.suspension import resume_blocker
@@ -302,3 +303,95 @@ def test_an_outage_on_the_last_attempt_still_suspends(setup: Setup) -> None:
 
 def test_the_operator_decides_when_an_outage_is_over() -> None:
     assert blocker(SuspensionReason.PROVIDER_UNAVAILABLE) is None
+
+
+# -- waiting for the next day (autonomous mode, #278) ----------------------------------
+
+TIGHT = BudgetLimits(daily_micros=1_000_000, monthly_micros=10_000_000,
+                     reserve_micros=1_000_000)  # fmt: skip
+NEXT_DAY = datetime(2026, 11, 6, tzinfo=UTC)
+WAIT_TEXT = "the daily allowance is used up; new work starts after midnight UTC"
+
+
+def waiting_for_next_day(
+    setup: Setup, budget: BudgetLimits = TIGHT
+) -> coordinator_module.Coordinator:
+    """The coordinator of autonomous mode: a used-up daily allowance is a wait."""
+    return coordinator_module.Coordinator.create(
+        setup.components, setup.ownership, max_attempts=3, agent_timeout_seconds=60,
+        retry_backoff=NO_WAIT, budget=budget, clock=setup.clock,
+        new_id=lambda: next(setup.ids), new_token=lambda: "tok-" + next(setup.ids),
+        watch_interval_seconds=2.0, wait_for_next_day=True,
+    )  # fmt: skip
+
+
+def test_a_used_up_daily_allowance_before_the_pass_waits_and_claims_nothing(setup: Setup) -> None:
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    coordinator = waiting_for_next_day(setup)
+    assert coordinator.run_once().code is ExitCode.SUCCESS  # uses up the day
+    report = coordinator.run_once()
+    assert report.code is ExitCode.SUCCESS
+    assert setup.store.suspension() is None
+    assert WAIT_TEXT in report.summary
+    assert len(setup.store.list_in_states(set(S))) == 1  # the waiting task was not claimed
+    assert len(reserved(setup)) == 1
+
+
+def test_a_pass_that_uses_up_the_daily_allowance_finishes_its_task(setup: Setup) -> None:
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    report = waiting_for_next_day(setup).run_once()
+    execution = setup.store.get("e1")
+    assert execution is not None
+    assert execution.state is S.SUCCEEDED
+    assert report.code is ExitCode.SUCCESS
+    assert setup.store.suspension() is None
+    assert setup.store.budget_totals(setup.clock.now).day_micros == TIGHT.daily_micros
+
+
+def test_the_next_utc_day_takes_the_waiting_task(setup: Setup) -> None:
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    coordinator = waiting_for_next_day(setup)
+    coordinator.run_once()
+    assert coordinator.run_once().code is ExitCode.SUCCESS
+    setup.clock.now = NEXT_DAY
+    report = coordinator.run_once()
+    assert report.code is ExitCode.SUCCESS
+    assert WAIT_TEXT not in report.summary
+    assert setup.store.suspension() is None
+    assert len(reserved(setup)) == 2
+    states = [e.state for e in setup.store.list_in_states(set(S))]
+    assert states.count(S.SUCCEEDED) == 2
+
+
+def test_a_used_up_monthly_allowance_still_suspends_while_the_daily_one_is_not(
+    setup: Setup,
+) -> None:
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    roomy = BudgetLimits(daily_micros=10_000_000, monthly_micros=10_000_000,
+                         reserve_micros=1_000_000)  # fmt: skip
+    monthly = BudgetLimits(daily_micros=1_000_000, monthly_micros=1_000_000,
+                           reserve_micros=1_000_000)  # fmt: skip
+    assert waiting_for_next_day(setup, roomy).run_once().code is ExitCode.SUCCESS
+    setup.clock.now = NEXT_DAY  # the day is new, the month is not: only monthly is used up
+    report = waiting_for_next_day(setup, monthly).run_once()
+    assert report.code is ExitCode.SUSPENDED
+    suspension = setup.store.suspension()
+    assert suspension is not None
+    assert suspension.reason is SuspensionReason.BUDGET_MONTHLY
+    assert "suspended (budget-monthly)" in report.summary
+    assert WAIT_TEXT not in report.summary
+    assert len(reserved(setup)) == 1
+
+
+def test_a_daily_suspension_already_in_force_stays_until_resumed(setup: Setup) -> None:
+    setup.agent.plan = [(AgentOutcome.COMPLETED, FIXED)]
+    setup.coordinator(budget=TIGHT).run_once()  # without the wait: suspends with budget-daily
+    suspension = setup.store.suspension()
+    assert suspension is not None
+    assert suspension.reason is SuspensionReason.BUDGET_DAILY
+    coordinator = waiting_for_next_day(setup)
+    assert coordinator.run_once().code is ExitCode.SUSPENDED
+    setup.clock.now = NEXT_DAY
+    assert coordinator.run_once().code is ExitCode.SUSPENDED
+    assert setup.store.suspension() is not None
+    assert len(reserved(setup)) == 1

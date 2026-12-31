@@ -86,6 +86,7 @@ def make_coordinator(
     clock: Callable[[], datetime],
     *,
     max_open_change_requests: int | None = None,
+    wait_for_next_day: bool = False,
 ) -> Coordinator:
     """The coordinator ``ilmar run`` drives, once or in a loop."""
     ensure_directory(
@@ -106,6 +107,7 @@ def make_coordinator(
         kill_switch=kill_switch.checker(config.budget.kill_switch_file if config.budget else None),
         clock=clock,
         max_open_change_requests=max_open_change_requests,
+        wait_for_next_day=wait_for_next_day,
     )
 
 
@@ -206,6 +208,7 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
             coordinator = make_coordinator(
                 config, components, ownership, now,
                 max_open_change_requests=OPEN_CHANGE_REQUESTS if autonomous else None,
+                wait_for_next_day=autonomous,
             )  # fmt: skip
             announced: list[date] = []
             engaged = kill_switch.checker(config.budget.kill_switch_file if config.budget else None)
