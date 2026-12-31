@@ -9,10 +9,12 @@ from decimal import Decimal
 import pytest
 
 from ilmar.domain.budget import (
+    MAX_MICROS,
     BudgetLimits,
     BudgetTotals,
     Charge,
     ChargeKind,
+    FinalCost,
     Suspension,
     SuspensionReason,
     exhausted,
@@ -99,3 +101,44 @@ def test_the_suspension_reasons_are_registered_reason_codes() -> None:
     from ilmar.domain.events import REASON_CODES
 
     assert {r.value for r in SuspensionReason} <= set(REASON_CODES)
+
+
+@pytest.mark.parametrize("amount", [0, MAX_MICROS])
+def test_a_final_cost_may_be_zero_or_the_largest_amount(amount: int) -> None:
+    cost = FinalCost("e1", 1, amount, datetime(2026, 1, 1, tzinfo=UTC))
+    assert cost.amount_micros == amount
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"execution_id": ""},
+        {"attempt": 0},
+        {"amount_micros": -1},
+        {"amount_micros": MAX_MICROS + 1},
+        {"amount_micros": True},
+        {"at": datetime(2026, 1, 1)},  # noqa: DTZ001 - refused for this
+    ],
+)
+def test_a_final_cost_refuses_invalid_fields(fields: dict[str, object]) -> None:
+    values: dict[str, object] = {"execution_id": "e1", "attempt": 1, "amount_micros": 1,
+                                 "at": datetime(2026, 1, 1, tzinfo=UTC)} | fields  # fmt: skip
+    with pytest.raises(ValueError):  # noqa: PT011 - each field has its own message
+        FinalCost(**values)  # type: ignore[arg-type]
+
+
+def test_a_final_cost_belongs_to_the_utc_day_and_month() -> None:
+    # 2026-02-01 08:00 at +10 is 2026-01-31 22:00 UTC: the next day there, the previous one in UTC.
+    ahead = datetime(2026, 2, 1, 8, 0, tzinfo=timezone(timedelta(hours=10)))
+    cost = FinalCost("e1", 1, 0, ahead)
+    assert (cost.day, cost.month) == ("2026-01-31", "2026-01")
+
+
+def test_budget_totals_start_at_zero() -> None:
+    totals = BudgetTotals()
+    assert (
+        totals.day_micros,
+        totals.month_micros,
+        totals.day_spent_micros,
+        totals.month_spent_micros,
+    ) == (0, 0, 0, 0)

@@ -348,3 +348,22 @@ journal's `HELD_WHILE_SUSPENDED` (#113).
 - Both checks are guarded on the watcher thread, which is a boundary: an
   exception that escaped would end the thread silently, and every later
   check with it.
+
+### 2026-12-31: real costs count once an attempt has ended (maintainer, #281)
+
+This replaces "Never reduced in Mode 1" in §2. Since ADR-0039, the gateway measures what
+an attempt costs, and a full reservation was often ten times that.
+
+- **Two lists.** A reservation is written when an attempt starts, as before. The spending
+  ledger gets one final amount per attempt, when it ends. No row of either list is ever
+  changed or removed.
+- **What counts** towards an allowance is the final amounts plus the open reservations. A
+  reservation is open until its attempt has a final amount. A new attempt still needs room
+  for its whole reservation.
+- **The final amount** is the measured cost if the gateway's record is complete, and 0 if
+  the agent never ran. If the cost is uncertain, it is the reservation, or the measured
+  amount if that is higher, and Ilmar suspends as before. Without a gateway it is the
+  reservation.
+- **After a crash** the reservation stays open until the attempt is settled.
+- **The day and the month** are those in which the attempt started.
+- Attempts from before this change keep the amount they were already counted with.

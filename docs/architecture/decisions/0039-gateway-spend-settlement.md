@@ -226,3 +226,11 @@ that the whole sandbox goes.
   run. Its lifetime limit still stops it if the coordinator dies.
 - A request still in flight when the agent goes is settled or left unsettled as
   §3 and §5 already describe.
+
+### 2026-12-31: a final amount instead of an extra charge (maintainer, #281)
+
+The settlement of §4 writes the attempt's final amount to the spending ledger, instead of
+an `extra` charge beyond the reservation (ADR-0029, amended). The final amount may be below
+the reservation. Option 5 was rejected because it changed the reservation. Here no row
+changes: the final amount is a row of its own, written once. An uncertain cost never counts
+as less than the reservation, and still suspends Ilmar (§5).
