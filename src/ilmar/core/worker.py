@@ -66,6 +66,7 @@ from ilmar.domain.budget import (
     BudgetLimits,
     Charge,
     ChargeKind,
+    FinalCost,
     ModelSpend,
     Suspension,
     SuspensionReason,
@@ -334,6 +335,18 @@ def recorded_never_transient(operation: Operation | None) -> str | None:
     return operation.note if operation.note in _NEVER_TRANSIENT_NAMES else None
 
 
+def final_cost_micros(ran: bool, spend: ModelSpend, uncertain: str | None, reserved: int) -> int:
+    """What an attempt finally counts as, once its spend is settled (ADR-0029
+    amendment of 2026-12-31): nothing if its agent never ran; what the gateway
+    charged if the record is complete; otherwise the reservation, or what is
+    charged plus what is unsettled if that is higher."""
+    if not ran:
+        return 0
+    if uncertain is None:
+        return spend.charged_micros
+    return max(reserved, spend.charged_micros + spend.unsettled_micros)
+
+
 class _Run:
     """One worker run. Holds no state a step depends on: everything is re-read."""
 
@@ -539,12 +552,12 @@ class _Run:
         First the sandbox is quiesced (``close-gateway``): its agent is stopped
         and confirmed stopped, the gateway admits nothing more and, after a
         bounded drain, writes its final record. Then the record is read. One
-        commit holds an ``execution.model_spend`` event; an ``extra`` charge for
-        any cost beyond the attempt's reservation; and, when the cost is not
-        known in full, a ``spend-uncertain`` suspension of all new work (unless
-        another suspension is in force: the event alone then keeps ``ilmar
-        resume`` from lifting it without a spend review). The reservation itself
-        is never lowered.
+        commit holds an ``execution.model_spend`` event; the attempt's final cost
+        (see :func:`final_cost_micros`), which counts instead of the reservation
+        from then on; and, when the cost is not known in full, a
+        ``spend-uncertain`` suspension of all new work (unless another suspension
+        is in force: the event alone then keeps ``ilmar resume`` from lifting it
+        without a spend review). The reservation itself is never lowered.
 
         Uncertain: a quiescence that cannot be confirmed, an incomplete,
         inconsistent or unreadable record, an untrusted report, a request never
@@ -578,10 +591,29 @@ class _Run:
         if unexpected is not None:
             raise unexpected
 
+    def open_reservation(self, attempt: int) -> int | None:
+        """The stored reservation of ``attempt``, or ``None`` if it has none or
+        already has a final cost. The stored amount is read, not the configured one."""
+        if self.store.final_cost(self.id, attempt) is not None:
+            return None
+        for charge in self.store.charges(self.id):
+            if charge.attempt == attempt and charge.kind is ChargeKind.RESERVATION:
+                return charge.amount_micros
+        return None
+
     def record_spend(self, attempt: int, spend: ModelSpend, uncertain: str | None) -> None:
+        """Write the settled spend of ``attempt`` in one commit: its
+        ``execution.model_spend`` event, its final cost while the reservation is
+        open (:func:`final_cost_micros`), and a ``spend-uncertain`` suspension
+        when the spend is uncertain and none is in force."""
         reserved = self.w.budget.reserve_micros if self.w.budget is not None else 0
         now = self.w.clock()
         extra = spend.extra(reserved)  # noqa: S610 - ModelSpend.extra, not Django
+        stored = self.open_reservation(attempt)
+        final: tuple[FinalCost, ...] = ()
+        if stored is not None:
+            amount = final_cost_micros(self.agent_ran(attempt), spend, uncertain, stored)
+            final = (FinalCost(self.id, attempt, amount, now),)
         estimates: dict[str, int] = {}
         if spend.from_bill and spend.smallest_margin is not None:
             estimates = {"from_bill": spend.from_bill, "smallest_margin": spend.smallest_margin}
@@ -595,13 +627,12 @@ class _Run:
                   "overrun_micros": spend.overrun_micros, "extra_micros": extra,
                   **estimates},
         )  # fmt: skip
-        charges = (Charge(self.id, attempt, ChargeKind.EXTRA, extra, now),) if extra else ()
         suspend = None
         if uncertain is not None and self.store.suspension() is None:
             detail = f"execution {self.id} attempt {attempt}: {uncertain}"[:300]
             suspend = Suspension(SuspensionReason.SPEND_UNCERTAIN, now, detail=detail)
         self.w.effects.journal.record(
-            Commit(extra_events=(event,), charges=charges, suspend=suspend),
+            Commit(extra_events=(event,), final_costs=final, suspend=suspend),
             lease=self.lease, execution_id=self.id,
         )  # fmt: skip
 

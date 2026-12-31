@@ -5,7 +5,7 @@
   and cannot start without a budget.
 * What the gateway recorded is settled into the ledger once, before the
   sandbox (and the record with it) is removed: an ``execution.model_spend``
-  event, and an ``extra`` charge for any cost beyond the reservation.
+  event, and its final cost (which counts instead of the reservation).
 * When the cost is not known in full (an untrusted report, a request never
   settled, a record that cannot be read or is already gone), all new work is
   suspended (``spend-uncertain``) until an operator resumes.
@@ -107,12 +107,14 @@ def test_the_record_says_how_close_the_estimates_from_a_bill_were(setup: Setup) 
     assert (spend["from_bill"], spend["smallest_margin"]) == (2, -100)
 
 
-def test_cost_beyond_the_reservation_is_an_extra_charge(setup: Setup) -> None:
+def test_cost_beyond_the_reservation_is_settled_by_the_final_cost_not_an_extra_charge(
+    setup: Setup,
+) -> None:
     setup.runtime.model_spends[name(setup)] = ModelSpend(
         requests=2, charged_micros=1_300_000, overrun_micros=300_000
     )
     setup.coordinator(budget=LIMITS).run_once()
-    assert charges(setup) == [(ChargeKind.RESERVATION, 1_000_000), (ChargeKind.EXTRA, 300_000)]
+    assert charges(setup) == [(ChargeKind.RESERVATION, 1_000_000)]
     (spend,) = spends(setup)
     assert spend["extra_micros"] == 300_000
     assert setup.store.suspension() is None  # a known amount, in the ledger
