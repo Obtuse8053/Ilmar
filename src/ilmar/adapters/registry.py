@@ -463,7 +463,7 @@ def _closer(close: Callable[[Any], None], adapter: object, secrets: Secrets) -> 
     return run
 
 
-def _check_port(port: str, kind: str, adapter: object) -> None:  # noqa: C901 - older than the size limit
+def _check_port(port: str, kind: str, adapter: object) -> None:
     """Fail closed unless ``adapter`` can be used as the port's protocol.
 
     Beyond the member names: properties must be readable (``name`` a non-empty
@@ -471,35 +471,47 @@ def _check_port(port: str, kind: str, adapter: object) -> None:  # noqa: C901 - 
     under the same name and kind, with no extra required parameter.
     """
     protocol = _PORTS[port]
-    problems: list[str] = []
-    for member, declared in vars(protocol).items():
-        if member.startswith("_"):
-            continue
-        if isinstance(declared, property):
-            try:
-                value = getattr(adapter, member)
-            except Exception:  # noqa: BLE001 - reported as a problem
-                problems.append(f"{member} is not readable")
-                continue
-            if member == "name" and (not isinstance(value, str) or not value):
-                problems.append("name is not a non-empty string")
-            continue
-        if not callable(declared):
-            continue
-        actual = getattr(adapter, member, None)
-        if actual is None:
-            problems.append(f"{member} is missing")
-        elif not callable(actual):
-            problems.append(f"{member} is not callable")
-        else:
-            problem = _signature_problem(member, declared, actual)
-            if problem:
-                problems.append(problem)
+    problems = _port_problems(protocol, adapter)
     if problems:
         raise ConfigError(
             f"[adapters.{port}] kind '{kind}' built something that is not a "
             f"{protocol.__name__}: {'; '.join(sorted(problems))}"
         )
+
+
+def _port_problems(protocol: type, adapter: object) -> list[str]:
+    problems: list[str] = []
+    for member, declared in vars(protocol).items():
+        if member.startswith("_"):
+            continue
+        if isinstance(declared, property):
+            problem = _property_problem(member, adapter)
+        elif callable(declared):
+            problem = _method_problem(member, declared, adapter)
+        else:
+            continue
+        if problem:
+            problems.append(problem)
+    return problems
+
+
+def _property_problem(member: str, adapter: object) -> str | None:
+    try:
+        value = getattr(adapter, member)
+    except Exception:  # noqa: BLE001 - reported as a problem
+        return f"{member} is not readable"
+    if member == "name" and (not isinstance(value, str) or not value):
+        return "name is not a non-empty string"
+    return None
+
+
+def _method_problem(member: str, declared: Callable[..., Any], adapter: object) -> str | None:
+    actual = getattr(adapter, member, None)
+    if actual is None:
+        return f"{member} is missing"
+    if not callable(actual):
+        return f"{member} is not callable"
+    return _signature_problem(member, declared, actual)
 
 
 def _signature_problem(member: str, declared: Callable[..., Any], actual: Any) -> str | None:
