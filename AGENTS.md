@@ -9,6 +9,9 @@ Read `MANIFEST.md` before your first change. Read `docs/architecture/README.md`
 and the ADRs in `docs/architecture/decisions/` before changing anything under
 `src/ilmar/`.
 
+The standards in `src/ilmar/standards/general.md` apply here as in every repository Ilmar
+builds (ADR-0055). Read them too. This file has only what is special to Ilmar.
+
 ## 0. Start here
 
 Every session, whether it is new or resumed:
@@ -29,6 +32,7 @@ the repository or the issues, add it there.
 | `src/ilmar/domain/` | Provider-neutral value types and errors. Standard library only. |
 | `src/ilmar/ports/` | Provider interfaces (`typing.Protocol`). Depend only on `domain`. |
 | `src/ilmar/core/` | Orchestration logic: state machine, later scheduler and coordinator. Depends on `domain` and `ports`. |
+| `src/ilmar/standards/` | The standards the agent gets with every task, in every repository. |
 | `src/ilmar/config.py` | TOML configuration loading and validation. |
 | `src/ilmar/adapters/` | Concrete providers (SQLite, in-memory, later GitHub, Podman, Claude Code). |
 | `src/ilmar/cli.py` | Command-line entry point. |
@@ -133,8 +137,6 @@ The process and formats are in `docs/research/README.md`. The rules:
   the clock.
 - Raise errors from `ilmar.domain.errors`. Do not catch broad exceptions except
   at process boundaries, and never silence them.
-- Keep modules small and single-purpose. Avoid frameworks and speculative
-  abstractions: build what the current milestone needs.
 - Every Python file starts with `# SPDX-License-Identifier: Apache-2.0`.
 
 ## 5. Testing rules
@@ -144,7 +146,6 @@ The process and formats are in `docs/research/README.md`. The rules:
   `@pytest.mark.integration`, excluded by default, and run with
   `pytest -m integration` plus the environment variables each test documents.
   They must skip, not fail, when those variables are absent.
-- New behaviour comes with tests. Bug fixes come with a regression test.
 - Contract suites test behaviour visible through the port, not implementation
   details.
 - Use the fakes in `tests/fakes.py` rather than mocking internals.

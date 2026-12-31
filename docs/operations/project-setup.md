@@ -44,7 +44,17 @@ the approval is refused.
 
 `discard` also undoes an approval, until Ilmar has worked with the configuration.
 
-## 4. What stays yours
+## 4. The standards it works by
+
+With every task, Ilmar's agent gets the standards in `src/ilmar/standards/`: a general part
+for design decisions, code, tests and sources, and a part for the language. They are the
+ones Ilmar follows itself (ADR-0055). The repository's own instructions, such as
+`AGENTS.md`, win where they differ.
+
+Expect a short file in `docs/decisions/` when a change makes a design decision. You accept
+the decision by merging it.
+
+## 5. What stays yours
 
 Give Ilmar's credential access to the repository, start each run
 (`ilmar run --once --config …`), and review and merge its pull requests. A

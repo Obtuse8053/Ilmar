@@ -45,7 +45,7 @@ version = { attr = "ilmar.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ilmar = ["py.typed"]
+ilmar = ["py.typed", "standards/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

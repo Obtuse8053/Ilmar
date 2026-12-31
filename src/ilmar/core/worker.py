@@ -59,6 +59,7 @@ from ilmar.core.ownership import ExecutionLease, ExecutionLeases
 from ilmar.core.process_stop import ProcessStop
 from ilmar.core.quarantine import unresolved
 from ilmar.core.safe_fs import directory_identity
+from ilmar.core.standards import standards
 from ilmar.core.state_machine import ExecutionStateMachine, RetryBackoff, attempt_wait_reason
 from ilmar.domain.agent import AgentOutcome, AgentRequest, AgentResult
 from ilmar.domain.budget import (
@@ -1510,7 +1511,11 @@ class _Run:
         policy = self.w.components.verification
         return AgentRequest(
             task=task,
-            instructions=instructions(task, (*policy.safety_controls, *policy.ci_config_paths)),
+            instructions=instructions(
+                task,
+                (*policy.safety_controls, *policy.ci_config_paths),
+                standards(policy.commands),
+            ),
             timeout_seconds=self.w.agent_timeout,
             stall_timeout_seconds=self.w.stall_timeout,
         )
@@ -1521,8 +1526,9 @@ def _never(what: str, name: str) -> _Deterministic:
     return _Deterministic(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
 
 
-def instructions(task: Task, held_back: Iterable[str] = ()) -> str:
-    """What the agent is told. ``held_back`` are the patterns that stop a change
+def instructions(task: Task, held_back: Iterable[str] = (), standard: str = "") -> str:
+    """What the agent is told. ``standard`` is the text of ADR-0055. It stands after
+    the rules and before the task. ``held_back`` are the patterns that stop a change
     (#246). Naming them only spares the agent a wasted run: the checks decide. They
     compare paths, not meaning, so the agent is also told not to work around them
     (#251); that is a request, and review is what catches it."""
@@ -1538,6 +1544,7 @@ def instructions(task: Task, held_back: Iterable[str] = ()) -> str:
         if listed
         else ""
     )
+    separator = "\n\n" if standard else ""
     return (
         "Make the change the following task asks for, in this repository. "
         "Do not change CI configuration. Your work will be verified independently.\n\n"
@@ -1548,6 +1555,7 @@ def instructions(task: Task, held_back: Iterable[str] = ()) -> str:
         "- A test you add must fail if the behaviour it covers breaks.\n"
         "- Claim only what you ran or checked, and say what you did not.\n"
         "- End with a summary of the change, in at most 1,500 characters.\n\n"
+        f"{standard}{separator}"
         f"Task: {task.title}\n\n{task.description}"
     )
 
