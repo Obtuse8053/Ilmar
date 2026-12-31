@@ -278,7 +278,7 @@ class Coordinator:
     def _store(self) -> ExecutionStore:
         return self._c.execution_store
 
-    def run_once(self) -> PassReport:  # noqa: C901 - older than the size limit
+    def run_once(self) -> PassReport:
         self._events.begin_pass()  # every event this pass writes carries its id
         results = list(self.recover())
         released = self.release_orphaned_claims(results)
@@ -287,6 +287,27 @@ class Coordinator:
         now = self._clock()
         behind = clock_behind(now, self._store.latest_update())
         suspended = self.suspend_if_exhausted(results, now)
+        task = self._gate(results, now, behind, suspended, cleared)
+        self._refuse(results, behind, suspended, cleared)
+        if task is not None:
+            execution = self._start(task, now, results)
+            if execution is not None:
+                self._dispatch_admitted(execution, task, results)
+        return self._report(results, released, completed)
+
+    def _gate(
+        self,
+        results: list[WorkerResult],
+        now: datetime,
+        behind: str | None,
+        suspended: Suspension | None,
+        cleared: frozenset[TaskRef],
+    ) -> Task | None:
+        """Decide whether new work may start, and record why it may not.
+
+        Returns the task to start, or None. Retry requests are taken only when
+        work is admitted at all.
+        """
         stopping = self._worker.process_stop.is_set()  # #238: nothing new starts
         admitting = behind is None and suspended is None and not stopping
         full = None
@@ -294,9 +315,19 @@ class Coordinator:
             full = self._waiting_for_review() or self._waiting_for_next_day(now)
         if full is not None:
             results.append(WorkerResult("admission", Outcome.WAITING, full))
-        if admitting and full is None:  # otherwise the label stays for a later pass
-            self.take_retry_requests(results, not_now=cleared)
-        task = self._pick(not_now=cleared) if admitting and full is None else None
+        if not admitting or full is not None:  # otherwise the label stays for a later pass
+            return None
+        self.take_retry_requests(results, not_now=cleared)
+        return self._pick(not_now=cleared)
+
+    def _refuse(
+        self,
+        results: list[WorkerResult],
+        behind: str | None,
+        suspended: Suspension | None,
+        cleared: frozenset[TaskRef],
+    ) -> None:
+        """Report why new work is refused while there is work that could start."""
         if suspended is not None:
             # ADR-0029 §3: no new claim and no new container while suspended.
             results.append(WorkerResult("admission", Outcome.SUSPENDED,
@@ -305,36 +336,48 @@ class Coordinator:
         if behind is not None and self._pick(not_now=cleared) is not None:
             # ADR-0028 §3: no new execution while the clock is behind the store.
             results.append(WorkerResult("admission", Outcome.WAITING, behind))
-        if task is not None:
-            execution, transition = self._machine.start(
-                task.ref, execution_id=self._new_id(), now=now
-            )
-            fence = self._effects.fence
-            created, context = (
-                Commit(created=((execution, transition),)),
-                self._events.context(fence),
-            )
-            require_failure_codes(created, context)
-            try:
-                self._store.commit(fence, created, context=context)
-            except ClockBehindError as refused:  # the store's own check: nothing written
-                results.append(WorkerResult("admission", Outcome.WAITING, str(refused)))
-                task = None
-            except SuspendedError as refused:  # suspended since the check above
-                results.append(WorkerResult("admission", Outcome.SUSPENDED, str(refused),
-                                            code=refused.reason))  # fmt: skip
-                task = None
-        if task is not None:
-            result = self._isolated(execution.id, lambda: self.dispatch(execution.id, task))
-            if result is not None:
-                results.append(result)
-                after = self.suspend_if_exhausted([result], self._clock())
-                if after is not None and result.outcome is not Outcome.SUSPENDED:
-                    # Suspended by this attempt's own reservation, or by the provider
-                    # refusing it: the pass still ends with 78 (ADR-0030).
-                    results.append(WorkerResult("admission", Outcome.SUSPENDED,
-                                                f"new work is suspended ({after.reason.value})",
-                                                code=after.reason.value))  # fmt: skip
+
+    def _start(self, task: Task, now: datetime, results: list[WorkerResult]) -> Execution | None:
+        """Record the new execution in the store; None if the store refused it."""
+        execution, transition = self._machine.start(task.ref, execution_id=self._new_id(), now=now)
+        fence = self._effects.fence
+        created, context = (
+            Commit(created=((execution, transition),)),
+            self._events.context(fence),
+        )
+        require_failure_codes(created, context)
+        try:
+            self._store.commit(fence, created, context=context)
+        except ClockBehindError as refused:  # the store's own check: nothing written
+            results.append(WorkerResult("admission", Outcome.WAITING, str(refused)))
+            return None
+        except SuspendedError as refused:  # suspended since the check above
+            results.append(WorkerResult("admission", Outcome.SUSPENDED, str(refused),
+                                        code=refused.reason))  # fmt: skip
+            return None
+        return execution
+
+    def _dispatch_admitted(
+        self, execution: Execution, task: Task, results: list[WorkerResult]
+    ) -> None:
+        result = self._isolated(execution.id, lambda: self.dispatch(execution.id, task))
+        if result is None:
+            return
+        results.append(result)
+        after = self.suspend_if_exhausted([result], self._clock())
+        if after is not None and result.outcome is not Outcome.SUSPENDED:
+            # Suspended by this attempt's own reservation, or by the provider
+            # refusing it: the pass still ends with 78 (ADR-0030).
+            results.append(WorkerResult("admission", Outcome.SUSPENDED,
+                                        f"new work is suspended ({after.reason.value})",
+                                        code=after.reason.value))  # fmt: skip
+
+    def _report(
+        self,
+        results: list[WorkerResult],
+        released: int,
+        completed: tuple[str, ...],
+    ) -> PassReport:
         orphans = f"released {released} orphaned claim(s)" if released else ""
         if not results:
             summary = orphans or "no eligible task"
@@ -487,7 +530,7 @@ class Coordinator:
 
     # -- orphaned claims (ADR-0026 §5) -----------------------------------------------
 
-    def release_orphaned_claims(self, problems: list[WorkerResult]) -> int:  # noqa: C901 - older than the size limit
+    def release_orphaned_claims(self, problems: list[WorkerResult]) -> int:
         """Release this instance's authentic claims that nothing in the store backs.
 
         After recovery, before the change-request follow-up and before picking
@@ -497,6 +540,13 @@ class Coordinator:
         were released; problems are reported, never silenced.
         """
         released = 0
+        for claim in self._orphan_candidates(problems):
+            if self._release_one(claim, problems) is ReleaseResult.RELEASED:
+                released += 1
+        return released
+
+    def _orphan_candidates(self, problems: list[WorkerResult]) -> list[HeldClaim]:
+        """Claims from an interrupted release first, then the held claims nothing backs."""
         pending: list[HeldClaim] = [
             claim_from_intent(o.intent)
             for o in self._store.instance_operations()
@@ -511,36 +561,35 @@ class Coordinator:
                                          f"held claims could not be read: {error}",
                                          code="transient-provider-error"))  # fmt: skip
         settled = {self._orphan_key(c) for c in pending}
-        orphans = pending + [
+        return pending + [
             c for c in listed if not self._backed(c.ref) and self._orphan_key(c) not in settled
         ]
-        for claim in orphans:
-            existing = self._store.operation(self._orphan_key(claim))
-            if existing is not None and existing.status.is_final:
-                continue  # released, or changed: never retried as a delete
-            known = {e.id for e in self._executions_of(claim.ref)}
 
-            def revalidate(ref: TaskRef = claim.ref, known: set[str] = known) -> None:
-                now = {e.id for e in self._executions_of(ref)}
-                if now - known or self._backed(ref):
-                    raise LedgerIntegrityError(f"{ref} is backed again; its claim is kept")
+    def _release_one(self, claim: HeldClaim, problems: list[WorkerResult]) -> ReleaseResult | None:
+        """Release one orphaned claim; None when it was skipped or refused."""
+        existing = self._store.operation(self._orphan_key(claim))
+        if existing is not None and existing.status.is_final:
+            return None  # released, or changed: never retried as a delete
+        known = {e.id for e in self._executions_of(claim.ref)}
 
-            try:
-                result = self._effects.release_orphan_claim(claim, revalidate=revalidate)
-            except FencingError:
-                raise
-            except (ClaimChangedError, LedgerIntegrityError, ProviderError) as error:
-                problems.append(WorkerResult("claims", Outcome.BLOCKED,
-                                             f"orphaned claim on {claim.ref}: {error}",
-                                             code=failure_code(error)))  # fmt: skip
-                continue
-            if result is ReleaseResult.RELEASED:
-                released += 1
-        return released
+        def revalidate(ref: TaskRef = claim.ref, known: set[str] = known) -> None:
+            now = {e.id for e in self._executions_of(ref)}
+            if now - known or self._backed(ref):
+                raise LedgerIntegrityError(f"{ref} is backed again; its claim is kept")
+
+        try:
+            return self._effects.release_orphan_claim(claim, revalidate=revalidate)
+        except FencingError:
+            raise
+        except (ClaimChangedError, LedgerIntegrityError, ProviderError) as error:
+            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                         f"orphaned claim on {claim.ref}: {error}",
+                                         code=failure_code(error)))  # fmt: skip
+            return None
 
     # -- stray claim labels (ADR-0027 §1) -----------------------------------------------
 
-    def clear_stray_labels(self, problems: list[WorkerResult]) -> frozenset[TaskRef]:  # noqa: C901 - older than the size limit
+    def clear_stray_labels(self, problems: list[WorkerResult]) -> frozenset[TaskRef]:
         """Two passes per removal: resume intents recorded in an **earlier** pass
         (revalidate, then a fresh ``clear_label``), then record new intents for the
         stray labels listed now. Returns the tasks whose label went in this pass;
@@ -548,28 +597,8 @@ class Coordinator:
         cleared: set[TaskRef] = set()
         current = self._events.pass_id
         for operation in self._stray_operations(unfinished=True):
-            intended = self._intent_event(operation.key)
-            if intended is None or intended.pass_id in (None, current):
-                continue  # never in the pass of its own intent
-            ref = TaskRef(*operation.intent["task"].split(":", 1))
-            seq = intended.seq or 0
-
-            def revalidate(ref: TaskRef = ref, seq: int = seq) -> None:
-                if self._backed(ref) or self._created_after(ref, seq):
-                    raise LedgerIntegrityError(f"{ref} is backed; its label is kept")
-
-            try:
-                result = self._effects.clear_stray_label(
-                    ref, n=stray_number(operation.key), revalidate=revalidate
-                )
-            except FencingError:
-                raise
-            except (LedgerIntegrityError, ProviderError) as error:
-                problems.append(WorkerResult("claims", Outcome.BLOCKED,
-                                             f"stray label on {ref}: {error}",
-                                             code=failure_code(error)))  # fmt: skip
-                continue
-            if result is ClearResult.CLEARED:
+            ref = self._resume_stray(operation, current, problems)
+            if ref is not None:
                 cleared.add(ref)
         try:
             listed = list(self._c.task_provider.stray_labels())  # read only
@@ -579,12 +608,43 @@ class Coordinator:
                                          code="transient-provider-error"))  # fmt: skip
             return frozenset(cleared)
         for ref in listed:
-            mine = [o for o in self._stray_operations(unfinished=False)
-                    if o.intent.get("task") == str(ref)]  # fmt: skip
-            if self._backed(ref) or any(not o.status.is_final for o in mine):
-                continue
-            self._effects.intend_stray_label(ref, n=len(mine) + 1)
+            self._intend_stray(ref)
         return frozenset(cleared)
+
+    def _resume_stray(
+        self, operation: Operation, current: str | None, problems: list[WorkerResult]
+    ) -> TaskRef | None:
+        """Resume one stray-label intent from an earlier pass; the task if its label went."""
+        intended = self._intent_event(operation.key)
+        if intended is None or intended.pass_id in (None, current):
+            return None  # never in the pass of its own intent
+        ref = TaskRef(*operation.intent["task"].split(":", 1))
+        seq = intended.seq or 0
+
+        def revalidate(ref: TaskRef = ref, seq: int = seq) -> None:
+            if self._backed(ref) or self._created_after(ref, seq):
+                raise LedgerIntegrityError(f"{ref} is backed; its label is kept")
+
+        try:
+            result = self._effects.clear_stray_label(
+                ref, n=stray_number(operation.key), revalidate=revalidate
+            )
+        except FencingError:
+            raise
+        except (LedgerIntegrityError, ProviderError) as error:
+            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                         f"stray label on {ref}: {error}",
+                                         code=failure_code(error)))  # fmt: skip
+            return None
+        return ref if result is ClearResult.CLEARED else None
+
+    def _intend_stray(self, ref: TaskRef) -> None:
+        """Record the intent to remove one listed stray label, unless it is backed or pending."""
+        mine = [o for o in self._stray_operations(unfinished=False)
+                if o.intent.get("task") == str(ref)]  # fmt: skip
+        if self._backed(ref) or any(not o.status.is_final for o in mine):
+            return
+        self._effects.intend_stray_label(ref, n=len(mine) + 1)
 
     def _stray_operations(self, *, unfinished: bool) -> list[Operation]:
         return [
