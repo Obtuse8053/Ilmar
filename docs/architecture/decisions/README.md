@@ -58,7 +58,7 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0052](0052-retry-label.md) | A label on the issue asks Ilmar to try a failed task again | Accepted |
 | [0053](0053-self-improvement-without-routine-review.md) | Ilmar's routine changes to itself merge without review | Accepted |
 | [0054](0054-ilmar-works-on-its-own-repository.md) | Ilmar works on its own repository | Accepted |
-| [0055](0055-shared-standards.md) | Ilmar applies its own standards to every repository it builds | Proposed |
+| [0055](0055-shared-standards.md) | Ilmar applies its own standards to every repository it builds | Accepted |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR
 is Proposed while its PR is open. It becomes Accepted when the maintainer

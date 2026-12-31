@@ -1,6 +1,6 @@
 # ADR-0055: Ilmar applies its own standards to every repository it builds
 
-- Status: Proposed
+- Status: Accepted (2026-12-31, maintainer approval on PR #263)
 - Date: 2026-12-31
 - Sources: none external · Findings: F-007, F-008
 - Issues: #262
