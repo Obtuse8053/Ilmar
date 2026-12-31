@@ -17,6 +17,12 @@ the loop may run another pass. It answers ``None`` or ``(exit code, reason)``:
   suspension is in force; the clock is behind the latest persisted time.
   Uncertain gateway spend (ADR-0039) always leaves a suspension in force
   until it is reviewed, so it stops the loop through the suspension.
+* **wait, no pass:** the live repository ID cannot be read because GitHub cannot
+  answer now (no answer, a server error, a rate limit). Every other check runs
+  first. When nothing else refuses, :func:`run_loop` runs no pass, reports the
+  reason once and waits 60 seconds, then twice as long each time up to 15
+  minutes, never less than ``poll_interval``; it checks again after the wait.
+  An ID that cannot be read for any other reason still ends the loop with 3.
 
 Lowering a mode, revoking a record or suspending takes effect at the next
 check (ADR-0030 §4). :func:`run_loop` runs passes one after another, never
@@ -46,8 +52,20 @@ from ilmar.domain.gates import (
 )
 
 NOT_ENABLED, SUSPENDED, STOPPED = 3, 78, 0
+WAIT = -1
+"""Not an exit code: :func:`loop_blocker` answers it when the loop must wait and check again."""
+WAIT_FIRST_SECONDS, WAIT_MAX_SECONDS = 60.0, 900.0
+"""The first wait after GitHub cannot answer, then doubled each time up to the maximum."""
 WAIT_SLICE_SECONDS = 5.0
 """How often a waiting loop looks for a request or the kill switch (ADR-0047 §3)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Unavailable:
+    """The forge cannot answer now (no answer, a server error, a rate limit): the
+    same read may work later."""
+
+    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,8 +80,9 @@ class LoopFacts:
     expected_version: str | None
     repository_id: int | None
     """``[autonomy] repository_id``: the approved target."""
-    live_repository: RepositoryIdentity | str
-    """The ID the forge reports now, or why it could not be read."""
+    live_repository: RepositoryIdentity | str | Unavailable
+    """The ID the forge reports now. A ``str`` is why it cannot be read (the loop
+    ends with 3); :class:`Unavailable` means it cannot be read now (the loop waits)."""
     gates: Sequence[GateRecord]
     kill_switch_engaged: bool
     suspension: Suspension | None
@@ -191,7 +210,13 @@ def loop_blocker(facts: LoopFacts) -> tuple[int, str] | None:
     refused = _target_blocker(facts, approved_id)
     if refused is not None:
         return refused
-    return _suspension_blocker(facts)
+    refused = _suspension_blocker(facts)
+    if refused is not None or not isinstance(facts.live_repository, Unavailable):
+        return refused
+    return WAIT, (
+        f"GitHub cannot answer now, so the target's repository identity is unknown "
+        f"({facts.live_repository.reason}); the loop waits and asks again"
+    )
 
 
 def _configuration_and_mode_blocker(facts: LoopFacts) -> tuple[int, str] | None:
@@ -234,6 +259,8 @@ def _target_blocker(facts: LoopFacts, approved_id: int) -> tuple[int, str] | Non
     live = facts.live_repository
     if isinstance(live, str):
         return NOT_ENABLED, f"the target's repository identity cannot be read: {live}"
+    if isinstance(live, Unavailable):
+        return None  # decided by loop_blocker, once every other check has passed
     itself = facts.mode == AUTONOMOUS and live.id == approved_id == ILMAR_REPOSITORY_ID
     related = live.is_or_descends_from(ILMAR_REPOSITORY_ID) or approved_id == ILMAR_REPOSITORY_ID
     if related and not itself:
@@ -276,13 +303,25 @@ def run_loop(
 
     A pass that exits 2 (blocked: manual intervention) or 3 (configuration or
     ownership lost) ends the loop with that code; 78 (suspended) too. Exit 0
-    and 1 (an execution failed, which the journal records) go on.
+    and 1 (an execution failed, which the journal records) go on. A check that
+    answers :data:`WAIT` runs no pass: the reason is reported once, and the loop
+    waits, then checks again.
 
     ``pending`` is asked every ``slice_seconds`` of a wait; ``True`` ends the
     wait at once, so the next check runs (ADR-0047 §3).
     """
+    delay, reported = WAIT_FIRST_SECONDS, False
     while not stop.is_set():
         refused = check()
+        if refused is not None and refused[0] == WAIT:
+            if not reported:
+                report(f"waiting: {refused[1]}")
+                reported = True
+            if _wait(stop, max(poll_interval, delay), pending, slice_seconds):
+                break
+            delay = min(2 * delay, WAIT_MAX_SECONDS)
+            continue
+        delay, reported = WAIT_FIRST_SECONDS, False
         if refused is not None:
             code, reason = refused
             report(f"loop stopped: {reason}")

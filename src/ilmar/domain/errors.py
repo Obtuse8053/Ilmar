@@ -60,6 +60,11 @@ class ProviderError(IlmarError):
     """An external provider failed. Adapters wrap provider-specific errors in this."""
 
 
+class ProviderUnavailableError(ProviderError):
+    """The provider cannot answer now (no answer, a server error, a rate limit), but the
+    same read may work later: the caller waits and asks again."""
+
+
 class PolicyViolationError(IlmarError):
     """A request exceeds what the deployment permits (for example unrestricted egress)."""
 

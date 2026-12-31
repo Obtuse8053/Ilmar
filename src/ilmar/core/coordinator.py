@@ -76,6 +76,7 @@ from ilmar.domain.errors import (
     FencingError,
     LedgerIntegrityError,
     ProviderError,
+    ProviderUnavailableError,
     SuspendedError,
 )
 from ilmar.domain.events import Event, EventType
@@ -119,6 +120,12 @@ _CODES = {
     Outcome.WAITING: ExitCode.SUCCESS,
     Outcome.SUSPENDED: ExitCode.SUSPENDED,
 }
+
+
+def _unreadable_outcome(error: ProviderError) -> Outcome:
+    """A read the provider cannot answer now makes the pass wait, and the next check
+    asks again; any other failed read still blocks the pass."""
+    return Outcome.WAITING if isinstance(error, ProviderUnavailableError) else Outcome.BLOCKED
 
 
 @dataclass(frozen=True, slots=True)
@@ -557,7 +564,8 @@ class Coordinator:
             listed = list(self._c.task_provider.held_claims())  # read only
         except ProviderError as error:
             listed = []
-            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+            outcome = _unreadable_outcome(error)
+            problems.append(WorkerResult("claims", outcome,
                                          f"held claims could not be read: {error}",
                                          code="transient-provider-error"))  # fmt: skip
         settled = {self._orphan_key(c) for c in pending}
@@ -603,7 +611,7 @@ class Coordinator:
         try:
             listed = list(self._c.task_provider.stray_labels())  # read only
         except ProviderError as error:
-            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+            problems.append(WorkerResult("claims", _unreadable_outcome(error),
                                          f"stray labels could not be read: {error}",
                                          code="transient-provider-error"))  # fmt: skip
             return frozenset(cleared)
