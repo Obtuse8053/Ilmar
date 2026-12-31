@@ -474,6 +474,7 @@ class EventType(enum.Enum):
     EXECUTION_CLAIM_LOST = "execution.claim_lost"
     BUDGET_RESERVED = "budget.reserved"
     BUDGET_CHARGED = "budget.charged"
+    BUDGET_SETTLED = "budget.settled"
     INSTANCE_SUSPENDED = "instance.suspended"
     INSTANCE_RESUMED = "instance.resumed"
     RESOURCE_RESOLVED = "resource.resolved"
@@ -586,6 +587,11 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
         },
         EventType.BUDGET_CHARGED: {  # ADR-0029 §2: a reported cost above the reservation
             "amount_micros": (_POSITIVE, True),
+            "day": (_pattern(_DAY), True),
+            "month": (_pattern(_MONTH), True),
+        },
+        EventType.BUDGET_SETTLED: {  # ADR-0029 amendment: an attempt's final cost
+            "amount_micros": (_COUNT, True),
             "day": (_pattern(_DAY), True),
             "month": (_pattern(_MONTH), True),
         },
@@ -1185,9 +1191,10 @@ def derive_events(commit: Commit, context: EventContext) -> tuple[Event, ...]:
 
 
 def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...]:
-    """The events of a commit's charges and suspension change (ADR-0029 §2 and §3):
-    one per charge, then one for a suspension set or cleared. They pair with
-    those rows by construction and come after the commit's row events."""
+    """The events of a commit's charges, final costs and suspension change (ADR-0029
+    §2 and §3): one per charge, then one per final cost, then one for a suspension
+    set or cleared. They pair with those rows by construction and come after the
+    commit's row events."""
 
     def new(kind: EventType, **values: Any) -> Event:
         return Event.create(kind, at=context.at, instance=context.instance,
@@ -1207,6 +1214,10 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
             data={"amount_micros": charge.amount_micros, "day": charge.day,
                   "month": charge.month},
         ))  # fmt: skip
+    events.extend(new(
+        EventType.BUDGET_SETTLED, execution=final.execution_id, attempt=final.attempt,
+        data={"amount_micros": final.amount_micros, "day": final.day, "month": final.month},
+    ) for final in commit.final_costs)  # fmt: skip
     if commit.suspend is not None:
         requested = {"request": context.request} if context.request is not None else {}
         events.append(new(EventType.INSTANCE_SUSPENDED, reason=commit.suspend.reason.value,
