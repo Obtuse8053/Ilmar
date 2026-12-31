@@ -87,6 +87,7 @@ def default_context(fence: Fence, changes: Commit) -> EventContext:
         for e in changes.extra_events
     ]
     times += [c.at for c in changes.charges]
+    times += [f.at for f in changes.final_costs]
     if changes.suspend is not None:
         times.append(changes.suspend.since)
     if changes.resume is not None:

@@ -25,7 +25,7 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING
 
-from ilmar.domain.budget import BudgetLimits, Charge, ChargeKind, Suspension
+from ilmar.domain.budget import BudgetLimits, Charge, ChargeKind, FinalCost, Suspension
 from ilmar.domain.execution import Execution, Transition
 from ilmar.domain.gates import GateChange, TrialCap
 
@@ -467,6 +467,9 @@ class Commit:
       transaction; they change no row.
     * ``charges``: accounting charges (ADR-0029 §2). A reservation is written
       with the transition that starts its attempt, never alone.
+    * ``final_costs``: what attempts that end in this commit finally count as
+      (ADR-0029 amendment of 2026-12-31). At most one per attempt; it counts
+      instead of that attempt's reservation from then on.
     * ``budget``: the allowances that attempts started by this commit are
       admitted against. The store checks them in the same transaction as the
       write, so two coordinators can never admit beyond them together.
@@ -483,6 +486,7 @@ class Commit:
     reasons: Mapping[str, str] = field(default_factory=dict)
     extra_events: tuple[Event, ...] = ()
     charges: tuple[Charge, ...] = ()
+    final_costs: tuple[FinalCost, ...] = ()
     budget: BudgetLimits | None = None
     suspend: Suspension | None = None
     resume: datetime | None = None
@@ -501,6 +505,9 @@ class Commit:
                         if c.kind is ChargeKind.RESERVATION]  # fmt: skip
         if len(set(reservations)) != len(reservations):
             raise ValueError("one reservation per attempt")
+        finals = [(f.execution_id, f.attempt) for f in self.final_costs]
+        if len(set(finals)) != len(finals):
+            raise ValueError("one final cost per attempt")
         keys = [o.key for o in self.operations] + [r.key for r in self.resources]
         ids = [e.id for e, _ in (*self.created, *self.applied)]
         if len(set(keys)) != len(keys) or len(set(ids)) != len(ids):
@@ -518,6 +525,7 @@ class Commit:
             or self.resources
             or self.extra_events
             or self.charges
+            or self.final_costs
             or self.suspend is not None
             or self.resume is not None
             or self.gate is not None
@@ -537,7 +545,8 @@ def _only_gate(commit: Commit) -> bool:
     """Whether ``commit`` changes nothing but its gate record (ADR-0040)."""
     return not (
         commit.created or commit.applied or commit.operations or commit.resources
-        or commit.extra_events or commit.charges or commit.budget is not None
+        or commit.extra_events or commit.charges or commit.final_costs
+        or commit.budget is not None
         or commit.suspend is not None or commit.resume is not None
         or commit.trial is not None
     )  # fmt: skip
