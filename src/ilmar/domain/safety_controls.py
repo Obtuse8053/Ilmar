@@ -66,6 +66,9 @@ ILMAR_REPOSITORY: tuple[str, ...] = (
     "src/ilmar/core/kill_switch.py",
     "src/ilmar/domain/gates.py",
     "src/ilmar/domain/safety_controls.py",
+    # What every agent is told to work by (ADR-0055):
+    "src/ilmar/standards/",
+    "src/ilmar/core/standards.py",
 )
 """Also protected when the target is Ilmar's own repository (``self_repository``)."""
 

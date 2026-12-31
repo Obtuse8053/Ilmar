@@ -129,3 +129,10 @@ With stricter ruff rules, the easy way past a rule is a comment that turns it of
    GitHub does not show every added line, as with a very large file.
 2. **More files are listed, at any depth:** `pyproject.toml` and the files of ruff, mypy
    and pytest that win over it, such as `ruff.toml` and `mypy.ini`.
+
+### 2026-12-31: the shared standards are listed (#262)
+
+ADR-0055 moved rules from `AGENTS.md`, which is listed, to `src/ilmar/standards/`. They
+steer every agent in every repository. That directory and `core/standards.py`, which
+chooses the text, are therefore listed too: Ilmar never pushes a change to them, and only
+the maintainer changes them.

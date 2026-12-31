@@ -64,6 +64,8 @@ REQUIRED = (
     "src/ilmar/core/suspension.py",
     "src/ilmar/core/kill_switch.py",
     "src/ilmar/domain/gates.py",
+    "src/ilmar/standards/general.md",
+    "src/ilmar/core/standards.py",
 )
 
 

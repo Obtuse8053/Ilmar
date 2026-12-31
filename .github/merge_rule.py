@@ -49,6 +49,9 @@ LISTED_PATHS = (
     "src/ilmar/core/kill_switch.py",
     "src/ilmar/domain/gates.py",
     "src/ilmar/domain/safety_controls.py",
+    # What every agent is told to work by (ADR-0055).
+    "src/ilmar/standards/",
+    "src/ilmar/core/standards.py",
 )
 # These work from any directory, so they are listed at any depth.
 LISTED_NAMES = (
