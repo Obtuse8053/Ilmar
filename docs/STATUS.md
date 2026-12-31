@@ -71,6 +71,8 @@ What stays in force:
 - 2026-12-30 (#98): changes that Ilmar made on its test copy: a broken database is
   reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
+- 2026-12-31 (#98, ADR-0053): `adapters/github/source_control.py` is a listed path, so a
+  change to the code that pushes Ilmar's branches waits for the maintainer.
 - 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. The
   maintainer accepted the gate the same day. ADR-0054 decides the next step.
 - 2026-12-31 (#98, ADR-0054): `task_authors` limits tasks to issues written by the

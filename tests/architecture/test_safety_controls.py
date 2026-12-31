@@ -63,6 +63,7 @@ REQUIRED = (
     "src/ilmar/adapters/credentials.py",
     "src/ilmar/adapters/claude_code/credential_route.py",
     "src/ilmar/core/secret_scan.py",
+    "src/ilmar/adapters/github/source_control.py",  # refuses to push CI configuration
     "src/ilmar/domain/budget.py",
     "src/ilmar/core/suspension.py",
     "src/ilmar/core/kill_switch.py",

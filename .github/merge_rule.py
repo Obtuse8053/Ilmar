@@ -51,6 +51,8 @@ LISTED_PATHS = (
     "src/ilmar/adapters/credentials.py",
     "src/ilmar/adapters/claude_code/credential_route.py",
     "src/ilmar/core/secret_scan.py",
+    # It opens Ilmar's pull requests, and refuses to push a change to CI configuration.
+    "src/ilmar/adapters/github/source_control.py",
     # Spending, stopping and gates.
     "src/ilmar/domain/budget.py",
     "src/ilmar/core/suspension.py",
