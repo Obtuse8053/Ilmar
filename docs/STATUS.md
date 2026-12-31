@@ -25,7 +25,7 @@ code is on `main`; closing them is the maintainer's decision.
 
 ## Planned order (M4)
 
-Gates 1 to 3 are behind us. What follows is ADR-0054, which is proposed:
+Gates 1 to 3 are behind us. What follows is ADR-0054:
 
 1. Build it: the check on a task's author, and the narrower refusals.
 2. Set it up: a new instance with its own token, for Ilmar's own repository.
@@ -36,7 +36,7 @@ Beside it: the functions above the size limits (#256).
 
 ## Recommended next task
 
-The maintainer's decision on ADR-0054. Nothing in it is built or started before that.
+Step 1. The first runs on Ilmar's own repository cost money and wait for the maintainer's word.
 
 What stays in force:
 - Ilmar runs unattended only where its gates are recorded: today, the disposable test
@@ -63,7 +63,7 @@ What stays in force:
   reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
   `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
 - 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. The
-  maintainer accepted the gate the same day. ADR-0054 proposes the next step.
+  maintainer accepted the gate the same day. ADR-0054 decides the next step.
 - 2026-12-30 (#246): the agent is told which files stop a change (the protected
   paths and CI configuration in force), and to name one that needs a change in its
   summary instead. The checks are unchanged.

@@ -1,11 +1,11 @@
 # ADR-0054: Ilmar works on its own repository
 
-- Status: Proposed (2026-12-31)
+- Status: Accepted (2026-12-31, maintainer approval on PR #261)
 - Date: 2026-12-31
 - Sources: none external · Findings: none (a design decision, not a research finding)
 - Issues: #98 (Gate 3), #19, #111 (gateway)
 - Builds on ADR-0030, ADR-0050 and ADR-0053.
-- Amends, once accepted: ADR-0030 §5 and ADR-0050 §2, which refuse Ilmar's own
+- Amends: ADR-0030 §5 and ADR-0050 §2, which refuse Ilmar's own
   repository, and ADR-0013 (one more condition for a task).
 
 ## Context and problem
