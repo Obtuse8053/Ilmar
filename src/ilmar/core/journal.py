@@ -44,6 +44,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
+from dataclasses import replace
 from datetime import datetime
 
 from ilmar.core.event_context import (
@@ -128,7 +129,7 @@ class Journal:
     def fence(self) -> Fence:
         return self._ownership.fence
 
-    def perform(  # noqa: C901, PLR0915 - older than the size limit
+    def perform(
         self,
         kind: OperationKind,
         execution: Execution,
@@ -154,21 +155,7 @@ class Journal:
         given, names what the effect itself found instead, for the success
         event (ADR-0026 §5: ``claim-absent``).
         """
-        if observed is not None and observed not in OBSERVATIONS:
-            raise ValueError(f"{observed!r} is not a registered observation")
-        if kind.instance_scoped:
-            raise LedgerIntegrityError(f"{kind.value} is instance-scoped; use perform_instance")
-        lease.check(execution.id)
-        if kind in HELD_WHILE_SUSPENDED and (held := self._store.suspension()) is not None:
-            # ADR-0029 §3: no new claim, container, agent run, verification run or
-            # publication while suspended, also for executions resumed by recovery.
-            # Nothing is written; cleanup kinds still run.
-            raise SuspendedError(
-                f"{kind.value} for {execution.id} is held: new work is suspended "
-                f"({held.reason.value})",
-                reason=held.reason.value,
-            )
-        _check_scope(before, execution.id)
+        self._check_request(kind, execution, lease, before, observed)
         definitive = (*definitive, *self._always_definitive)
         fence = self._ownership.fence
         expected = next(
@@ -177,93 +164,24 @@ class Journal:
         key = operation_key(kind, execution.id, execution.attempt, step)
         seen = {key: observed} if observed is not None else None
         existing = self._store.operation(key)
-        if existing is not None:
-            if existing.status is OperationStatus.SUCCEEDED:
-                return existing.result
-            if existing.status is OperationStatus.FAILED:
-                raise LedgerIntegrityError(
-                    f"{key} already failed definitively; only a new attempt may retry it"
-                )
-            if not kind.repeatable:
-                raise AmbiguousOperationError(
-                    f"{key} may or may not have happened; reconcile it first", key=key
-                )
-            if not before.empty:
-                raise LedgerIntegrityError(f"{key}: changes for a first attempt were given")
-            operation = existing.moved(
-                OperationStatus.INTENDED, fence=fence, now=self._clock(), note="repeated"
-            )
-        else:
-            operation = Operation.intended(
-                kind,
-                execution.id,
-                execution.attempt,
-                fence=fence,
-                now=self._clock(),
-                step=step,
-                intent=intent,
-            )
-        intent_commit = _with(before, operation)
-        self._commit(  # 1. intent, write-ahead, only on the version this worker saw
-            fence,
-            Commit(
-                created=intent_commit.created,
-                applied=intent_commit.applied,
-                operations=intent_commit.operations,
-                resources=intent_commit.resources,
-                expected=((execution.id, expected),),
-                reasons=intent_commit.reasons,
-                extra_events=intent_commit.extra_events,
-            ),
-            context=self._events.context(fence, observations=seen),
+        if existing is not None and existing.status is OperationStatus.SUCCEEDED:
+            return existing.result
+        operation = self._intend_or_repeat(
+            kind, execution, key, existing, before, step, intent, fence
         )
-
-        # 2. Right before acting: still the owner, still the lease holder, and
-        # nobody else has moved the execution since.
-        self._ownership.check()
-        lease.check(execution.id)
-        stored = self._store.get(execution.id)
-        if stored is None or stored.version != expected:
-            raise ConcurrencyConflictError(
-                f"{execution.id} changed after {key} was recorded; no side effect"
-            )
-        started = self._monotonic()
-        try:
-            result = dict(effect())  # 3. the effect
-        except definitive as error:
-            self._settle(operation, OperationStatus.FAILED, error, self._elapsed(started), seen)
-            raise
-        except BaseException as error:
-            self._settle(operation, OperationStatus.AMBIGUOUS, error, self._elapsed(started), seen)
-            raise
-        duration = self._elapsed(started)
+        self._commit_intent(fence, operation, before, execution.id, expected, seen)  # 1.
+        self._check_before_effect(lease, execution.id, expected, key)  # 2.
+        result, duration = self._run_effect(operation, effect, definitive, seen)  # 3.
         succeeded = operation.moved(
             OperationStatus.SUCCEEDED, fence=fence, now=self._clock(), result=result
         )
         found = _found(outcome_observed, result, seen, key)
-        try:  # 4. the outcome, with its follow-up changes
-            follow_up = after(result) if after is not None else Commit()
-            _check_scope(follow_up, execution.id)
-            self._commit(
-                fence,
-                _with(follow_up, succeeded),
-                context=self._events.context(
-                    fence, durations_ms={key: duration}, observations=found
-                ),
-            )
-        except FencingError:
-            raise  # ownership was lost: nothing more may be written or done
-        except Exception as error:
-            # The effect happened. Keep that knowledge (and its result) even
-            # though the follow-up was refused: recovery reconciles it.
-            self._keep_result(operation, result, error, duration, seen)
-            raise LedgerIntegrityError(
-                f"{key} succeeded but its follow-up changes were refused "
-                f"({type(error).__name__}); it is recorded as ambiguous with its result"
-            ) from error
+        self._record_outcome(
+            fence, execution.id, operation, succeeded, result, duration, seen, found, after
+        )  # 4.
         return result
 
-    def reconcile(  # noqa: C901 - older than the size limit
+    def reconcile(
         self,
         key: str,
         status: OperationStatus,
@@ -281,14 +199,176 @@ class Journal:
         ``observed`` what was seen (:data:`~ilmar.domain.events.OBSERVATIONS`),
         and ``code`` the stable reason code, required when it failed.
         """
-        if not status.is_final:
-            raise ValueError("reconciliation settles an operation as succeeded or failed")
-        if observed not in OBSERVATIONS:
+        _check_reconciliation(status, observed, code)
+        operation = self._settleable(key, lease)
+        fence = self._ownership.fence
+        operation = self._note_interrupted(operation, key, fence)
+        settled = operation.moved(
+            status, fence=fence, now=self._clock(), result=result, note=reason[:_NOTE_LIMIT]
+        )
+        self._commit(
+            fence,
+            _with(changes, settled),
+            context=self._events.context(
+                fence,
+                reasons={key: code} if code is not None else None,
+                reconciled=frozenset({key}),
+                observations={key: observed},
+            ),
+        )
+        return settled
+
+    def _check_request(
+        self,
+        kind: OperationKind,
+        execution: Execution,
+        lease: ExecutionLease,
+        before: Commit,
+        observed: str | None,
+    ) -> None:
+        """Refuse a request before anything is written."""
+        if observed is not None and observed not in OBSERVATIONS:
             raise ValueError(f"{observed!r} is not a registered observation")
-        if code is not None and not is_failure_code(code):
-            raise ValueError(f"{code!r} is not a reason code a caller may give")
-        if status is OperationStatus.FAILED and code is None:
-            raise ValueError("a failed reconciliation needs a reason code")
+        if kind.instance_scoped:
+            raise LedgerIntegrityError(f"{kind.value} is instance-scoped; use perform_instance")
+        lease.check(execution.id)
+        self._check_not_suspended(kind, execution)
+        _check_scope(before, execution.id)
+
+    def _check_not_suspended(self, kind: OperationKind, execution: Execution) -> None:
+        if kind in HELD_WHILE_SUSPENDED and (held := self._store.suspension()) is not None:
+            # ADR-0029 §3: no new claim, container, agent run, verification run or
+            # publication while suspended, also for executions resumed by recovery.
+            # Nothing is written; cleanup kinds still run.
+            raise SuspendedError(
+                f"{kind.value} for {execution.id} is held: new work is suspended "
+                f"({held.reason.value})",
+                reason=held.reason.value,
+            )
+
+    def _intend_or_repeat(
+        self,
+        kind: OperationKind,
+        execution: Execution,
+        key: str,
+        existing: Operation | None,
+        before: Commit,
+        step: str,
+        intent: Mapping[str, str] | None,
+        fence: Fence,
+    ) -> Operation:
+        """The operation to write ahead: a new one, or the stored one again."""
+        if existing is None:
+            return Operation.intended(
+                kind,
+                execution.id,
+                execution.attempt,
+                fence=fence,
+                now=self._clock(),
+                step=step,
+                intent=intent,
+            )
+        _check_repeatable(kind, key, existing, before)
+        return existing.moved(
+            OperationStatus.INTENDED, fence=fence, now=self._clock(), note="repeated"
+        )
+
+    def _commit_intent(
+        self,
+        fence: Fence,
+        operation: Operation,
+        before: Commit,
+        execution_id: str,
+        expected: int,
+        seen: Mapping[str, str] | None,
+    ) -> None:
+        """1. The intent, write-ahead, only on the version this worker saw.
+
+        ``before`` goes with it whole, so that no change it carries is lost.
+        """
+        self._commit(
+            fence,
+            replace(
+                before,
+                operations=(operation, *before.operations),
+                expected=((execution_id, expected),),
+            ),
+            context=self._events.context(fence, observations=seen),
+        )
+
+    def _check_before_effect(
+        self, lease: ExecutionLease, execution_id: str, expected: int, key: str
+    ) -> None:
+        """2. Right before acting: still the owner, still the lease holder, and
+        nobody else has moved the execution since."""
+        self._ownership.check()
+        lease.check(execution_id)
+        stored = self._store.get(execution_id)
+        if stored is None or stored.version != expected:
+            raise ConcurrencyConflictError(
+                f"{execution_id} changed after {key} was recorded; no side effect"
+            )
+
+    def _run_effect(
+        self,
+        operation: Operation,
+        effect: Callable[[], Result],
+        definitive: tuple[type[BaseException], ...],
+        seen: Mapping[str, str] | None,
+    ) -> tuple[Result, int]:
+        """3. The effect. Its error is recorded as failed if it is definitive, else ambiguous."""
+        started = self._monotonic()
+        try:
+            result = dict(effect())
+        except definitive as error:
+            self._settle(operation, OperationStatus.FAILED, error, self._elapsed(started), seen)
+            raise
+        except BaseException as error:
+            self._settle(operation, OperationStatus.AMBIGUOUS, error, self._elapsed(started), seen)
+            raise
+        return result, self._elapsed(started)
+
+    def _record_outcome(
+        self,
+        fence: Fence,
+        execution_id: str,
+        operation: Operation,
+        succeeded: Operation,
+        result: Result,
+        duration: int,
+        seen: Mapping[str, str] | None,
+        found: Mapping[str, str] | None,
+        after: Callable[[Result], Commit] | None,
+    ) -> None:
+        """4. The outcome, with its follow-up changes.
+
+        If the follow-up is refused the effect still happened, so its result is
+        kept (recovery reconciles it) and the refusal is raised.
+        """
+        key = operation.key
+        try:
+            follow_up = after(result) if after is not None else Commit()
+            _check_scope(follow_up, execution_id)
+            self._commit(
+                fence,
+                _with(follow_up, succeeded),
+                context=self._events.context(
+                    fence, durations_ms={key: duration}, observations=found
+                ),
+            )
+        except FencingError:
+            raise  # ownership was lost: nothing more may be written or done
+        except Exception as error:
+            # The effect happened. Keep that knowledge (and its result) even
+            # though the follow-up was refused: recovery reconciles it.
+            self._keep_result(operation, result, error, duration, seen)
+            raise LedgerIntegrityError(
+                f"{key} succeeded but its follow-up changes were refused "
+                f"({type(error).__name__}); it is recorded as ambiguous with its result"
+            ) from error
+
+    def _settleable(self, key: str, lease: ExecutionLease) -> Operation:
+        """The unfinished operation ``key``, if this worker may settle it now."""
         operation = self._store.operation(key)
         if operation is None:
             raise LedgerIntegrityError(f"no operation {key} to reconcile")
@@ -304,30 +384,21 @@ class Journal:
             # A candidate's identity must come from an actual freeze, never
             # from an observation; a freeze is repeatable, so it is redone.
             raise LedgerIntegrityError(f"{key}: a freeze is performed again, never reconciled")
-        fence = self._ownership.fence
-        if operation.status is OperationStatus.INTENDED:  # recovery sees it as ambiguous
-            operation = operation.moved(
-                OperationStatus.AMBIGUOUS, fence=fence, now=self._clock(), note="after a crash"
-            )
-            self._commit(
-                fence,
-                Commit(operations=(operation,)),
-                context=self._events.context(fence, reasons={key: "interrupted"}),
-            )
-        settled = operation.moved(
-            status, fence=fence, now=self._clock(), result=result, note=reason[:_NOTE_LIMIT]
+        return operation
+
+    def _note_interrupted(self, operation: Operation, key: str, fence: Fence) -> Operation:
+        """An intent never settled is ambiguous: recovery sees it as such."""
+        if operation.status is not OperationStatus.INTENDED:
+            return operation
+        moved = operation.moved(
+            OperationStatus.AMBIGUOUS, fence=fence, now=self._clock(), note="after a crash"
         )
         self._commit(
             fence,
-            _with(changes, settled),
-            context=self._events.context(
-                fence,
-                reasons={key: code} if code is not None else None,
-                reconciled=frozenset({key}),
-                observations={key: observed},
-            ),
+            Commit(operations=(moved,)),
+            context=self._events.context(fence, reasons={key: "interrupted"}),
         )
-        return settled
+        return moved
 
     def intend_instance(
         self, kind: OperationKind, *, step: str, intent: Mapping[str, str], reason: str
@@ -357,7 +428,7 @@ class Journal:
         )
         return operation
 
-    def perform_instance(  # noqa: C901 - older than the size limit
+    def perform_instance(
         self,
         kind: OperationKind,
         effect: Callable[[], Result],
@@ -389,41 +460,17 @@ class Journal:
         key = instance_operation_key(kind, fence.instance_id, step)
         reasons = {key: reason}
         existing = self._store.operation(key)
-        if existing is not None:
-            if existing.status is OperationStatus.SUCCEEDED:
-                return existing.result
-            if existing.status is OperationStatus.FAILED:
-                raise LedgerIntegrityError(f"{key} already failed definitively")
-            if dict(existing.intent) != dict(intent):
-                raise LedgerIntegrityError(f"{key}: the intent differs from the recorded one")
-            operation = existing.moved(
-                OperationStatus.INTENDED, fence=fence, now=self._clock(), note="repeated"
-            )
-        else:
-            operation = Operation.intended_for_instance(
-                kind, fence.instance_id, fence=fence, now=self._clock(), step=step, intent=intent
-            )
+        if existing is not None and existing.status is OperationStatus.SUCCEEDED:
+            return existing.result
+        operation = self._intend_instance_or_repeat(kind, fence, key, existing, step, intent)
         self._commit(  # 1. intent, write-ahead
             fence,
             Commit(operations=(operation,)),
             context=self._events.context(fence, reasons=reasons),
         )
         self._ownership.check()  # 2. still the owner, right before acting
-        try:
-            revalidate()
-        except BaseException as error:
-            self._settle(operation, OperationStatus.FAILED, error, 0)
-            raise
-        started = self._monotonic()
-        try:
-            result = dict(effect())  # 3. the effect
-        except definitive as error:
-            self._settle(operation, OperationStatus.FAILED, error, self._elapsed(started))
-            raise
-        except BaseException as error:
-            self._settle(operation, OperationStatus.AMBIGUOUS, error, self._elapsed(started))
-            raise
-        duration = self._elapsed(started)
+        self._revalidate(operation, revalidate)
+        result, duration = self._run_effect(operation, effect, definitive, None)  # 3. the effect
         succeeded = operation.moved(
             OperationStatus.SUCCEEDED, fence=fence, now=self._clock(), result=result
         )
@@ -438,6 +485,36 @@ class Journal:
             ),
         )
         return result
+
+    def _intend_instance_or_repeat(
+        self,
+        kind: OperationKind,
+        fence: Fence,
+        key: str,
+        existing: Operation | None,
+        step: str,
+        intent: Mapping[str, str],
+    ) -> Operation:
+        """The instance operation to write ahead: a new one, or the stored one again."""
+        if existing is None:
+            return Operation.intended_for_instance(
+                kind, fence.instance_id, fence=fence, now=self._clock(), step=step, intent=intent
+            )
+        if existing.status is OperationStatus.FAILED:
+            raise LedgerIntegrityError(f"{key} already failed definitively")
+        if dict(existing.intent) != dict(intent):
+            raise LedgerIntegrityError(f"{key}: the intent differs from the recorded one")
+        return existing.moved(
+            OperationStatus.INTENDED, fence=fence, now=self._clock(), note="repeated"
+        )
+
+    def _revalidate(self, operation: Operation, revalidate: Callable[[], None]) -> None:
+        """2. ``revalidate`` must pass, or the effect never happens and the operation fails."""
+        try:
+            revalidate()
+        except BaseException as error:
+            self._settle(operation, OperationStatus.FAILED, error, 0)
+            raise
 
     def record(self, changes: Commit, *, lease: ExecutionLease, execution_id: str) -> None:
         """A state or ledger change with no external effect (a transition, a quarantine):
@@ -594,6 +671,32 @@ def _found(
     if found not in OBSERVATIONS:
         raise ValueError(f"{found!r} is not a registered observation")
     return {key: found}
+
+
+def _check_repeatable(kind: OperationKind, key: str, existing: Operation, before: Commit) -> None:
+    """Only an operation that did not fail definitively may be performed again, and only
+    when no changes for a first attempt come with it."""
+    if existing.status is OperationStatus.FAILED:
+        raise LedgerIntegrityError(
+            f"{key} already failed definitively; only a new attempt may retry it"
+        )
+    if not kind.repeatable:
+        raise AmbiguousOperationError(
+            f"{key} may or may not have happened; reconcile it first", key=key
+        )
+    if not before.empty:
+        raise LedgerIntegrityError(f"{key}: changes for a first attempt were given")
+
+
+def _check_reconciliation(status: OperationStatus, observed: str, code: str | None) -> None:
+    if not status.is_final:
+        raise ValueError("reconciliation settles an operation as succeeded or failed")
+    if observed not in OBSERVATIONS:
+        raise ValueError(f"{observed!r} is not a registered observation")
+    if code is not None and not is_failure_code(code):
+        raise ValueError(f"{code!r} is not a reason code a caller may give")
+    if status is OperationStatus.FAILED and code is None:
+        raise ValueError("a failed reconciliation needs a reason code")
 
 
 def _with(changes: Commit, operation: Operation) -> Commit:
