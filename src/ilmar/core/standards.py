@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 from ilmar.domain.verification import VerificationCommand
 
 GENERAL = "general.md"
-LANGUAGES = {"cargo": "rust.md"}
+LANGUAGES = {"cargo": "rust/instructions.md", "ruff": "python/instructions.md"}
 """The tool of a check in the approved policy, and the part for its language."""
 
 

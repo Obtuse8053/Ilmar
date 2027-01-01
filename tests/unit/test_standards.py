@@ -41,7 +41,8 @@ def test_every_recipe_has_a_part(recipe: Recipe) -> None:
 
 def test_every_file_is_used_and_the_text_stays_short() -> None:
     """The limit of ADR-0055 §2 holds for the general part with any one language."""
-    assert {path.name for path in FOLDER.iterdir()} == {GENERAL, *LANGUAGES.values()}
+    files = {path.relative_to(FOLDER).as_posix() for path in FOLDER.rglob("*") if path.is_file()}
+    assert files == {GENERAL, "rules.toml", "python/ruff.toml", *LANGUAGES.values()}
     for tool in LANGUAGES:
         assert len(standards([VerificationCommand("check", (tool,), 60.0)])) < 4000
 

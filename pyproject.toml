@@ -45,7 +45,7 @@ version = { attr = "ilmar.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ilmar = ["py.typed", "standards/*.md"]
+ilmar = ["py.typed", "standards/*.md", "standards/*.toml", "standards/*/*.md", "standards/*/*.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -58,23 +58,12 @@ xfail_strict = true
 filterwarnings = ["error"]
 
 [tool.ruff]
-line-length = 100
+extend = "src/ilmar/standards/python/ruff.toml"
 target-version = "py311"
 src = ["src", "tests", "scripts", ".github", "deploy"]
 
 [tool.ruff.lint]
-select = [
-    "E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "N", "S", "C4", "PIE", "RET", "TID",
-    "A", "ARG", "BLE", "DTZ", "ERA", "FURB", "PERF", "PGH", "PLE", "PLW", "RSE", "SLF", "T10",
-    "C901", "PLR0915",  # small functions; the limits are below
-]
 ignore = []
-
-[tool.ruff.lint.mccabe]
-max-complexity = 8
-
-[tool.ruff.lint.pylint]
-max-statements = 50
 
 [tool.ruff.lint.per-file-ignores]
 # Asserts, fake credentials, container paths; fakes keep a real signature; private parts are tested.
