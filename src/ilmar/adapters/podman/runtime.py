@@ -305,7 +305,7 @@ class _Consumed:
         return ""
 
 
-def subprocess_executor(  # noqa: C901 - older than the size limit
+def subprocess_executor(
     argv: Sequence[str],
     env: Mapping[str, str],
     timeout: float,
@@ -329,8 +329,29 @@ def subprocess_executor(  # noqa: C901 - older than the size limit
     """
     if idle_timeout is not None and stdout_consumer is None:
         raise ValueError("an idle timeout needs a stdout consumer")
+    process = _spawn(argv, env, stdin, pass_fds)
+    out_reader, err_reader = _start_readers(process, argv, output_limit, stdout_consumer)
+    captures = (out_reader, err_reader)
+    _write_stdin(process, stdin)
+    ended = _wait(process, captures, time.monotonic() + timeout, stop, idle_timeout)
+    if ended == "done" and isinstance(out_reader, _Consumed) and out_reader.violation:
+        ended = "rejected"  # found at the stream's end; the command already exited
+    if ended != "done":
+        _end_group(process, captures)
+    _close_streams(process)
+    out, err = (capture.text() for capture in captures)
+    _raise_if_consumer_failed(argv, out_reader)
+    return _completed_for(ended, out, err, process.returncode)
+
+
+def _spawn(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    stdin: bytes | None,
+    pass_fds: Sequence[int],
+) -> subprocess.Popen[bytes]:
     try:
-        process = subprocess.Popen(  # noqa: S603 - argv is built by this adapter
+        return subprocess.Popen(  # noqa: S603 - argv is built by this adapter
             list(argv),
             env=dict(env),
             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
@@ -341,6 +362,15 @@ def subprocess_executor(  # noqa: C901 - older than the size limit
         )
     except OSError as error:
         raise ProviderError(f"cannot run {argv[0]}: {error.strerror}") from None
+
+
+def _start_readers(
+    process: subprocess.Popen[bytes],
+    argv: Sequence[str],
+    output_limit: int,
+    stdout_consumer: StreamConsumer | None,
+) -> tuple[_Capture | _Consumed, _Capture]:
+    """Start reading both output streams; the readers run until the streams end."""
     if process.stdout is None or process.stderr is None:  # pragma: no cover - PIPE was requested
         raise ProviderError(f"cannot read the output of {argv[0]}")
     out_reader: _Capture | _Consumed = (
@@ -353,32 +383,48 @@ def subprocess_executor(  # noqa: C901 - older than the size limit
         if stdout_consumer is None
         else _Capture(process.stderr, STREAM_HEAD_BYTES, tail=STREAM_TAIL_BYTES)
     )
-    captures = (out_reader, err_reader)
+    return out_reader, err_reader
+
+
+def _write_stdin(process: subprocess.Popen[bytes], stdin: bytes | None) -> None:
     if stdin is not None and process.stdin is not None:
         with contextlib.suppress(BrokenPipeError):  # the command may not read it all
             process.stdin.write(stdin)
         with contextlib.suppress(BrokenPipeError):
             process.stdin.close()
-    ended = _wait(process, captures, time.monotonic() + timeout, stop, idle_timeout)
-    if ended == "done" and isinstance(out_reader, _Consumed) and out_reader.violation:
-        ended = "rejected"  # found at the stream's end; the command already exited
-    if ended != "done":
-        # The process group is this executor's own (start_new_session): its
-        # leader's pid is the group id, so no other process is ever signalled.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=10)
-        for capture in captures:
-            capture.thread.join(10)
+
+
+def _end_group(
+    process: subprocess.Popen[bytes],
+    captures: tuple[_Capture | _Consumed, _Capture],
+) -> None:
+    """Kill the command's process group and wait for its readers to finish."""
+    # The process group is this executor's own (start_new_session): its
+    # leader's pid is the group id, so no other process is ever signalled.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=10)
+    for capture in captures:
+        capture.thread.join(10)
+
+
+def _close_streams(process: subprocess.Popen[bytes]) -> None:
     for stream in (process.stdout, process.stderr):
-        with contextlib.suppress(OSError):
-            stream.close()
-    out, err = (capture.text() for capture in captures)
+        if stream is not None:  # always set: both were requested as pipes
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+def _raise_if_consumer_failed(argv: Sequence[str], out_reader: _Capture | _Consumed) -> None:
     if isinstance(out_reader, _Consumed) and out_reader.error is not None:
         raise ProviderError(  # the consumer failed: fail closed, never as a result
             f"the output consumer of {argv[0]} failed: {type(out_reader.error).__name__}"
         ) from None
+
+
+def _completed_for(ended: str, out: str, err: str, returncode: int) -> Completed:
+    """Turn the way the command ended into the executor's result."""
     if ended == "stopped":
         return Completed(TIMED_OUT_EXIT_CODE, out, err, cancelled=True)
     if ended == "timed-out":
@@ -387,7 +433,36 @@ def subprocess_executor(  # noqa: C901 - older than the size limit
         return Completed(TIMED_OUT_EXIT_CODE, out, err, stalled=True)
     if ended == "rejected":
         return Completed(TIMED_OUT_EXIT_CODE, out, err, rejected=True)
-    return Completed(process.returncode, out, err)
+    return Completed(returncode, out, err)
+
+
+def _check_run_arguments(
+    argv: Sequence[str],
+    timeout_seconds: float,
+    idle_timeout_seconds: float | None,
+    stdout_consumer: StreamConsumer | None,
+) -> None:
+    if not argv:
+        raise ValueError("argv must not be empty")
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
+    if idle_timeout_seconds is not None and (stdout_consumer is None or idle_timeout_seconds <= 0):
+        raise ValueError("idle_timeout_seconds must be positive and needs a stdout consumer")
+
+
+def _check_name_fits_policy(name: str, policy: str) -> None:
+    if len(name) > _MAX_ALLOWLIST_NAME:
+        raise ValueError(f"container name too long for {policy}: {name}")
+
+
+def _streaming_arguments(
+    stdout_consumer: StreamConsumer | None,
+    idle_timeout_seconds: float | None,
+) -> dict[str, Any]:
+    # Only passed when used, so executors that predate ADR-0035 keep working.
+    if stdout_consumer is None:
+        return {}
+    return {"stdout_consumer": stdout_consumer, "idle_timeout": idle_timeout_seconds}
 
 
 def _wait(
@@ -518,12 +593,20 @@ class GatewaySettings:
     allow_plain_http_upstream: bool = False
     extra_hosts: Mapping[str, str] = field(default_factory=dict)
 
-    def __post_init__(self) -> None:  # noqa: C901 - older than the size limit
+    def __post_init__(self) -> None:
+        self._check_image_key_and_upstream()
+        self._check_network_port_and_limits()
+        gateway_admission.policy_from_json(self.policy)  # refuse a bad policy here
+        object.__setattr__(self, "extra_hosts", self._pinned_extra_hosts())
+
+    def _check_image_key_and_upstream(self) -> None:
         if not _IMAGE.match(self.image):
             raise ValueError(f"invalid gateway image reference: {self.image!r}")
         if not self.key or any(c in self.key for c in "\r\n\0"):
             raise ValueError("the gateway key must be one non-empty line")
         model_gateway.Upstream.parse(self.upstream, allow_plain_http=self.allow_plain_http_upstream)
+
+    def _check_network_port_and_limits(self) -> None:
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", self.egress_network):
             raise ValueError(f"invalid network name: {self.egress_network!r}")
         if not 1024 <= self.port <= 65535:
@@ -532,14 +615,15 @@ class GatewaySettings:
             raise ValueError("gateway limits must be positive")
         if not 0 < self.drain_seconds < self.settle_timeout:
             raise ValueError("drain_seconds must be positive and shorter than settle_timeout")
-        gateway_admission.policy_from_json(self.policy)  # refuse a bad policy here
-        pinned = {}
+
+    def _pinned_extra_hosts(self) -> dict[str, str]:
+        pinned: dict[str, str] = {}
         for host, address in self.extra_hosts.items():
             name = egress_proxy.hostname(host)
             if name is None:
                 raise ValueError(f"extra_hosts: not a hostname: {host!r}")
             pinned[name] = str(ipaddress.ip_address(address))
-        object.__setattr__(self, "extra_hosts", pinned)
+        return pinned
 
 
 def _lifetime_arguments(spec: ContainerSpec) -> list[str]:
@@ -796,7 +880,7 @@ class PodmanRuntime:
             running=bool(details.get("State", {}).get("Running")),
         )
 
-    def run(  # noqa: C901 - older than the size limit
+    def run(
         self,
         handle: ContainerHandle,
         argv: Sequence[str],
@@ -808,14 +892,7 @@ class PodmanRuntime:
         stdout_consumer: StreamConsumer | None = None,
     ) -> CommandResult:
         container_id = self._container_id(handle)
-        if not argv:
-            raise ValueError("argv must not be empty")
-        if timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
-        if idle_timeout_seconds is not None and (
-            stdout_consumer is None or idle_timeout_seconds <= 0
-        ):
-            raise ValueError("idle_timeout_seconds must be positive and needs a stdout consumer")
+        _check_run_arguments(argv, timeout_seconds, idle_timeout_seconds, stdout_consumer)
         command_env = self._container_env(env or {}, with_home=False)
         if not self._running(container_id):
             raise ProviderError(f"container is not running: {handle.name}")
@@ -825,19 +902,37 @@ class PodmanRuntime:
             return CommandResult(TIMED_OUT_EXIT_CODE, "", "", 0.0, cancelled=True)
 
         began = self._clock()
-        # Only passed when used, so executors that predate ADR-0035 keep working.
-        streaming: dict[str, Any] = (
-            {}
-            if stdout_consumer is None
-            else {"stdout_consumer": stdout_consumer, "idle_timeout": idle_timeout_seconds}
+        done = self._exec_command(
+            container_id,
+            argv,
+            command_env,
+            timeout_seconds,
+            stop,
+            _streaming_arguments(stdout_consumer, idle_timeout_seconds),
         )
+        duration = max(0.0, self._clock() - began)
+        if done.timed_out or done.cancelled or done.stalled or done.rejected:
+            return self._finish_ended_command(handle, container_id, done, duration)
+        if done.returncode == 125 and not self._running(container_id):
+            raise ProviderError(f"container stopped while running a command: {handle.name}")
+        return CommandResult(done.returncode, done.stdout, done.stderr, duration)
+
+    def _exec_command(
+        self,
+        container_id: str,
+        argv: Sequence[str],
+        command_env: Mapping[str, str],
+        timeout_seconds: float,
+        stop: StopSignal | None,
+        streaming: dict[str, Any],
+    ) -> Completed:
         if command_env:
             # Never `podman exec --env`/`--env-file`: Podman records an exec
             # session's environment in its state database on disk (found on real
             # Podman, review of PR #50). The values go through the command's
             # stdin instead, which Podman streams and never records, and a POSIX
             # sh loader exports them before exec-ing the command.
-            done = self._executor(
+            return self._executor(
                 [self._podman, "exec", "--interactive", container_id,
                  "/bin/sh", "-c", ENV_LOADER, "ilmar-env", *argv],
                 self._environ,
@@ -846,35 +941,37 @@ class PodmanRuntime:
                 stop=stop,
                 **streaming,
             )  # fmt: skip
-        else:
-            done = self._executor(
-                [self._podman, "exec", container_id, *argv],
-                self._environ,
-                timeout_seconds,
-                stop=stop,
-                **streaming,
-            )
-        duration = max(0.0, self._clock() - began)
-        if done.timed_out or done.cancelled or done.stalled or done.rejected:
-            # Processes the command started may still run; nothing may keep
-            # writing to the workspace, so the whole container goes (ADR-0014).
-            # A stop, a stall and a rejected stream are handled exactly as a
-            # timeout (ADR-0025 §2, ADR-0035). If removal cannot be confirmed,
-            # ContainmentError propagates.
-            self._remove_ended_sandbox(container_id, handle.name)
-            return CommandResult(
-                TIMED_OUT_EXIT_CODE,
-                done.stdout,
-                done.stderr,
-                duration,
-                timed_out=done.timed_out,
-                cancelled=done.cancelled,
-                stalled=done.stalled,
-                rejected=done.rejected,
-            )
-        if done.returncode == 125 and not self._running(container_id):
-            raise ProviderError(f"container stopped while running a command: {handle.name}")
-        return CommandResult(done.returncode, done.stdout, done.stderr, duration)
+        return self._executor(
+            [self._podman, "exec", container_id, *argv],
+            self._environ,
+            timeout_seconds,
+            stop=stop,
+            **streaming,
+        )
+
+    def _finish_ended_command(
+        self,
+        handle: ContainerHandle,
+        container_id: str,
+        done: Completed,
+        duration: float,
+    ) -> CommandResult:
+        # Processes the command started may still run; nothing may keep
+        # writing to the workspace, so the whole container goes (ADR-0014).
+        # A stop, a stall and a rejected stream are handled exactly as a
+        # timeout (ADR-0025 §2, ADR-0035). If removal cannot be confirmed,
+        # ContainmentError propagates.
+        self._remove_ended_sandbox(container_id, handle.name)
+        return CommandResult(
+            TIMED_OUT_EXIT_CODE,
+            done.stdout,
+            done.stderr,
+            duration,
+            timed_out=done.timed_out,
+            cancelled=done.cancelled,
+            stalled=done.stalled,
+            rejected=done.rejected,
+        )
 
     def is_running(self, handle: ContainerHandle) -> bool:
         return self._running(self._container_id(handle))
@@ -1065,29 +1162,28 @@ class PodmanRuntime:
             result[key] = value
         return result
 
-    def _check_network(self, spec: ContainerSpec) -> None:  # noqa: C901 - older than the size limit
+    def _check_network(self, spec: ContainerSpec) -> None:
         network = spec.network
         if network is NetworkPolicy.ALLOWLIST:
             if self._egress is None:
                 raise ProviderError("ALLOWLIST needs EgressSettings for this runtime")
-            if len(spec.name) > _MAX_ALLOWLIST_NAME:
-                raise ValueError(f"container name too long for ALLOWLIST: {spec.name}")
-            return
-        if network is NetworkPolicy.GATEWAY:
+            _check_name_fits_policy(spec.name, "ALLOWLIST")
+        elif network is NetworkPolicy.GATEWAY:
             if self._gateway is None:
                 raise ProviderError("GATEWAY needs GatewaySettings for this runtime")
-            if len(spec.name) > _MAX_ALLOWLIST_NAME:
-                raise ValueError(f"container name too long for GATEWAY: {spec.name}")
-            return
-        if network is NetworkPolicy.UNRESTRICTED:
-            if not self._allow_unrestricted:
-                raise PolicyViolationError(
-                    "unrestricted network access is not permitted by this deployment "
-                    "(PodmanRuntime(allow_unrestricted_network=True) is a trusted opt-in)"
-                )
-            _LOG.warning("starting a sandbox with UNRESTRICTED network access (ADR-0011)")
+            _check_name_fits_policy(spec.name, "GATEWAY")
+        elif network is NetworkPolicy.UNRESTRICTED:
+            self._check_unrestricted_allowed()
         elif network is not NetworkPolicy.NONE:
             raise ProviderError(f"network policy {network.value} is not supported yet")
+
+    def _check_unrestricted_allowed(self) -> None:
+        if not self._allow_unrestricted:
+            raise PolicyViolationError(
+                "unrestricted network access is not permitted by this deployment "
+                "(PodmanRuntime(allow_unrestricted_network=True) is a trusted opt-in)"
+            )
+        _LOG.warning("starting a sandbox with UNRESTRICTED network access (ADR-0011)")
 
     # -- podman calls ------------------------------------------------------
 
