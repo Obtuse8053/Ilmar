@@ -867,9 +867,8 @@ class _Run:
 
     # -- RUNNING_AGENT --------------------------------------------------------------
 
-    def run_agent(self, execution: Execution) -> None:  # noqa: C901, PLR0915 - older than the size limit
-        c, effects = self.w.components, self.w.effects
-        name = container_name(c.instance_id, self.id, execution.attempt)
+    def run_agent(self, execution: Execution) -> None:
+        name = container_name(self.w.components.instance_id, self.id, execution.attempt)
         start = self.op(execution, K.START_CONTAINER, name)
         run = self.op(execution, K.RUN_AGENT)
         if self.op(execution, K.FREEZE_CANDIDATE) is None and start is None:
@@ -877,43 +876,70 @@ class _Run:
             self.fresh_agent_run(self.current(), name)
             return
         sandbox = self.row(execution, ResourceKind.CONTAINER, name)
+        self._fail_if_recorded_never(start, run, sandbox)
+        if run is None:
+            self._restart_before_agent(start, sandbox, name)
+        # A restart after the agent ran: the old agent may still be running. The
+        # sandbox is quiesced and its spend settled while the gateway's record
+        # still exists; a record already gone is uncertain (fail closed).
+        self._restart_after_agent(execution, run, sandbox, name)
+        result = self._agent_result(run)
+        self._raise_if_stopped(run, result)
+        self._raise_for_transient_outcome(result)
+        self._raise_for_deterministic_outcome(result)
+        self._raise_unless_freezable(result)
+        self.freeze(self.current(), name)
+
+    def _fail_if_recorded_never(
+        self, start: Operation | None, run: Operation | None, sandbox: Resource | None
+    ) -> None:
         never = recorded_never_transient(start) or recorded_never_transient(run)
         if never:  # recorded before the crash: fail, as the uninterrupted path does
             if sandbox is not None:
                 self.remove_attempt_sandbox(sandbox)
             raise _never("the agent step failed", never)
-        if run is None:
-            # A crash after the sandbox was created and before the agent ran: the
-            # sandbox is never reused (ADR-0022). Remove it and start over.
-            if sandbox is not None:
-                self.remove_attempt_sandbox(sandbox)
-            if start is not None and start.status in _UNFINISHED:
-                effects.settle_start(self.current(), self.lease, name=name)
-            raise TransientError("interrupted before the agent ran", code="interrupted")
-        # A restart after the agent ran: the old agent may still be running. The
-        # sandbox is quiesced and its spend settled while the gateway's record
-        # still exists; a record already gone is uncertain (fail closed).
+
+    def _restart_before_agent(
+        self, start: Operation | None, sandbox: Resource | None, name: str
+    ) -> NoReturn:
+        # A crash after the sandbox was created and before the agent ran: the
+        # sandbox is never reused (ADR-0022). Remove it and start over.
+        if sandbox is not None:
+            self.remove_attempt_sandbox(sandbox)
+        if start is not None and start.status in _UNFINISHED:
+            self.w.effects.settle_start(self.current(), self.lease, name=name)
+        raise TransientError("interrupted before the agent ran", code="interrupted")
+
+    def _restart_after_agent(
+        self, execution: Execution, run: Operation, sandbox: Resource | None, name: str
+    ) -> None:
         self.settle_spend(execution.attempt, name)
         if run.status in _UNFINISHED:
-            effects.abandon_agent_run(self.current(), self.lease)
+            self.w.effects.abandon_agent_run(self.current(), self.lease)
             if sandbox is not None:
                 self.remove_attempt_sandbox(sandbox)
             raise TransientError("interrupted while the agent ran", code="interrupted")
         if sandbox is not None:  # the sandbox must be confirmed gone before freezing
             self.remove_attempt_sandbox(sandbox)
+
+    def _agent_result(self, run: Operation) -> AgentResult:
         if run.status is ST.FAILED:
             raise TransientError("the agent run was interrupted", code="interrupted")
-        result = AgentResult(
+        return AgentResult(
             AgentOutcome(run.result["outcome"]),
             run.result.get("summary", ""),
             int(run.result["exit_code"]) if run.result.get("exit_code") else None,
         )
+
+    def _raise_if_stopped(self, run: Operation, result: AgentResult) -> None:
         if run.result.get("stopped") and result.outcome in (
             AgentOutcome.CANCELLED,
             AgentOutcome.FAILED,  # its command ended by the same signal
         ):
             self.cancel_point(tracker=True)  # a person's cancellation still wins
             raise TransientError("Ilmar was stopped while the agent ran", code="interrupted")
+
+    def _raise_for_transient_outcome(self, result: AgentResult) -> None:
         if result.outcome is AgentOutcome.TIMED_OUT:
             raise TransientError("the agent timed out", code="agent-timed-out")
         if result.outcome is AgentOutcome.STALLED:  # ADR-0035 §3: retried after backoff
@@ -924,6 +950,8 @@ class _Run:
             )
         if result.outcome is AgentOutcome.PROVIDER_UNAVAILABLE:  # #193: like a rate limit
             raise TransientError("the model provider was unavailable", code="provider-unavailable")
+
+    def _raise_for_deterministic_outcome(self, result: AgentResult) -> None:
         if result.outcome is AgentOutcome.BUDGET_USED:
             raise _Deterministic("the attempt used up its model budget", code="attempt-budget-used")
         if result.outcome is AgentOutcome.PROVIDER_REFUSED:
@@ -934,6 +962,8 @@ class _Run:
             )
         if result.outcome is AgentOutcome.FAILED:
             raise _Deterministic(f"the agent failed: {result.summary[:200]}", code="agent-failed")
+
+    def _raise_unless_freezable(self, result: AgentResult) -> None:
         self.cancel_point(tracker=True)  # never frozen once a cancellation is accepted
         if result.outcome is AgentOutcome.CANCELLED and (
             # The watcher's check failed: the suspension it wrote is in force, and
@@ -954,7 +984,6 @@ class _Run:
                 f"the agent run ended {result.outcome.value}; nothing is frozen",
                 code="cancel-requested",
             )
-        self.freeze(self.current(), name)
 
     def fresh_agent_run(self, execution: Execution, name: str) -> None:
         """Start the sandbox and run the agent in one step: a crash in between is abandoned."""
