@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -75,6 +76,15 @@ CANDIDATE_DIRECTORY = ".candidate"
 a job name (jobs start with a letter or digit), so never a job's checkout."""
 
 
+@dataclass(frozen=True)
+class _PathClasses:
+    """The changed paths of a candidate in each path class, as they may be recorded."""
+
+    protected_shown: tuple[str, ...]
+    influencing_shown: tuple[str, ...]
+    ci_shown: tuple[str, ...]
+
+
 class Verifier:
     def __init__(
         self,
@@ -101,7 +111,7 @@ class Verifier:
         self._events = events
         self._scanner = SecretScanner.empty() if scanner is None else scanner
 
-    def verify(  # noqa: C901, PLR0915 - older than the size limit
+    def verify(
         self,
         *,
         execution: Execution,
@@ -113,96 +123,27 @@ class Verifier:
     ) -> EvidenceRecord:
         """Verify ``candidate`` for ``execution``; append and return the evidence."""
         _check_inputs(execution, candidate, owner)
-        policy = self._policy
-        changed = candidate.changed_paths
-        # Classification uses the real paths. What is recorded never repeats a path
-        # whose name holds a configured secret (ADR-0038 §2): such a candidate is
-        # rejected, and its evidence is still kept.
-        shown = self._scanner.shown_path
-        protected = matching(changed, policy.protected_paths)
-        influencing = matching(changed, policy.check_influencing_paths)
-        ci = matching(changed, policy.ci_config_paths)
-        protected_shown = tuple(shown(p) for p in protected)
-        influencing_shown = tuple(shown(p) for p in influencing)
-        ci_shown = tuple(shown(p) for p in ci)
-
-        checks = [
-            CheckEvidence(
-                "ci-config-paths",
-                CheckClass.INDEPENDENT,
-                passed=not ci,
-                detail=_paths_detail("changes CI configuration", ci_shown),
-            ),
-            CheckEvidence(
-                "protected-paths",
-                CheckClass.INDEPENDENT,
-                passed=True,
-                detail=_paths_detail("flags protected paths", protected_shown),
-            ),
-            CheckEvidence(
-                "check-influencing-paths",
-                CheckClass.INDEPENDENT,
-                passed=True,
-                detail=_paths_detail("flags check-influencing paths", influencing_shown),
-            ),
-        ]
-        reasons: list[str] = []
-        if ci:
-            reasons.append(f"ci-config-modified: {', '.join(ci_shown)}")
-        if influencing:
-            reasons.append(f"modified-checks: {', '.join(influencing_shown)}")
-        if protected:
-            reasons.append(f"protected-paths: {', '.join(protected_shown)}")
-
-        needs_checkout = bool(self._scanner) or bool(policy.safety_controls)
-        run_directory = (
-            self._new_run_directory(execution, run) if needs_checkout or not ci else None
-        )
-        checkout = (
-            self._checkout_candidate(repository, candidate, run_directory)
-            if needs_checkout and run_directory is not None
-            else None
-        )
-        secrets = self._scan_candidate(candidate, checkout) if checkout is not None else None
-        safety = self._safety_check(candidate, checkout) if checkout is not None else None
-        for check in (safety, secrets):  # first in the evidence, secrets first
-            if check is not None:
-                checks.insert(0, check)
-        if safety is not None and not safety.passed:
-            reasons.insert(0, safety.detail)
-        if ci:
-            independence = Independence.CI_CONFIG_MODIFIED
-        elif influencing:
-            independence = Independence.MODIFIED_CHECKS
-        else:
-            independence = Independence.UNCHANGED_CHECKS
-        if secrets is not None and not secrets.passed:
-            verdict = Verdict.REJECTED_CANDIDATE_SECRET  # nothing of it runs (ADR-0038)
-        elif safety is not None and not safety.passed:
-            verdict = Verdict.REJECTED_PROTECTED_PATH  # nothing of it runs (ADR-0031)
-        elif ci:
-            verdict = Verdict.REJECTED_CI_CONFIG
-        else:
+        paths = self._classify_paths(candidate)
+        ci_changed = bool(paths.ci_shown)
+        secrets, safety = self._pre_run_checks(execution, repository, candidate, run, ci_changed)
+        checks = [c for c in (secrets, safety) if c is not None] + _path_checks(paths)
+        reasons = _review_reasons(paths, safety)
+        verdict = _early_verdict(secrets, safety, ci_changed)
+        if verdict is None:
             checks += self._run_candidate_checks(execution, repository, candidate, owner, run)
-            if any(c.required and not c.passed for c in checks):
-                verdict = Verdict.REJECTED_CHECKS_FAILED
-            elif reasons:
-                verdict = Verdict.PUBLISH_FOR_REVIEW
-            else:
-                verdict = Verdict.PUBLISH
-
+            verdict = _verdict_after_checks(checks, reasons)
         record = EvidenceRecord(
             execution_id=execution.id,
             attempt=execution.attempt,
             recorded_at=self._clock(),
             base_revision=candidate.base_revision,
             candidate_revision=candidate.revision,
-            policy_digest=policy.digest(),
+            policy_digest=self._policy.digest(),
             checks=tuple(checks),
-            protected_paths=protected_shown,
-            check_influencing_paths=influencing_shown,
-            ci_config_paths=ci_shown,
-            independence=independence,
+            protected_paths=paths.protected_shown,
+            check_influencing_paths=paths.influencing_shown,
+            ci_config_paths=paths.ci_shown,
+            independence=_independence(paths),
             verdict=verdict,
             requires_human_review=bool(reasons),
             review_reasons=tuple(reasons),
@@ -211,13 +152,53 @@ class Verifier:
             ),
             run=run,
         )
+        self._append_evidence(record)
+        return record
+
+    def _append_evidence(self, record: EvidenceRecord) -> None:
         context = (
             self._events.context(self._fence)
             if self._events is not None and self._fence is not None
             else None
         )
         self._store.append_evidence(record, fence=self._fence, context=context)
-        return record
+
+    def _classify_paths(self, candidate: CandidateRevision) -> _PathClasses:
+        # Classification uses the real paths. What is recorded never repeats a path
+        # whose name holds a configured secret (ADR-0038 §2): such a candidate is
+        # rejected, and its evidence is still kept.
+        policy = self._policy
+        shown = self._scanner.shown_path
+        changed = candidate.changed_paths
+        return _PathClasses(
+            protected_shown=tuple(shown(p) for p in matching(changed, policy.protected_paths)),
+            influencing_shown=tuple(
+                shown(p) for p in matching(changed, policy.check_influencing_paths)
+            ),
+            ci_shown=tuple(shown(p) for p in matching(changed, policy.ci_config_paths)),
+        )
+
+    def _pre_run_checks(
+        self,
+        execution: Execution,
+        repository: RepositoryRef,
+        candidate: CandidateRevision,
+        run: int,
+        ci_changed: bool,
+    ) -> tuple[CheckEvidence | None, CheckEvidence | None]:
+        """The secret scan and the safety-control check, both on one fresh checkout of
+        the candidate, before any of its code runs. ``None`` for a check that is not
+        configured, or for both when no checkout is needed."""
+        needs_checkout = bool(self._scanner) or bool(self._policy.safety_controls)
+        # The run directory is made whenever a checkout is needed, and also when CI
+        # configuration did not change, as the run's own directory.
+        run_directory = (
+            self._new_run_directory(execution, run) if needs_checkout or not ci_changed else None
+        )
+        if run_directory is None or not needs_checkout:
+            return None, None
+        checkout = self._checkout_candidate(repository, candidate, run_directory)
+        return self._scan_candidate(candidate, checkout), self._safety_check(candidate, checkout)
 
     # -- the secret scan (#110) -----------------------------------------------------
 
@@ -292,7 +273,7 @@ class Verifier:
             results += self._run_job(execution, repository, candidate, owner, run, job, commands)
         return results
 
-    def _run_job(  # noqa: C901 - older than the size limit
+    def _run_job(
         self,
         execution: Execution,
         repository: RepositoryRef,
@@ -303,6 +284,38 @@ class Verifier:
         commands: tuple[VerificationCommand, ...],
     ) -> list[CheckEvidence]:
         """One job: a fresh checkout and a fresh sandbox, shared by its commands only."""
+        handle = self._start_job(execution, repository, candidate, owner, run, job, commands)
+        results: list[CheckEvidence] = []
+        sandbox_gone = False  # the runtime removed it after a timeout (ADR-0014)
+        ended: str | None = None
+        try:
+            for command in commands:
+                if ended is not None:
+                    results.append(_not_run(command, ended))
+                    continue
+                evidence, stopped = self._run_command(handle, command)
+                results.append(evidence)
+                if stopped:
+                    ended = "the job's sandbox stopped unexpectedly"
+                elif evidence.timed_out:
+                    sandbox_gone = True
+                    ended = "the job's sandbox ended after an earlier timeout"
+        finally:
+            if not sandbox_gone:
+                self._stop(handle, owner)
+        return results
+
+    def _start_job(
+        self,
+        execution: Execution,
+        repository: RepositoryRef,
+        candidate: CandidateRevision,
+        owner: ResourceOwner,
+        run: int,
+        job: str,
+        commands: tuple[VerificationCommand, ...],
+    ) -> ContainerHandle:
+        """A fresh checkout of the candidate for ``job``, and its fresh sandbox."""
         layout = self._layout
         checkout = layout.verification_checkout(execution.id, execution.attempt, run) / job
         self._source_control.checkout_revision(
@@ -311,7 +324,7 @@ class Verifier:
         identity = directory_identity(checkout, root=layout.workspaces_root)
         if identity is None:
             raise ProviderError(f"verification checkout {checkout} vanished")
-        handle = self._runtime.start(
+        return self._runtime.start(
             ContainerSpec(
                 image=self._policy.image,
                 host_workspace=checkout,
@@ -325,37 +338,26 @@ class Verifier:
                 lifetime_seconds=verification_sandbox_lifetime(commands),
             )
         )
-        results: list[CheckEvidence] = []
-        sandbox_gone = False  # the runtime removed it after a timeout (ADR-0014)
-        ended: str | None = None
+
+    def _run_command(
+        self, handle: ContainerHandle, command: VerificationCommand
+    ) -> tuple[CheckEvidence, bool]:
+        """Run one command in the job's sandbox. The flag is True when the candidate's
+        code ended that sandbox while the command ran."""
         try:
-            for command in commands:
-                if ended is not None:
-                    results.append(_not_run(command, ended))
-                    continue
-                try:
-                    result = self._runtime.run(
-                        handle, list(command.argv), timeout_seconds=command.timeout_seconds
-                    )
-                except ContainmentError:
-                    raise
-                except ProviderError:
-                    if self._runtime.is_running(handle):
-                        raise  # an infrastructure failure, not the candidate's doing
-                    # The candidate's code can end its own sandbox (for example by
-                    # killing every process). That fails the check; it is not a
-                    # reason to produce no evidence.
-                    results.append(_sandbox_stopped(command))
-                    ended = "the job's sandbox stopped unexpectedly"
-                    continue
-                results.append(_evidence(command, result))
-                if result.timed_out:
-                    sandbox_gone = True
-                    ended = "the job's sandbox ended after an earlier timeout"
-        finally:
-            if not sandbox_gone:
-                self._stop(handle, owner)
-        return results
+            result = self._runtime.run(
+                handle, list(command.argv), timeout_seconds=command.timeout_seconds
+            )
+        except ContainmentError:
+            raise
+        except ProviderError:
+            if self._runtime.is_running(handle):
+                raise  # an infrastructure failure, not the candidate's doing
+            # The candidate's code can end its own sandbox (for example by
+            # killing every process). That fails the check; it is not a
+            # reason to produce no evidence.
+            return _sandbox_stopped(command), True
+        return _evidence(command, result), False
 
     def _stop(self, handle: ContainerHandle, owner: ResourceOwner) -> None:
         self._runtime.stop(handle, owner=owner)
@@ -371,6 +373,72 @@ def _check_inputs(execution: Execution, candidate: CandidateRevision, owner: Res
         raise ValueError("the candidate is not the one recorded for this attempt")
     if (owner.execution_id, owner.attempt) != (execution.id, execution.attempt):
         raise ValueError("the resource owner belongs to another execution or attempt")
+
+
+def _path_checks(paths: _PathClasses) -> list[CheckEvidence]:
+    return [
+        CheckEvidence(
+            "ci-config-paths",
+            CheckClass.INDEPENDENT,
+            passed=not paths.ci_shown,
+            detail=_paths_detail("changes CI configuration", paths.ci_shown),
+        ),
+        CheckEvidence(
+            "protected-paths",
+            CheckClass.INDEPENDENT,
+            passed=True,
+            detail=_paths_detail("flags protected paths", paths.protected_shown),
+        ),
+        CheckEvidence(
+            "check-influencing-paths",
+            CheckClass.INDEPENDENT,
+            passed=True,
+            detail=_paths_detail("flags check-influencing paths", paths.influencing_shown),
+        ),
+    ]
+
+
+def _review_reasons(paths: _PathClasses, safety: CheckEvidence | None) -> list[str]:
+    reasons: list[str] = []
+    if safety is not None and not safety.passed:
+        reasons.append(safety.detail)  # first: the safety control decides before the paths do
+    if paths.ci_shown:
+        reasons.append(f"ci-config-modified: {', '.join(paths.ci_shown)}")
+    if paths.influencing_shown:
+        reasons.append(f"modified-checks: {', '.join(paths.influencing_shown)}")
+    if paths.protected_shown:
+        reasons.append(f"protected-paths: {', '.join(paths.protected_shown)}")
+    return reasons
+
+
+def _independence(paths: _PathClasses) -> Independence:
+    if paths.ci_shown:
+        return Independence.CI_CONFIG_MODIFIED
+    if paths.influencing_shown:
+        return Independence.MODIFIED_CHECKS
+    return Independence.UNCHANGED_CHECKS
+
+
+def _early_verdict(
+    secrets: CheckEvidence | None, safety: CheckEvidence | None, ci_changed: bool
+) -> Verdict | None:
+    """The rejections that come before any of the candidate's code runs; ``None`` when
+    the candidate may run."""
+    if secrets is not None and not secrets.passed:
+        return Verdict.REJECTED_CANDIDATE_SECRET  # nothing of it runs (ADR-0038)
+    if safety is not None and not safety.passed:
+        return Verdict.REJECTED_PROTECTED_PATH  # nothing of it runs (ADR-0031)
+    if ci_changed:
+        return Verdict.REJECTED_CI_CONFIG
+    return None
+
+
+def _verdict_after_checks(checks: list[CheckEvidence], reasons: list[str]) -> Verdict:
+    if any(c.required and not c.passed for c in checks):
+        return Verdict.REJECTED_CHECKS_FAILED
+    if reasons:
+        return Verdict.PUBLISH_FOR_REVIEW
+    return Verdict.PUBLISH
 
 
 def _evidence(command: VerificationCommand, result: CommandResult) -> CheckEvidence:
