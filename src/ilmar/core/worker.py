@@ -71,7 +71,7 @@ from ilmar.domain.budget import (
     Suspension,
     SuspensionReason,
 )
-from ilmar.domain.changes import ChangeRequestSpec
+from ilmar.domain.changes import CandidateRevision, ChangeRequestSpec
 from ilmar.domain.errors import (
     AmbiguousOperationError,
     BudgetExhaustedError,
@@ -199,6 +199,26 @@ class _Waiting(Exception):  # noqa: N818 - internal control flow, never escapes
         self.reason = reason
 
 
+_DRIVE_ERRORS = (
+    TransientError,
+    _Deterministic,
+    DeterministicError,
+    _Blocked,
+    _Waiting,
+    ClockBehindError,
+    BudgetExhaustedError,
+    SuspendedError,
+    *_DETERMINISTIC,
+    ContainmentError,
+    AmbiguousOperationError,
+    LedgerIntegrityError,
+    ConcurrencyConflictError,
+    ProviderError,
+    OSError,
+)
+"""The errors that end one pass of the loop in ``_drive``; any other error is not caught there."""
+
+
 class ExecutionWorker:
     def __init__(
         self,
@@ -264,7 +284,7 @@ def failed_release(store: ExecutionStore, execution: Execution) -> Operation | N
     return store.operation(operation_key(K.RELEASE_TASK, execution.id, execution.attempt, "failed"))
 
 
-def needs_attention(store: ExecutionStore, execution: Execution) -> bool:  # noqa: C901 - older than the size limit
+def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
     """Whether a terminal execution still has work: unsettled operations or live sandboxes."""
     if any(o.status in _UNFINISHED for o in store.operations(execution.id)):
         return True
@@ -275,19 +295,8 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:  # noq
         return any(
             r.attempt == execution.attempt and r.kind is ResourceKind.WORKSPACE for r in rows
         )
-    if execution.state is S.FAILED and failed_release(store, execution) is not None:
-        # Only an ordinary failure takes this release, never a blocked one (``finish``),
-        # so its history is not read again on every later pass (#147).
-        return False
-    if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
-        # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
-        return not blocked.release_settled(store, execution)
-    if execution.state is S.FAILED and blocked_for_maintainer(store, execution):
-        # ADR-0031 §3: the claim is kept; only the note remains to be posted.
-        return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
-                                             BLOCKED_STEP)) is None  # fmt: skip
-    if execution.state is S.FAILED:  # its claim must be released
-        return True
+    if execution.state is S.FAILED:
+        return _failed_needs_attention(store, execution)
     if execution.state is S.CANCELLED and cancellation_accepted(store, execution.id):
         # Cancelled on request: a claim it held must be released (ADR-0025 §5).
         return (
@@ -298,6 +307,22 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:  # noq
             is None
         )
     return False
+
+
+def _failed_needs_attention(store: ExecutionStore, execution: Execution) -> bool:
+    """Whether a FAILED execution still has its claim to release or its note to post."""
+    if failed_release(store, execution) is not None:
+        # Only an ordinary failure takes this release, never a blocked one (``finish``),
+        # so its history is not read again on every later pass (#147).
+        return False
+    if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
+        # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
+        return not blocked.release_settled(store, execution)
+    if blocked_for_maintainer(store, execution):
+        # ADR-0031 §3: the claim is kept; only the note remains to be posted.
+        return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
+                                             BLOCKED_STEP)) is None  # fmt: skip
+    return True  # its claim must be released
 
 
 BLOCKED_STEP = "blocked"
@@ -690,55 +715,55 @@ class _Run:
         detail = f"{result.detail} (inbox: {notices})" if result.detail else f"inbox: {notices}"
         return WorkerResult(result.execution_id, result.outcome, detail, code=result.code)
 
-    def _drive(self) -> WorkerResult:  # noqa: C901 - older than the size limit
+    def _drive(self) -> WorkerResult:
         while True:
-            execution = self.current()
-            try:
-                finished = self.advance(execution)
-                if finished is not None:
-                    return finished
-            except TransientError as error:
-                ended = self.retry_or_fail(str(error), code=error.code)
-                if ended is not None:
-                    return ended
-            except (_Deterministic, DeterministicError) as failure:
-                ended = self.fail(str(failure), code=failure.code)
-                if ended is not None:
-                    return ended
-            except _Blocked as blocked:
-                return WorkerResult(self.id, Outcome.BLOCKED, blocked.reason)
-            except _Waiting as waiting:
-                return WorkerResult(self.id, Outcome.WAITING, waiting.reason)
-            except ClockBehindError as behind:  # the store refused the attempt: nothing written
-                return WorkerResult(self.id, Outcome.WAITING, str(behind))
-            except (BudgetExhaustedError, SuspendedError) as refused:  # nothing written
-                return WorkerResult(self.id, Outcome.SUSPENDED, str(refused), code=refused.reason)
-            except _DETERMINISTIC as error:
-                ended = self.fail(f"{type(error).__name__}: {error}", code=reason_for_error(error))
-                if ended is not None:
-                    return ended
-            except ContainmentError as error:
-                if self.cancel_pending():
-                    # The sandbox is quarantined; the ending settles the rest, then
-                    # CANCELLED, and finish keeps the claim (ADR-0025 §3).
-                    ended = self.cancel_instead(f"containment: {error}",
-                                                  code="containment-unconfirmed")  # fmt: skip
-                    if ended is not None:
-                        return ended
-                    continue
-                if not self.current().state.is_terminal:
-                    self.fail(f"containment: {error}", code="containment-unconfirmed")
-                return WorkerResult(self.id, Outcome.BLOCKED, "a sandbox could not be removed",
-                                    code="containment-unconfirmed")  # fmt: skip
-            except (
-                AmbiguousOperationError,
-                LedgerIntegrityError,
-                ConcurrencyConflictError,
-                ProviderError,
-                OSError,
-            ) as error:
-                return WorkerResult(self.id, Outcome.BLOCKED, f"{type(error).__name__}: {error}",
-                                    code=failure_code(error))  # fmt: skip
+            ended = self._turn()
+            if ended is not None:
+                return ended
+
+    def _turn(self) -> WorkerResult | None:
+        """One pass of the loop: None when the run goes on, else the result that ends it."""
+        execution = self.current()
+        try:
+            return self.advance(execution)
+        except _DRIVE_ERRORS as error:
+            return self._after_error(error)
+
+    def _after_error(self, error: BaseException) -> WorkerResult | None:
+        """What an error raised by a step does to the run. The clauses are tried in order,
+        so the first one that names the error decides."""
+        if isinstance(error, TransientError):
+            return self.retry_or_fail(str(error), code=error.code)
+        if isinstance(error, (_Deterministic, DeterministicError)):
+            return self.fail(str(error), code=error.code)
+        if isinstance(error, _Blocked):
+            return WorkerResult(self.id, Outcome.BLOCKED, error.reason)
+        if isinstance(error, _Waiting):
+            return WorkerResult(self.id, Outcome.WAITING, error.reason)
+        return self._after_later_error(error)
+
+    def _after_later_error(self, error: BaseException) -> WorkerResult | None:
+        """The rest of ``_after_error``: the clauses that come after the first four."""
+        if isinstance(error, ClockBehindError):  # the store refused the attempt: nothing written
+            return WorkerResult(self.id, Outcome.WAITING, str(error))
+        if isinstance(error, (BudgetExhaustedError, SuspendedError)):  # nothing written
+            return WorkerResult(self.id, Outcome.SUSPENDED, str(error), code=error.reason)
+        if isinstance(error, _DETERMINISTIC):
+            return self.fail(f"{type(error).__name__}: {error}", code=reason_for_error(error))
+        if isinstance(error, ContainmentError):
+            return self._containment(error)
+        return WorkerResult(self.id, Outcome.BLOCKED, f"{type(error).__name__}: {error}",
+                            code=failure_code(error))  # fmt: skip
+
+    def _containment(self, error: ContainmentError) -> WorkerResult | None:
+        if self.cancel_pending():
+            # The sandbox is quarantined; the ending settles the rest, then
+            # CANCELLED, and finish keeps the claim (ADR-0025 §3).
+            return self.cancel_instead(f"containment: {error}", code="containment-unconfirmed")
+        if not self.current().state.is_terminal:
+            self.fail(f"containment: {error}", code="containment-unconfirmed")
+        return WorkerResult(self.id, Outcome.BLOCKED, "a sandbox could not be removed",
+                            code="containment-unconfirmed")  # fmt: skip
 
     def advance(self, execution: Execution) -> WorkerResult | None:
         """One loop iteration: the safe point, then the step (or the ending)."""
@@ -1015,7 +1040,7 @@ class _Run:
 
     # -- VERIFYING ------------------------------------------------------------------
 
-    def verify(self, execution: Execution) -> None:  # noqa: C901 - older than the size limit
+    def verify(self, execution: Execution) -> None:
         effects = self.w.effects
         candidate = effects.load_candidate(execution)  # rebuilt and checked, never remembered
         run_op = self.op(execution, K.RUN_AGENT)
@@ -1025,29 +1050,10 @@ class _Run:
             AgentOutcome(run_op.result["outcome"]), run_op.result.get("summary", ""), None
         )
 
-        def then(r: Mapping[str, str]) -> Commit:
-            verdict = Verdict(r["verdict"])
-            if verdict.publishable:
-                return self.transition_to(S.PUBLISHING, f"verified: {verdict.value}")
-            reason, code = _REJECTIONS.get(verdict, _CHECKS_FAILED)
-            if verdict is Verdict.REJECTED_PROTECTED_PATH:  # the event names the paths
-                reason = f"{reason} ({r.get('safety_controls', 'paths in the evidence')})"
-            return self.transition_to(S.FAILED, reason, code=code, error=reason)
-
-        runs = sorted(self.ops(execution, K.VERIFY), key=lambda o: int(o.key.rsplit("run-", 1)[1]))
-        never = next((n for o in runs if (n := recorded_never_transient(o))), None)
-        for operation in runs:
-            if operation.status in _UNFINISHED:
-                number = int(operation.key.rsplit("run-", 1)[1])
-                if never is None and effects.settle_verify(
-                    self.current(), self.lease, run=number, candidate=candidate, then=then
-                ):
-                    return
-                if never is not None:  # its sandboxes go; its outcome does not count
-                    effects.settle_verify(
-                        self.current(), self.lease, run=number, candidate=candidate,
-                        then=lambda _r: Commit(),
-                    )  # fmt: skip
+        then = self._verdict_commit
+        runs, never = self._verify_runs(execution)
+        if self._settle_interrupted(candidate, runs, never, then):
+            return
         if never is not None:
             raise _never("verification failed", never)
         tried = len(runs)
@@ -1069,6 +1075,47 @@ class _Run:
             )
         except TransientError:
             return  # the same frozen candidate is verified again, as the next run
+
+    def _verdict_commit(self, r: Mapping[str, str]) -> Commit:
+        """What a verification verdict does: publish the candidate, or fail the execution."""
+        verdict = Verdict(r["verdict"])
+        if verdict.publishable:
+            return self.transition_to(S.PUBLISHING, f"verified: {verdict.value}")
+        reason, code = _REJECTIONS.get(verdict, _CHECKS_FAILED)
+        if verdict is Verdict.REJECTED_PROTECTED_PATH:  # the event names the paths
+            reason = f"{reason} ({r.get('safety_controls', 'paths in the evidence')})"
+        return self.transition_to(S.FAILED, reason, code=code, error=reason)
+
+    def _verify_runs(self, execution: Execution) -> tuple[list[Operation], str | None]:
+        """The verification runs, oldest first, and the reason of the first one recorded as
+        never transient (None when there is none)."""
+        runs = sorted(self.ops(execution, K.VERIFY), key=lambda o: int(o.key.rsplit("run-", 1)[1]))
+        never = next((n for o in runs if (n := recorded_never_transient(o))), None)
+        return runs, never
+
+    def _settle_interrupted(
+        self,
+        candidate: CandidateRevision,
+        runs: list[Operation],
+        never: str | None,
+        then: Callable[[Mapping[str, str]], Commit],
+    ) -> bool:
+        """Settle the unfinished verification runs, oldest first. True when one of them was
+        settled as the result, so nothing else happens in this call."""
+        effects = self.w.effects
+        for operation in runs:
+            if operation.status in _UNFINISHED:
+                number = int(operation.key.rsplit("run-", 1)[1])
+                if never is None and effects.settle_verify(
+                    self.current(), self.lease, run=number, candidate=candidate, then=then
+                ):
+                    return True
+                if never is not None:  # its sandboxes go; its outcome does not count
+                    effects.settle_verify(
+                        self.current(), self.lease, run=number, candidate=candidate,
+                        then=lambda _r: Commit(),
+                    )  # fmt: skip
+        return False
 
     # -- PUBLISHING -----------------------------------------------------------------
 
