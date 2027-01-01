@@ -19,8 +19,9 @@ from ilmar import cli_project
 from ilmar.adapters.podman.images import Image
 from ilmar.cli_project import OK, REFUSED, TRIAL_FAILED, Outcome
 from ilmar.config import load_config
-from ilmar.core.project_setup import RUST, fingerprint
+from ilmar.core.project_setup import fingerprint
 from ilmar.domain.errors import ProviderError
+from ilmar.domain.recipes import RUST
 from ilmar.domain.verification import VerificationCommand
 
 TEMPLATE = """

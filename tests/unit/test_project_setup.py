@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from ilmar.core.project_setup import (
-    RUST,
     Package,
     image_files,
     inspect_checkout,
@@ -20,6 +19,7 @@ from ilmar.core.project_setup import (
     stated_commands,
 )
 from ilmar.domain.errors import ConfigError
+from ilmar.domain.recipes import RUST
 
 INSTRUCTIONS = """# Rules
 ```sh

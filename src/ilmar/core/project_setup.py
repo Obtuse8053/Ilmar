@@ -6,8 +6,8 @@ and the approval are in ``ilmar.cli_project``.
 
 **What a repository can influence.** Its files are data. They can only
 
-* *select* a built-in :class:`Recipe`, by the build files they contain or the tool
-  their instructions name;
+* *select* a built-in recipe (``ilmar.domain.recipes``), by the build files they contain
+  or the tool their instructions name;
 * name registry packages, by a checked name and version from a lock file, to be
   cached in the images;
 * be shown to a person, as cleaned text.
@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from ilmar.domain.errors import ConfigError
-from ilmar.domain.verification import VerificationCommand
+from ilmar.domain.recipes import RECIPES, RUST, Recipe
 
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")
 GOVERNANCE_PATHS = ("**/AGENTS.md", "**/CLAUDE.md", ".claude/", "MANIFEST.md", "LICENSE")
@@ -51,71 +51,6 @@ _IMAGE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/:@-]{0,255}")
 _SHELL_MARKS = frozenset("|&;<>$`(){}*?~\\\"'!#")
 
 
-@dataclass(frozen=True, slots=True)
-class Recipe:
-    """One toolchain Ilmar knows: reviewed code, never read from a repository."""
-
-    name: str
-    title: str
-    marker: str
-    """The build file at the root that selects it."""
-    tool: str
-    """The command whose use in the instructions selects it too."""
-    base_image: str
-    """Pinned by digest."""
-    checks: tuple[VerificationCommand, ...]
-    check_influencing: tuple[str, ...]
-    memory_mb: int
-    sample: Mapping[str, str]
-    """A small project on which every check passes."""
-    broken: Mapping[str, Mapping[str, str]]
-    """For each check, the files that make exactly that check fail."""
-
-
-_RUST_LIB = "pub const VERSION: u32 = 1;\n"
-_RUST_MAIN = 'fn main() {\n    println!("{}", sample::VERSION);\n}\n'
-_RUST_TEST = "#[test]\nfn version() {\n    assert_eq!(sample::VERSION, 1);\n}\n"
-
-RUST = Recipe(
-    name="rust",
-    title="Rust 1.100.1 (cargo, rustfmt, clippy)",
-    marker="Cargo.toml",
-    tool="cargo",
-    base_image="docker.io/library/rust@sha256:"
-    "47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a",
-    checks=(
-        VerificationCommand("format", ("cargo", "fmt", "--all", "--", "--check"), 120.0),
-        VerificationCommand(
-            "clippy",
-            ("cargo", "clippy", "--workspace", "--all-targets", "--offline", "--locked", "--",
-             "-D", "warnings"),
-            900.0,
-        ),
-        VerificationCommand(
-            "tests", ("cargo", "test", "--workspace", "--offline", "--locked"), 900.0
-        ),
-    ),
-    check_influencing=("**/.cargo/", "**/clippy.toml", "**/.clippy.toml", "**/rustfmt.toml",
-                       "**/.rustfmt.toml", "rust-toolchain", "rust-toolchain.toml",
-                       "**/Cargo.toml", "**/build.rs"),
-    memory_mb=2048,
-    sample={
-        "Cargo.toml": '[package]\nname = "sample"\nversion = "0.1.0"\nedition = "2021"\n',
-        "Cargo.lock": 'version = 4\n\n[[package]]\nname = "sample"\nversion = "0.1.0"\n',
-        "src/lib.rs": _RUST_LIB,
-        "src/main.rs": _RUST_MAIN,
-        "tests/version.rs": _RUST_TEST,
-    },
-    broken={
-        "format": {"src/lib.rs": "pub  const VERSION : u32 = 1;\n"},
-        "clippy": {
-            "src/lib.rs": _RUST_LIB + "\npub fn one() -> u32 {\n    return 1;\n}\n",
-        },
-        "tests": {"tests/version.rs": _RUST_TEST.replace(", 1)", ", 2)")},
-    },
-)  # fmt: skip
-
-RECIPES: tuple[Recipe, ...] = (RUST,)
 OTHER_MARKERS = ("pyproject.toml", "setup.py", "package.json", "go.mod", "pom.xml",
                  "build.gradle", "Gemfile", "composer.json", "CMakeLists.txt")  # fmt: skip
 """Build files of toolchains without a recipe: named as a gap, never guessed at."""
@@ -366,7 +301,8 @@ def image_files(
         lines.append(f'd{number} = {{ package = "{package.name}", version = "{version}" }}\n')
     dependencies = "".join(lines)
     environment = (
-        "RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo RUSTUP_TOOLCHAIN=1.100.1 "
+        "RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo "
+        f"RUSTUP_TOOLCHAIN={recipe.toolchain} "
         "CARGO_NET_OFFLINE=true CARGO_TARGET_DIR=/tmp/target CARGO_INCREMENTAL=0 "
         "PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     )
