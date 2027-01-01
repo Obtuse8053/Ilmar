@@ -34,11 +34,9 @@ from ilmar.adapters.registry import plan
 from ilmar.config import IlmarConfig, load_config, parse_config
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.project_setup import (
-    RECIPES,
     Choices,
     Findings,
     Package,
-    Recipe,
     fingerprint,
     image_files,
     inspect_checkout,
@@ -49,6 +47,7 @@ from ilmar.core.project_setup import (
 from ilmar.core.safe_fs import ensure_directory
 from ilmar.domain.errors import ConfigError, IlmarError
 from ilmar.domain.events import Actor, ActorKind
+from ilmar.domain.recipes import RECIPES, Recipe
 from ilmar.domain.safety_controls import touched
 from ilmar.domain.verification import VerificationCommand, VerificationPolicy
 from ilmar.domain.workspace import ContainerSpec, NetworkPolicy, ResourceLimits, ResourceOwner

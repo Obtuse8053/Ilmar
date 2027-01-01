@@ -70,6 +70,7 @@ REQUIRED = (
     "src/ilmar/domain/gates.py",
     "src/ilmar/standards/general.md",
     "src/ilmar/core/standards.py",
+    "src/ilmar/domain/recipes.py",
 )
 
 

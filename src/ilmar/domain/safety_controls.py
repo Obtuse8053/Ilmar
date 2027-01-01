@@ -74,6 +74,8 @@ ILMAR_REPOSITORY: tuple[str, ...] = (
     # What every agent is told to work by (ADR-0055):
     "src/ilmar/standards/",
     "src/ilmar/core/standards.py",
+    # What is checked in every repository (ADR-0056):
+    "src/ilmar/domain/recipes.py",
 )
 """In Ilmar's own repository (``self_repository``), a change to these is flagged for review
 and waits for the maintainer. The merge rule must list every one of them
