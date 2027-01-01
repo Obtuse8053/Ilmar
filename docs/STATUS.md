@@ -58,6 +58,8 @@ What stays in force:
   documentation, also apply to every repository it builds.
 - 2027-01-01 (#262): ADR-0056 is accepted: one folder of rules for each language, used by Ilmar itself and,
   from the running release, by every repository it builds.
+- 2027-01-02 (#262, ADR-0056): the checks of each language are in a file of their own,
+  `src/ilmar/domain/recipes.py`. A change to it waits for the maintainer.
 - 2026-12-31 (#98, ADR-0053): Ilmar may propose changes to its own protected files. The
   merge rule never merges them. CI and git configuration are still never pushed.
 - 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50

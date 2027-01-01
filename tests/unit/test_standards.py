@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from coordinator_support import make_setup, policy, task
-from ilmar.core.project_setup import RECIPES, Recipe
 from ilmar.core.standards import GENERAL, LANGUAGES, standards
 from ilmar.core.worker import instructions
 from ilmar.domain.agent import AgentOutcome
+from ilmar.domain.recipes import RECIPES, Recipe
 from ilmar.domain.verification import VerificationCommand
 
 FOLDER = Path(__file__).resolve().parents[2] / "src" / "ilmar" / "standards"

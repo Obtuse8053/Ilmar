@@ -62,6 +62,8 @@ LISTED_PATHS = (
     # What every agent is told to work by (ADR-0055).
     "src/ilmar/standards/",
     "src/ilmar/core/standards.py",
+    # What is checked in every repository (ADR-0056).
+    "src/ilmar/domain/recipes.py",
 )
 # These work from any directory, so they are listed at any depth.
 LISTED_NAMES = (
