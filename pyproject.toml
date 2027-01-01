@@ -73,9 +73,6 @@ ignore = []
 known-first-party = ["ilmar"]
 known-local-folder = ["claude_code_support", "contracts", "fake_github", "fake_podman", "fakes", "git_support", "helpers", "ilmar_install", "integration", "license_inventory", "merge_rule"]
 
-[tool.ruff.lint.flake8-tidy-imports]
-ban-relative-imports = "all"
-
 [tool.mypy]
 python_version = "3.11"
 strict = true

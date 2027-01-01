@@ -41,7 +41,12 @@ def test_every_recipe_has_a_part(recipe: Recipe) -> None:
 
 def test_every_file_is_used_and_the_text_stays_short() -> None:
     """The limit of ADR-0055 §2 holds for the general part with any one language."""
-    files = {path.relative_to(FOLDER).as_posix() for path in FOLDER.rglob("*") if path.is_file()}
+    # Ruff writes its cache beside python/ruff.toml, which is a config file; that is not a standard.
+    files = {
+        path.relative_to(FOLDER).as_posix()
+        for path in FOLDER.rglob("*")
+        if path.is_file() and ".ruff_cache" not in path.relative_to(FOLDER).parts
+    }
     assert files == {GENERAL, "rules.toml", "python/ruff.toml", *LANGUAGES.values()}
     for tool in LANGUAGES:
         assert len(standards([VerificationCommand("check", (tool,), 60.0)])) < 4000
