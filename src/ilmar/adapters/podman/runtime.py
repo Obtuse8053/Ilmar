@@ -705,16 +705,33 @@ class PodmanRuntime:
 
     # -- ContainerRuntime ------------------------------------------------
 
-    def start(self, spec: ContainerSpec) -> ContainerHandle:  # noqa: C901 - older than the size limit
+    def start(self, spec: ContainerSpec) -> ContainerHandle:
         self._require_rootless()
         self._check_network(spec)
         env = self._container_env(spec.env)
+        self._check_image_and_workspace(spec)
+        self._release_quarantine(spec.workspace_identity, spec.name)
+        self._remove_previous_sandbox(spec)
+        network_args = self._network_arguments(spec.network, spec.name)
+        route, proxy_env = self._start_network(spec)
+        env |= proxy_env
+        container_id = self._run_sandbox(spec, env, network_args)
+        try:
+            self._verify_mount(container_id, spec)
+        except BaseException:
+            self._remove_sandbox(container_id, spec.name)
+            raise
+        if route is not None:
+            self._routes[container_id] = route
+        return ContainerHandle(runtime=self._name, id=container_id, name=spec.name)
+
+    def _check_image_and_workspace(self, spec: ContainerSpec) -> None:
         if not _IMAGE.match(spec.image):
             raise ValueError(f"invalid image reference: {spec.image!r}")
         if _UNSAFE_IN_MOUNT.search(str(spec.host_workspace)):
             raise ValueError(f"workspace path not usable in a mount option: {spec.host_workspace}")
 
-        self._release_quarantine(spec.workspace_identity, spec.name)
+    def _remove_previous_sandbox(self, spec: ContainerSpec) -> None:
         existing = self.find(spec.name)
         if existing is not None:
             if existing.owner != spec.owner:
@@ -723,22 +740,26 @@ class PodmanRuntime:
         else:  # leftovers of a crashed start
             self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
 
-        network_args = self._network_arguments(spec.network, spec.name)
-        route: ModelAccess | None = None
+    def _start_network(self, spec: ContainerSpec) -> tuple[ModelAccess | None, dict[str, str]]:
+        """Start the sidecar for the network policy; return its route and proxy variables."""
         if spec.network is NetworkPolicy.ALLOWLIST:
             try:
                 proxy_url = self._start_egress(spec)
             except BaseException:
                 self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
                 raise
-            env |= {"HTTPS_PROXY": proxy_url, "https_proxy": proxy_url}
-        elif spec.network is NetworkPolicy.GATEWAY:
+            return None, {"HTTPS_PROXY": proxy_url, "https_proxy": proxy_url}
+        if spec.network is NetworkPolicy.GATEWAY:
             try:
-                route = self._start_gateway(spec)
+                return self._start_gateway(spec), {}
             except BaseException:
                 self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
                 raise
+        return None, {}
 
+    def _run_sandbox(
+        self, spec: ContainerSpec, env: Mapping[str, str], network_args: list[str]
+    ) -> str:
         try:
             # Immediately before the mount: the actual directory, not just the path.
             authorize_mount(self._layout, spec.host_workspace, spec.workspace_identity)
@@ -755,14 +776,7 @@ class PodmanRuntime:
             self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
             raise ProviderError("podman run did not report a container ID")
         self._mounted[container_id] = spec.workspace_identity
-        try:
-            self._verify_mount(container_id, spec)
-        except BaseException:
-            self._remove_sandbox(container_id, spec.name)
-            raise
-        if route is not None:
-            self._routes[container_id] = route
-        return ContainerHandle(runtime=self._name, id=container_id, name=spec.name)
+        return container_id
 
     def model_access(self, handle: ContainerHandle) -> ModelAccess | None:
         return self._routes.get(handle.id)
@@ -998,8 +1012,25 @@ class PodmanRuntime:
             parts.append(SandboxPart("network", network, _owner({"Config": {"Labels": labels}})))
         return tuple(parts)
 
-    def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:  # noqa: C901 - older than the size limit
+    def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:
         """See the port. Needs no in-memory state: labels identify the owner."""
+        container, proxy = self._find_sandbox_parts(name)
+        network = name + EGRESS_NETWORK_SUFFIX
+        record = self._existing_network(network)
+        # Ownership is checked for everything before anything is removed.
+        self._check_owners(name, owner, container, proxy, record)
+        if container is not None:
+            self._remove(container.handle.id, name)
+            self._mounted.pop(container.handle.id, None)
+            self._routes.pop(container.handle.id, None)
+        if proxy is not None:
+            self._remove(proxy.handle.id, proxy.handle.name)
+        if record is not None:
+            self._remove_network(network, record[1], name, container)
+        self._forget_obligations(name)
+        return container is not None or proxy is not None or record is not None
+
+    def _find_sandbox_parts(self, name: str) -> tuple[ContainerInfo | None, ContainerInfo | None]:
         try:
             container = self.find(name)
             proxy = self.find(name + EGRESS_PROXY_SUFFIX)
@@ -1007,44 +1038,54 @@ class PodmanRuntime:
             if "more than one" in str(error):
                 raise OwnershipConflictError(f"{name} is ambiguous: {error}") from None
             raise
-        network = name + EGRESS_NETWORK_SUFFIX
-        network_exists = self._podman_call(["network", "exists", network]).returncode == 0
-        network_owner, network_id = None, ""
-        if network_exists:
-            details = self._network(network)
-            labels = details.get("labels") or {}
-            network_owner = _owner({"Config": {"Labels": labels}})
-            # Removed by the ID read together with its labels, never by name: a
-            # network replaced in between is someone else's and is left alone.
-            network_id = str(details.get("id") or "")
-            if not _CONTAINER_ID.match(network_id):
-                raise OwnershipConflictError(f"{network} has no verifiable ID")
-        # Ownership is checked for everything before anything is removed.
+        return container, proxy
+
+    def _existing_network(self, network: str) -> tuple[ResourceOwner | None, str] | None:
+        """Return the owner and ID of the network, or None when it does not exist."""
+        if self._podman_call(["network", "exists", network]).returncode != 0:
+            return None
+        details = self._network(network)
+        labels = details.get("labels") or {}
+        owner = _owner({"Config": {"Labels": labels}})
+        # Removed by the ID read together with its labels, never by name: a
+        # network replaced in between is someone else's and is left alone.
+        network_id = str(details.get("id") or "")
+        if not _CONTAINER_ID.match(network_id):
+            raise OwnershipConflictError(f"{network} has no verifiable ID")
+        return owner, network_id
+
+    def _check_owners(
+        self,
+        name: str,
+        owner: ResourceOwner,
+        container: ContainerInfo | None,
+        proxy: ContainerInfo | None,
+        record: tuple[ResourceOwner | None, str] | None,
+    ) -> None:
         for found, what in ((container, name), (proxy, name + EGRESS_PROXY_SUFFIX)):
             if found is not None and found.owner != owner:
                 raise OwnershipConflictError(f"{what} is not owned by the recorded execution")
-        if network_exists and network_owner != owner:
+        if record is not None and record[0] != owner:
+            network = name + EGRESS_NETWORK_SUFFIX
             raise OwnershipConflictError(f"{network} is not owned by the recorded execution")
-        if container is not None:
-            self._remove(container.handle.id, name)
-            self._mounted.pop(container.handle.id, None)
-            self._routes.pop(container.handle.id, None)
-        if proxy is not None:
-            self._remove(proxy.handle.id, proxy.handle.name)
-        if network_exists:
-            removed = self._podman_call(["network", "rm", network_id])
-            if self._podman_call(["network", "exists", network_id]).returncode == 0:
-                detail = removed.stderr.strip().splitlines()[-1:] or [f"exit {removed.returncode}"]
-                raise ContainmentError(
-                    f"network {network} could not be confirmed removed: {detail[0][:200]}",
-                    container_id=container.handle.id if container else "",
-                    name=name,
-                )
+
+    def _remove_network(
+        self, network: str, network_id: str, name: str, container: ContainerInfo | None
+    ) -> None:
+        removed = self._podman_call(["network", "rm", network_id])
+        if self._podman_call(["network", "exists", network_id]).returncode == 0:
+            detail = removed.stderr.strip().splitlines()[-1:] or [f"exit {removed.returncode}"]
+            raise ContainmentError(
+                f"network {network} could not be confirmed removed: {detail[0][:200]}",
+                container_id=container.handle.id if container else "",
+                name=name,
+            )
+
+    def _forget_obligations(self, name: str) -> None:
         for workspace, owed in list(self._obligations.items()):  # nothing is owed any more
             owed.difference_update({c for c in owed if c.name == name})
             if not owed:
                 self._obligations.pop(workspace, None)
-        return container is not None or proxy is not None or network_exists
 
     # -- podman arguments --------------------------------------------------
 
@@ -1380,7 +1421,7 @@ class PodmanRuntime:
 
     # -- GATEWAY sidecar (ADR-0037) ---------------------------------------------
 
-    def _start_gateway(self, spec: ContainerSpec) -> ModelAccess:  # noqa: C901 - older than the size limit
+    def _start_gateway(self, spec: ContainerSpec) -> ModelAccess:
         """Create the private network and the model gateway; return the route.
 
         The real key never exists in a file, on the host or in a container, at
@@ -1395,16 +1436,38 @@ class PodmanRuntime:
         if settings is None:
             raise ProviderError("GATEWAY needs GatewaySettings for this runtime")
         network = spec.name + EGRESS_NETWORK_SUFFIX
-        sidecar = spec.name + EGRESS_PROXY_SUFFIX
-        labels = _owner_labels(spec.owner)
-        subnets = self._create_private_network(network, labels)
+        subnets = self._create_private_network(network, _owner_labels(spec.owner))
+        script, admission = self._gateway_files()
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        args = self._gateway_run_arguments(spec, settings, subnets, digest, script, admission)
+        sidecar_id = self._run_gateway_sidecar(args, network, settings)
+        self._hand_over_key(sidecar_id, settings)
+        address = self._wait_for_proxy(
+            sidecar_id, network, settings.ready_timeout, marker="ilmar-gateway READY"
+        )
+        return ModelAccess(f"http://{address}:{settings.port}", token)
+
+    def _gateway_files(self) -> tuple[Path, Path]:
         script = Path(model_gateway.__file__).resolve()
         admission = Path(gateway_admission.__file__).resolve()
         for path in (script, admission):
             if _UNSAFE_IN_MOUNT.search(str(path)):
                 raise ProviderError(f"path not usable in a mount option: {path}")
-        token = secrets.token_urlsafe(32)
-        digest = hashlib.sha256(token.encode()).hexdigest()
+        return script, admission
+
+    def _gateway_run_arguments(
+        self,
+        spec: ContainerSpec,
+        settings: GatewaySettings,
+        subnets: list[str],
+        digest: str,
+        script: Path,
+        admission: Path,
+    ) -> list[str]:
+        network = spec.name + EGRESS_NETWORK_SUFFIX
+        sidecar = spec.name + EGRESS_PROXY_SUFFIX
+        labels = _owner_labels(spec.owner)
         args = [
             "run", "--detach", "--name", sidecar, "--pull=never",
             "--user", "65534:65534", "--cap-drop=all",
@@ -1440,6 +1503,9 @@ class PodmanRuntime:
         ]  # fmt: skip
         if settings.allow_plain_http_upstream:
             args.append("--allow-plain-http-upstream")
+        return args
+
+    def _run_gateway_sidecar(self, args: list[str], network: str, settings: GatewaySettings) -> str:
         started = self._podman_call(args)
         self._expect_success(started, "run (model gateway)")
         sidecar_id = started.stdout.strip().splitlines()[-1] if started.stdout.strip() else ""
@@ -1448,6 +1514,9 @@ class PodmanRuntime:
         self._wait_for_proxy(
             sidecar_id, network, settings.ready_timeout, marker=model_gateway.AWAITING_KEY
         )
+        return sidecar_id
+
+    def _hand_over_key(self, sidecar_id: str, settings: GatewaySettings) -> None:
         handed = self._executor(
             [self._podman, "exec", "--interactive", "--user", "65534:65534", sidecar_id,
              "python3", "-I", "-c", _KEY_WRITER, _GATEWAY_KEY_FIFO],
@@ -1455,10 +1524,6 @@ class PodmanRuntime:
         )  # fmt: skip
         if handed.timed_out or handed.returncode != 0:
             raise ProviderError("the model gateway did not take its key")  # no output: no echo
-        address = self._wait_for_proxy(
-            sidecar_id, network, settings.ready_timeout, marker="ilmar-gateway READY"
-        )
-        return ModelAccess(f"http://{address}:{settings.port}", token)
 
     def _wait_for_proxy(
         self, proxy_id: str, network: str, timeout: float, *, marker: str = "ilmar-egress READY"
