@@ -25,24 +25,21 @@ code is on `main`; closing them is the maintainer's decision.
 
 ## Planned order (M4)
 
-Gates 1 to 3 are behind us. What follows is ADR-0054:
+Gates 1 to 3 are behind us, and Ilmar works on its own repository (ADR-0054): it takes the
+maintainer's labelled issues, and routine changes merge and install by rule (ADR-0053).
 
-1. Set it up: a new instance with its own token, for Ilmar's own repository
-   (`operations/own-repository.md`).
-2. Five tasks there, with the maintainer deciding on each pull request.
-3. Then merging and installing by rule (ADR-0053).
-
-Beside it: the functions above the size limits (#256).
+1. The functions above the size limits, one file per task (#256).
+2. Tasks from the open issues that touch no listed path.
 
 ## Recommended next task
 
-Step 1. The first runs on Ilmar's own repository cost money and wait for the maintainer's word.
+Write the next tasks of #256 for Ilmar: one issue per file, precise enough for a small model.
 
 What stays in force:
-- Ilmar runs unattended only where its gates are recorded: today, the disposable test
-  repository. Its own repository is a target only under ADR-0054's conditions, and no
-  gate is recorded for it yet.
-- Merging without a person is off in Ilmar's own repository (`operations/merging.md`).
+- Ilmar runs unattended only where its gates are recorded. For its own repository they hold
+  until 2027-03-31, unless the maintainer reviews them before (`ilmar gate review`).
+- Listed paths, changes to existing tests and red checks wait for the maintainer
+  (`operations/merging.md`).
 - The model gateway (#111) is required for unattended operation, untrusted repositories
   and self-hosting.
 - `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
@@ -50,6 +47,11 @@ What stays in force:
 
 ## Change log
 
+- 2026-12-31 (#278): in `autonomous` mode a used-up daily allowance is a wait until the next
+  UTC day, not a suspension (ADR-0029, amended). Ilmar built this, and it was the first
+  change merged by rule in this repository.
+- 2026-12-31 (#98, ADR-0054): Ilmar runs unattended on its own repository. Five tasks with
+  the maintainer deciding came first (#267 to #271); all five were merged as they were.
 - 2026-12-31 (#262): only the maintainer changes the shared standards; Ilmar does not
   (ADR-0053, amended).
 - 2026-12-31 (#262): the agent gets the same standards with every task, in every

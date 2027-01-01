@@ -279,6 +279,20 @@ version merged before it.
 
 ## Amendments
 
+### 2026-12-31: the daily allowance is a wait in autonomous mode (maintainer, #278)
+
+A suspension stops Ilmar until a person resumes it. For the daily allowance that is
+not needed when nobody attends: the day ends by itself.
+
+- **In `autonomous` mode,** when the daily allowance cannot take another reservation, Ilmar
+  writes no suspension. It takes no new task, does the rest of each pass, and goes on
+  after midnight UTC.
+- **The monthly allowance still suspends.** If both are used up, Ilmar waits first, and
+  suspends on the next day if the monthly one is still used up.
+- **Unchanged:** no attempt starts without its reservation, and when the store itself
+  refuses one, Ilmar suspends. A `budget-daily` suspension that is already in force still
+  needs `ilmar resume`. `supervised` mode and `ilmar run --once` suspend as before.
+
 ### 2026-12-25: provider outages (maintainer, #193)
 
 §5 left a provider outage out, so it failed the task for good, as if the agent
