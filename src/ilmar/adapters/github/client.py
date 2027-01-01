@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from ilmar.domain.errors import PolicyViolationError, ProviderError
+from ilmar.domain.errors import PolicyViolationError, ProviderError, ProviderUnavailableError
 
 API_VERSION = "2022-11-28"
 DEFAULT_API_URL = "https://api.github.com"
@@ -104,7 +104,9 @@ def urllib_transport(request: HttpRequest, *, timeout: float = 30.0) -> HttpResp
     except urllib.error.HTTPError as error:
         return HttpResponse(error.code, dict(error.headers or {}), error.read() or b"")
     except (urllib.error.URLError, TimeoutError) as error:
-        raise ProviderError(f"GitHub request failed: {error.__class__.__name__}") from None
+        raise ProviderUnavailableError(
+            f"GitHub request failed: {error.__class__.__name__}"
+        ) from None
 
 
 class GitHubNotFoundError(ProviderError):
@@ -194,7 +196,8 @@ class GitHubClient:
                 f"GitHub {method} {_path_of(url)}: HTTP 403 {_message(response)}"
             )
         if not 200 <= response.status < 300:
-            raise ProviderError(
+            error_type = ProviderUnavailableError if _unavailable(response) else ProviderError
+            raise error_type(
                 f"GitHub {method} {_path_of(url)}: HTTP {response.status} {_message(response)}"
             )
         return response
@@ -210,6 +213,14 @@ def _rate_limited(response: HttpResponse) -> bool:
     """A 403 that GitHub uses for a primary or secondary rate limit: transient."""
     headers = {k.lower(): v for k, v in response.headers.items()}
     return headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+
+
+def _unavailable(response: HttpResponse) -> bool:
+    """HTTP 5xx, 429, or a 403 that is a rate limit: GitHub cannot answer now, and the
+    same read may work later."""
+    if response.status >= 500 or response.status == 429:
+        return True
+    return response.status == 403 and _rate_limited(response)
 
 
 def _path_of(url: str) -> str:

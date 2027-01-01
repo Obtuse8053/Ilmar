@@ -16,7 +16,8 @@ Order, each step fail closed:
    reloaded), the active gate record, the live
    repository ID, the kill switch, the suspension and the clock
    (:func:`ilmar.core.loop.loop_blocker`). Any refusal ends the loop with its
-   code. An engaged kill switch is first written down as the ``kill-switch``
+   code, except a GitHub that cannot answer now: then no pass runs and the loop
+   waits and checks again. An engaged kill switch is first written down as the ``kill-switch``
    suspension (ADR-0029 §4), so only ``ilmar resume`` starts work again.
 5. Run one coordinator pass, then wait ``poll_interval_seconds``. SIGTERM or
    SIGINT stop the loop at the next wait (exit 0). The loop never restarts
@@ -42,7 +43,7 @@ from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
 from ilmar.core.event_context import PassEvents
 from ilmar.core.layout import WorkspaceLayout
-from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
+from ilmar.core.loop import LoopFacts, TrialUse, Unavailable, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
 from ilmar.core.safe_fs import ensure_directory, require_canonical_root
 from ilmar.core.starts import (
@@ -63,6 +64,7 @@ from ilmar.domain.errors import (
     LedgerIntegrityError,
     OwnershipConflictError,
     ProviderError,
+    ProviderUnavailableError,
     StartLogError,
 )
 from ilmar.domain.events import EventType
@@ -242,9 +244,11 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
                 if (refused := apply_requests()) is not None:
                     return refused
                 try:
-                    live: RepositoryIdentity | str = components.source_control.repository_identity(
-                        components.target.repository
+                    live: RepositoryIdentity | str | Unavailable = (
+                        components.source_control.repository_identity(components.target.repository)
                     )
+                except ProviderUnavailableError as exc:
+                    live = Unavailable(str(exc)[:200])
                 except ProviderError as exc:
                     live = str(exc)[:200]
                 killed = engaged()
@@ -284,6 +288,9 @@ def run(  # noqa: C901, PLR0915 - older than the size limit
             def run_pass() -> int:
                 try:
                     report = coordinator.run_once()
+                except ProviderUnavailableError as exc:
+                    print(f"GitHub cannot answer now; this pass starts nothing: {exc}", file=err)
+                    return 0
                 except (FencingError, OwnershipConflictError) as exc:
                     print(f"error: ownership lost: {exc}", file=err)
                     return int(ExitCode.CONFIGURATION)

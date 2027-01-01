@@ -830,3 +830,4 @@ What stays in force:
   documented, and a live check is proposed (#35).
 - 2026-11-01: M1 merged (#1). Backlog approved and opened as issues #2–#31
   with milestones and labels. Started #2.
+- 2027-01-01: #318: when GitHub cannot answer (no answer, 5xx, 429, a rate-limit 403), `ProviderUnavailableError` is raised; the loop runs no pass, waits 60 s doubling to 15 min (never below `poll_interval`) and checks again, and a failed claim or label read reports WAITING. Other refusals are unchanged (ADR-0041 unchanged).
