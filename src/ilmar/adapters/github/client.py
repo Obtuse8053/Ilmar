@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -121,6 +123,51 @@ class GitHubMovedError(ProviderError):
     """The resource answered with a redirect that was not followed (HTTP 3xx)."""
 
 
+MEMORY_LIMIT = 100
+"""Most GET answers remembered by one client (ADR-0026 §2: conditional requests)."""
+
+_MemoryKey = tuple[str, bool]
+"""URL and ``follow_redirects``: the same URL is remembered separately for each."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Remembered:
+    etag: str
+    response: HttpResponse
+
+
+class _AnswerMemory:
+    """GET answers that GitHub gave with an ``ETag``, least recently used first out.
+
+    Only the cache is kept here. Every use still waits for GitHub's ``304``, so
+    the lock is never held while a request runs.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._answers: OrderedDict[_MemoryKey, _Remembered] = OrderedDict()
+
+    def get(self, key: _MemoryKey) -> _Remembered | None:
+        with self._lock:
+            remembered = self._answers.get(key)
+            if remembered is not None:
+                self._answers.move_to_end(key)
+            return remembered
+
+    def record(self, key: _MemoryKey, response: HttpResponse) -> None:
+        """Remember a 200 with an ``ETag``; forget the key on any other answer that
+        replaces or ends it. Other errors leave the memory as it is."""
+        etag = _header(response.headers, "etag") if response.status == 200 else None
+        with self._lock:
+            if etag is not None:
+                self._answers[key] = _Remembered(etag, response)
+                self._answers.move_to_end(key)
+                if len(self._answers) > MEMORY_LIMIT:
+                    self._answers.popitem(last=False)
+            elif _replaces_or_ends(response.status):
+                self._answers.pop(key, None)
+
+
 class GitHubClient:
     def __init__(
         self,
@@ -138,6 +185,7 @@ class GitHubClient:
         self._transport = transport
         self._base = api_url.rstrip("/")
         self._host = parsed.hostname
+        self._memory = _AnswerMemory()
 
     def request(
         self,
@@ -176,31 +224,56 @@ class GitHubClient:
     def _send(
         self, method: str, url: str, body: Any, *, follow_redirects: bool = True
     ) -> HttpResponse:
+        key: _MemoryKey = (url, follow_redirects)
+        remembered = self._memory.get(key) if method == "GET" else None
         headers = {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self._token}",
             "X-GitHub-Api-Version": API_VERSION,
             "User-Agent": "ilmar",
         }
+        if remembered is not None:
+            headers["If-None-Match"] = remembered.etag
         data = None
         if body is not None:
             data = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         response = self._transport(HttpRequest(method, url, headers, data, follow_redirects))
-        if response.status in (404, 410):
-            raise GitHubNotFoundError(f"GitHub {method} {_path_of(url)}: not found")
-        if 300 <= response.status < 400:
-            raise GitHubMovedError(f"GitHub {method} {_path_of(url)}: moved (not followed)")
-        if response.status == 403 and not _rate_limited(response):
-            raise GitHubForbiddenError(
-                f"GitHub {method} {_path_of(url)}: HTTP 403 {_message(response)}"
-            )
-        if not 200 <= response.status < 300:
-            error_type = ProviderUnavailableError if _unavailable(response) else ProviderError
-            raise error_type(
-                f"GitHub {method} {_path_of(url)}: HTTP {response.status} {_message(response)}"
-            )
+        if remembered is not None and response.status == 304:
+            # Unchanged: the remembered answer, as a fresh copy, so callers never share it.
+            kept = remembered.response
+            return HttpResponse(200, dict(kept.headers), kept.body)
+        if method == "GET":
+            self._memory.record(key, response)
+        _raise_for_status(method, url, response)
         return response
+
+
+def _raise_for_status(method: str, url: str, response: HttpResponse) -> None:
+    if response.status in (404, 410):
+        raise GitHubNotFoundError(f"GitHub {method} {_path_of(url)}: not found")
+    if 300 <= response.status < 400:
+        raise GitHubMovedError(f"GitHub {method} {_path_of(url)}: moved (not followed)")
+    if response.status == 403 and not _rate_limited(response):
+        raise GitHubForbiddenError(
+            f"GitHub {method} {_path_of(url)}: HTTP 403 {_message(response)}"
+        )
+    if not 200 <= response.status < 300:
+        error_type = ProviderUnavailableError if _unavailable(response) else ProviderError
+        raise error_type(
+            f"GitHub {method} {_path_of(url)}: HTTP {response.status} {_message(response)}"
+        )
+
+
+def _replaces_or_ends(status: int) -> bool:
+    """An answer that makes what was remembered wrong: a 200 without an ``ETag``
+    replaces it, and a 404, 410 or unfollowed redirect ends it."""
+    return status == 200 or status in (404, 410) or 300 <= status < 400
+
+
+def _header(headers: Mapping[str, str], name: str) -> str | None:
+    """A header's value; names are compared without regard to case."""
+    return next((v for k, v in headers.items() if k.lower() == name), None)
 
 
 def _next_link(headers: Mapping[str, str]) -> str | None:
