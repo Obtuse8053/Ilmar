@@ -1,6 +1,6 @@
 # ADR-0056: The rules of each language live in Ilmar and reach every repository with its release
 
-- Status: Proposed
+- Status: Accepted (2027-01-02, maintainer approval on PR #331)
 - Date: 2027-01-01
 - Sources: none external; two experiments, below · Findings: none
 - Issues: #262
