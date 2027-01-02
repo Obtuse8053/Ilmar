@@ -61,6 +61,7 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0054](0054-ilmar-works-on-its-own-repository.md) | Ilmar works on its own repository | Accepted |
 | [0055](0055-shared-standards.md) | Ilmar applies its own standards to every repository it builds | Accepted |
 | [0056](0056-rules-per-language.md) | The rules of each language live in Ilmar and reach every repository with its release | Accepted |
+| [0057](0057-sqlalchemy-queries.md) | Database queries are written with SQLAlchemy | Accepted |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR
 is Proposed while its PR is open. It becomes Accepted when the maintainer

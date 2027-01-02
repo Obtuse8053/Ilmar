@@ -3,6 +3,7 @@
 - Status: Accepted (PR #1, 2026-11-01)
 - Date: 2026-11-01
 - Sources: [R6]
+- Extended by ADR-0057: the SQLite store has SQLAlchemy as its extra.
 
 ## Context and problem
 

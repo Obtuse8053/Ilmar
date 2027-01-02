@@ -3,6 +3,7 @@
 - Status: Accepted (PR #1, 2026-11-01)
 - Date: 2026-11-01
 - Sources: [R1] · Findings: F-001
+- Extended by ADR-0057: the store's queries are written with SQLAlchemy; `sqlite3` runs them.
 
 ## Context and problem
 
