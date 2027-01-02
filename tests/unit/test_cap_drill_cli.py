@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import sqlalchemy
 
 import cap_drill
 import cap_drill_refusal as ref
@@ -111,10 +112,14 @@ def drill_config(tmp_path: Path, limit: Decimal, reserve: Decimal) -> Path:
     return path
 
 
+PACKAGES = Path(sqlalchemy.__file__).parents[1]
+
+
 def ilmar(config: Path, *command: str, **extra: str) -> subprocess.CompletedProcess[str]:
-    """``python -m ilmar`` as the workflow runs it: the checkout's ``src/``, no site-packages."""
+    """``python -m ilmar`` as the workflow runs it: the checkout's ``src/`` and the store's
+    packages (ADR-0057) on the path, no installed Ilmar."""
     env = {"PATH": os.environ.get("PATH", "/usr/bin"), "HOME": str(config.parent),
-           "PYTHONPATH": str(ROOT / "src"), **extra}  # fmt: skip
+           "PYTHONPATH": f"{ROOT / 'src'}:{PACKAGES}", **extra}  # fmt: skip
     return subprocess.run([sys.executable, "-S", "-m", "ilmar",  # noqa: S603
                            *cap_drill.ilmar_argv(config, *command)],
                           capture_output=True, text=True, env=env, check=False,

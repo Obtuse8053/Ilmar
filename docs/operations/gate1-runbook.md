@@ -49,7 +49,7 @@ order and nothing else, are in `gate1-commands.md`.
   #137 (the proxy image pull for the pinned check) merged:
 
       git clone https://github.com/Obtuse8053/Ilmar && cd Ilmar
-      python3 -m venv .venv && . .venv/bin/activate && pip install -e .
+      python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[sqlite]"
 
 ## 1. The Anthropic workspace (you)
 
