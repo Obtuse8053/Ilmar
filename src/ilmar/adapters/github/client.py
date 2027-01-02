@@ -9,6 +9,7 @@ never appears in error messages.
 
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import threading
@@ -105,7 +106,7 @@ def urllib_transport(request: HttpRequest, *, timeout: float = 30.0) -> HttpResp
             return HttpResponse(response.status, dict(response.headers), response.read())
     except urllib.error.HTTPError as error:
         return HttpResponse(error.code, dict(error.headers or {}), error.read() or b"")
-    except (urllib.error.URLError, TimeoutError) as error:
+    except (OSError, http.client.HTTPException) as error:
         raise ProviderUnavailableError(
             f"GitHub request failed: {error.__class__.__name__}"
         ) from None

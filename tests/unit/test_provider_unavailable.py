@@ -4,6 +4,7 @@ and asks again, and a pass that cannot read its claims or labels starts nothing.
 
 from __future__ import annotations
 
+import http.client
 import threading
 import urllib.error
 import urllib.request
@@ -91,6 +92,23 @@ class _Refusing:
 
 @pytest.mark.parametrize("error", [urllib.error.URLError("refused"), TimeoutError()])
 def test_a_request_that_gets_no_answer_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_a, **_k: _Refusing(error))
+    client = GitHubClient(TOKEN, transport=urllib_transport)
+    with pytest.raises(ProviderUnavailableError, match="GitHub request failed"):
+        client.request("GET", "/repos/o/r")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        http.client.RemoteDisconnected("closed"),
+        ConnectionResetError(),
+        http.client.IncompleteRead(b""),
+    ],
+)
+def test_a_connection_dropped_without_an_answer_is_unavailable(
     monkeypatch: pytest.MonkeyPatch, error: BaseException
 ) -> None:
     monkeypatch.setattr(urllib.request, "build_opener", lambda *_a, **_k: _Refusing(error))
