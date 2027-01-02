@@ -40,7 +40,7 @@ from ilmar.core.cancel_watcher import WATCH_INTERVAL_SECONDS
 from ilmar.core.cancellation import cancel_requests, cancellation_accepted
 from ilmar.core.clock import NonDecreasingClock
 from ilmar.core.components import Components
-from ilmar.core.corrections import change_request_of, next_correction
+from ilmar.core.corrections import change_request_of, given_up, next_correction
 from ilmar.core.effects import (
     NEVER_TRANSIENT,
     ClaimChangedError,
@@ -63,6 +63,7 @@ from ilmar.core.state_machine import ExecutionStateMachine, RetryBackoff, clock_
 from ilmar.core.verification import Verifier
 from ilmar.core.worker import (
     MAX_ATTEMPTS,
+    REVIEW_LABEL,
     ExecutionWorker,
     Outcome,
     WorkerResult,
@@ -295,6 +296,7 @@ class Coordinator:
         released = self.release_orphaned_claims(results)
         cleared = self.clear_stray_labels(results)
         completed = self.follow_up_change_requests(results)
+        self.report_given_up(results)
         now = self._clock()
         behind = clock_behind(now, self._store.latest_update())
         suspended = self.suspend_if_exhausted(results, now)
@@ -842,6 +844,40 @@ class Coordinator:
             )
         if merged:
             completed.append(execution.id)
+
+    def report_given_up(self, problems: list[WorkerResult]) -> None:
+        """ADR-0048: a change request whose checks still fail after the last correction
+        the limit allows gets the review label and one note, and nothing more. A failure
+        for one is reported in ``problems`` and does not stop the others."""
+        for execution in given_up(
+            self._c, limit=self._max_corrections, needs_attention=needs_attention
+        ):
+            blocked = self._isolated(execution.id, partial(self._give_up_one, execution))
+            if blocked is not None:
+                problems.append(blocked)
+
+    def _give_up_one(self, execution: Execution) -> None:
+        active = [
+            r
+            for r in self._store.resources(
+                execution_id=execution.id, statuses={ResourceStatus.ACTIVE}
+            )
+            if r.kind is ResourceKind.CHANGE_REQUEST and r.identity
+        ]
+        if not active:
+            return
+        request = change_request_of(self._store, self._c.target, execution, active[0])
+        with self.leases.acquire(execution.id) as lease:  # ConflictError: asked again next pass
+            self._effects.give_up_corrections(
+                execution,
+                lease,
+                change_request=request,
+                labels=(REVIEW_LABEL,),
+                message=(
+                    f"The checks still fail after {self._max_corrections} correction(s). "
+                    "Ilmar stops here; the change request stays open for you."
+                ),
+            )
 
     # -- choosing work ----------------------------------------------------------------
 

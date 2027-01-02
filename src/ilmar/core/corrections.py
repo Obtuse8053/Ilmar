@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Protocol
+from typing import Protocol, TypeVar
 
 from ilmar.core.components import Components, Target
 from ilmar.core.secret_scan import SecretScanner
@@ -29,6 +29,9 @@ from ilmar.domain.ledger import (
 from ilmar.domain.tasks import Standing, Task, TaskRef
 from ilmar.domain.verification import EvidenceRecord
 from ilmar.ports.execution_store import ExecutionStore
+
+CORRECTIONS_USED = "corrections-used"  # the step of the note that says the limit is reached
+_T = TypeVar("_T")
 
 
 class ExecutionHistory(Protocol):
@@ -273,6 +276,33 @@ def next_correction(
     return None
 
 
+def given_up(
+    components: Components, *, limit: int, needs_attention: NeedsAttention
+) -> list[Execution]:
+    """The executions whose active change request still fails its checks after the last
+    correction the ``limit`` allows, and that have not been reported yet (ADR-0048).
+
+    Changes nothing. With ``limit`` 0 nothing is asked and the answer is empty.
+    """
+    if limit <= 0:
+        return []
+    store = components.execution_store
+    executions = store.list_in_states(tuple(ExecutionState))  # oldest first
+    given = [
+        _asked(
+            components,
+            resource,
+            executions,
+            limit,
+            needs_attention,
+            give_up=True,
+            then=lambda execution: execution,
+        )
+        for resource in _active_change_requests(store)
+    ]
+    return [execution for execution in given if execution is not None]
+
+
 def _active_change_requests(store: ExecutionStore) -> list[Resource]:
     """The active change requests, oldest first."""
     return [
@@ -289,21 +319,56 @@ def _correction_for(
     limit: int,
     needs_attention: NeedsAttention,
 ) -> Task | None:
+    return _asked(
+        components,
+        resource,
+        executions,
+        limit,
+        needs_attention,
+        give_up=False,
+        then=lambda execution: _held_task(components, execution.task),
+    )
+
+
+def _asked(
+    components: Components,
+    resource: Resource,
+    executions: Sequence[Execution],
+    limit: int,
+    needs_attention: NeedsAttention,
+    *,
+    give_up: bool,
+    then: Callable[[Execution], _T],
+) -> _T | None:
+    """``then`` of the execution of ``resource`` when it may be corrected (``give_up``
+    False), or when its corrections are used up and nothing has been said yet (``give_up``
+    True). Asked in that order: the store, the note, then the platform's checks. A provider
+    error skips it for this pass; an unavailable provider is raised."""
     store = components.execution_store
     execution = store.get(resource.execution_id)
     if execution is None:
         return None
     runs = [e for e in executions if e.task == execution.task]
-    if not _store_allows(store, execution, runs, limit, needs_attention):
+    if not _store_allows(store, execution, runs, limit, needs_attention, within=not give_up):
+        return None
+    if give_up and _corrections_noted(store, execution):
         return None
     try:
         if not _checks_allow(components, execution, resource):
             return None
-        return _held_task(components, execution.task)
+        return then(execution)
     except ProviderUnavailableError:
         raise
     except ProviderError:
         return None  # skipped for this pass; asked again next pass
+
+
+def _corrections_noted(store: ExecutionStore, execution: Execution) -> bool:
+    """Whether the note that the corrections are used up was already written for ``execution``."""
+    key = operation_key(
+        OperationKind.POST_UPDATE, execution.id, execution.attempt, CORRECTIONS_USED
+    )
+    return store.operation(key) is not None
 
 
 def _store_allows(
@@ -312,12 +377,15 @@ def _store_allows(
     runs: Sequence[Execution],
     limit: int,
     needs_attention: NeedsAttention,
+    *,
+    within: bool,
 ) -> bool:
-    """The questions only the store can answer (ADR-0048)."""
+    """The questions only the store can answer (ADR-0048). ``within`` is the answer the
+    limit question must give: yes for a correction, no for giving up."""
     return (
         _is_newest_succeeded(execution, runs)
         and _is_idle(store, execution.task, runs, needs_attention)
-        and _within_limit(runs, limit)
+        and _within_limit(runs, limit) == within
         and not _any_refused(store, runs)
     )
 
