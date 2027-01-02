@@ -48,6 +48,7 @@ from ilmar.domain.gates import (
     GateRecord,
     GateRecorded,
     GateReviewed,
+    GateRevoked,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -97,7 +98,7 @@ def default_context(fence: Fence, changes: Commit) -> EventContext:
     return EventContext(at=max(times), instance=fence.instance_id, epoch=fence.epoch)
 
 
-def commit_events(  # noqa: C901 - older than the size limit
+def commit_events(
     fence: Fence,
     changes: Commit,
     context: EventContext | None,
@@ -127,6 +128,20 @@ def commit_events(  # noqa: C901 - older than the size limit
     if context is None:
         context = default_context(fence, changes)
     _check_context(fence, context)
+    events = _row_events(changes, context, operation=operation, resource=resource)
+    check_pairing(changes, events, execution=execution, operation=operation, resource=resource)
+    return events + _accounting_events(changes, context, suspended, gated) + extras
+
+
+def _row_events(
+    changes: Commit,
+    context: EventContext,
+    *,
+    operation: Callable[[str], Operation | None],
+    resource: Callable[[str], Resource | None],
+) -> tuple[Event, ...]:
+    """The events of the changed rows, in the order of the rows, each ``data.from``
+    taken from the stored row."""
     try:
         derived = list(derive_events(changes, context))
         position = len(changes.created) + len(changes.applied)
@@ -142,8 +157,16 @@ def commit_events(  # noqa: C901 - older than the size limit
             position += 1
     except EventEnvelopeError as error:
         raise LedgerIntegrityError(f"an event of this commit is invalid: {error}") from None
-    events = tuple(derived)
-    check_pairing(changes, events, execution=execution, operation=operation, resource=resource)
+    return tuple(derived)
+
+
+def _accounting_events(
+    changes: Commit,
+    context: EventContext,
+    suspended: Suspension | None,
+    gated: GateRecord | TrialRecord | None,
+) -> tuple[Event, ...]:
+    """The accounting, resume and gate events of a commit."""
     try:
         accounting = accounting_events(changes, context)
         if changes.resume is not None:
@@ -155,10 +178,10 @@ def commit_events(  # noqa: C901 - older than the size limit
         )
     except EventEnvelopeError as error:
         raise LedgerIntegrityError(f"an event of this commit is invalid: {error}") from None
-    return events + accounting + extras
+    return accounting
 
 
-def check_extra_events(  # noqa: C901 - older than the size limit
+def check_extra_events(
     fence: Fence,
     changes: Commit,
     *,
@@ -171,18 +194,7 @@ def check_extra_events(  # noqa: C901 - older than the size limit
     ``LedgerIntegrityError``: the whole commit is refused."""
     created = {e.id for e, _ in changes.created}
     for event in changes.extra_events:
-        if not isinstance(event, Event) or event.type not in EXTRA_TYPES | INSTANCE_EXTRA_TYPES:
-            raise LedgerIntegrityError("only registered extra events may be given")
-        if (event.instance, event.epoch) != (fence.instance_id, fence.epoch):
-            raise LedgerIntegrityError("an extra event belongs to another owner than the fence")
-        if event.seq is not None:
-            raise LedgerIntegrityError("the store numbers events; an extra event has no seq")
-        if event.flags:
-            raise LedgerIntegrityError(
-                f"an extra event must be valid as given; it is {', '.join(sorted(event.flags))}"
-            )
-        if event.actor.kind is ActorKind.MIGRATION:
-            raise LedgerIntegrityError("only the migration writes migration events")
+        _check_extra_envelope(fence, event)
         if event.type in INSTANCE_EXTRA_TYPES:  # ADR-0047: a person's declined request
             if event.actor.kind is not ActorKind.HUMAN:
                 raise LedgerIntegrityError(f"{event.type.value} records a person's request")
@@ -193,6 +205,22 @@ def check_extra_events(  # noqa: C901 - older than the size limit
         if event.type is EventType.RESOURCE_RESOLVED:
             _check_resolution(event, resource)
     return tuple(changes.extra_events)
+
+
+def _check_extra_envelope(fence: Fence, event: Event) -> None:
+    """The checks on one extra event alone: its type, owner, numbering, flags and actor."""
+    if not isinstance(event, Event) or event.type not in EXTRA_TYPES | INSTANCE_EXTRA_TYPES:
+        raise LedgerIntegrityError("only registered extra events may be given")
+    if (event.instance, event.epoch) != (fence.instance_id, fence.epoch):
+        raise LedgerIntegrityError("an extra event belongs to another owner than the fence")
+    if event.seq is not None:
+        raise LedgerIntegrityError("the store numbers events; an extra event has no seq")
+    if event.flags:
+        raise LedgerIntegrityError(
+            f"an extra event must be valid as given; it is {', '.join(sorted(event.flags))}"
+        )
+    if event.actor.kind is ActorKind.MIGRATION:
+        raise LedgerIntegrityError("only the migration writes migration events")
 
 
 def _check_resolution(event: Event, resource: Callable[[str], Resource | None] | None) -> None:
@@ -386,7 +414,7 @@ def stored_state(
     )
 
 
-def check_gate_change(  # noqa: C901 - older than the size limit
+def check_gate_change(
     changes: Commit, context: EventContext | None, active: GateRecord | TrialRecord | None
 ) -> None:
     """ADR-0040 and ADR-0041, enforced by the store: only a person records or
@@ -398,19 +426,32 @@ def check_gate_change(  # noqa: C901 - older than the size limit
         return
     if context is None or context.actor.kind is not ActorKind.HUMAN:
         raise LedgerIntegrityError("only a person records or revokes a gate")
-    if isinstance(gate, TrialAuthorized):
-        if active is not None:
-            raise LedgerIntegrityError("a trial authorization is already in force")
+    if isinstance(gate, GateRecorded | TrialAuthorized):
+        _check_gate_start(gate, active)
+    else:
+        _check_gate_end(gate, active)
+
+
+def _check_gate_start(
+    gate: GateRecorded | TrialAuthorized, active: GateRecord | TrialRecord | None
+) -> None:
+    """A gate record or a trial authorization needs nothing of its mode in force."""
+    if active is None:
         return
+    if isinstance(gate, TrialAuthorized):
+        raise LedgerIntegrityError("a trial authorization is already in force")
+    raise LedgerIntegrityError(
+        f"a {gate.evidence.mode} gate record is already active; revoke it first"
+    )
+
+
+def _check_gate_end(
+    gate: GateRevoked | GateReviewed | TrialRevoked, active: GateRecord | TrialRecord | None
+) -> None:
+    """A revocation or a review needs an active record or unrevoked trial to act on."""
     if isinstance(gate, TrialRevoked):
         if active is None:
             raise LedgerIntegrityError("no unrevoked trial authorization to revoke")
-        return
-    if isinstance(gate, GateRecorded):
-        if active is not None:
-            raise LedgerIntegrityError(
-                f"a {gate.evidence.mode} gate record is already active; revoke it first"
-            )
         return
     what = "review" if isinstance(gate, GateReviewed) else "revoke"
     if active is None:
