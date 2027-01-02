@@ -74,3 +74,26 @@ task says how to ask for a retry.
 
 Retries are asked for often enough that their cause should be handled by Ilmar
 itself, or a tracker without labels is added.
+
+## Amendments
+
+### 2027-01-02: the label also counts after failed corrections (ADR-0048)
+
+A task whose change request still fails its checks may get a few corrections (ADR-0048). When the
+last of them ends in a failure, Ilmar gives the task back. The label did nothing then, because the
+task is published (§4). The only way on was a copy of the issue and a second change request, which
+is what this label is there to avoid.
+
+1. **The label counts there too,** when the change request is still open and corrections are on
+   (`max_corrections` above 0). Ilmar takes the label and records the release as in §2.
+2. **Ilmar then corrects the same change request again,** if its checks still fail. Runs up to the
+   released one no longer count, so one label allows up to `max_corrections` further runs, each with
+   its own reservation. This is the one exception to "one label gives at most one new execution".
+3. **Everything else in §4 stays.** A published task without a failed correction, one whose change
+   request is closed, and a cancelled task are not touched. A run that was refused because of a
+   secret, CI configuration or a protected path still ends the corrections.
+
+- Good: a person who has corrected the issue's text can let Ilmar go on with one click.
+- Bad: a label can cost up to `max_corrections` runs instead of one.
+- Bad: as before, the label waits while new work may not start, for example while the limit on
+  open change requests is reached.
