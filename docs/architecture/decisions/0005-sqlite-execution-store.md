@@ -3,6 +3,7 @@
 - Status: Accepted (PR #1, 2026-11-01)
 - Date: 2026-11-01
 - Sources: [R1] · Findings: F-001
+- Changed by ADR-0057: the store uses SQLAlchemy for its queries and Alembic for its migrations.
 
 ## Context and problem
 
