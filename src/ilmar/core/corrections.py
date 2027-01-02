@@ -8,15 +8,27 @@ updated, and its text says which earlier report the correction replaces.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
+from ilmar.core.components import Components, Target
 from ilmar.core.secret_scan import SecretScanner
-from ilmar.domain.changes import CheckOutput
-from ilmar.domain.errors import LedgerIntegrityError
+from ilmar.domain.changes import ChangeRequest, CheckOutput, CheckResult, CheckState
+from ilmar.domain.errors import LedgerIntegrityError, ProviderError, ProviderUnavailableError
+from ilmar.domain.events import EventType
 from ilmar.domain.execution import Execution, ExecutionState
+from ilmar.domain.ledger import (
+    OperationKind,
+    Resource,
+    ResourceKind,
+    ResourceStatus,
+    operation_key,
+)
+from ilmar.domain.tasks import Standing, Task, TaskRef
 from ilmar.domain.verification import EvidenceRecord
+from ilmar.ports.execution_store import ExecutionStore
 
 
 class ExecutionHistory(Protocol):
@@ -211,3 +223,186 @@ def _line_size(line: str) -> int:
 
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
+
+
+NeedsAttention = Callable[[ExecutionStore, Execution], bool]
+"""``ilmar.core.worker.needs_attention``, given in by the caller: worker imports this module."""
+
+_REFUSED_CODES = frozenset({"protected-path", "candidate-secret", "ci-config-changed"})
+_CLAIM_LOST = "task-claim-lost"
+
+
+def change_request_of(
+    store: ExecutionStore, target: Target, execution: Execution, resource: Resource
+) -> ChangeRequest:
+    """The change request of ``execution``, as the platform names it. Read only.
+
+    The caller checks that ``resource`` has an identity; an empty key is never asked for.
+    """
+    upsert = store.operation(
+        operation_key(OperationKind.UPSERT_CHANGE_REQUEST, execution.id, execution.attempt)
+    )
+    return ChangeRequest(
+        repository=target.repository,
+        key=resource.identity or "",
+        url=upsert.result.get("url", "") if upsert else "",
+        source_branch=resource.name,
+        target_branch=target.base_branch,
+    )
+
+
+def next_correction(
+    components: Components, *, limit: int, needs_attention: NeedsAttention
+) -> Task | None:
+    """The task of the first open change request that may be corrected now, oldest first.
+
+    A change request may be corrected when it is active, its execution is the newest
+    ``SUCCEEDED`` one of its task, and every question of ADR-0048 is answered yes. The
+    store is asked first, then the platform, then the tracker. A provider error for one
+    change request skips it for this pass; an unavailable provider is raised. Changes
+    nothing. With ``limit`` 0 nothing is asked and the answer is ``None``.
+    """
+    if limit <= 0:
+        return None
+    store = components.execution_store
+    executions = store.list_in_states(tuple(ExecutionState))  # oldest first
+    for resource in _active_change_requests(store):
+        task = _correction_for(components, resource, executions, limit, needs_attention)
+        if task is not None:
+            return task
+    return None
+
+
+def _active_change_requests(store: ExecutionStore) -> list[Resource]:
+    """The active change requests, oldest first."""
+    return [
+        r
+        for r in store.resources(statuses={ResourceStatus.ACTIVE})
+        if r.kind is ResourceKind.CHANGE_REQUEST
+    ]
+
+
+def _correction_for(
+    components: Components,
+    resource: Resource,
+    executions: Sequence[Execution],
+    limit: int,
+    needs_attention: NeedsAttention,
+) -> Task | None:
+    store = components.execution_store
+    execution = store.get(resource.execution_id)
+    if execution is None:
+        return None
+    runs = [e for e in executions if e.task == execution.task]
+    if not _store_allows(store, execution, runs, limit, needs_attention):
+        return None
+    try:
+        if not _checks_allow(components, execution, resource):
+            return None
+        return _held_task(components, execution.task)
+    except ProviderUnavailableError:
+        raise
+    except ProviderError:
+        return None  # skipped for this pass; asked again next pass
+
+
+def _store_allows(
+    store: ExecutionStore,
+    execution: Execution,
+    runs: Sequence[Execution],
+    limit: int,
+    needs_attention: NeedsAttention,
+) -> bool:
+    """The questions only the store can answer (ADR-0048)."""
+    return (
+        _is_newest_succeeded(execution, runs)
+        and _is_idle(store, execution.task, runs, needs_attention)
+        and _within_limit(runs, limit)
+        and not _any_refused(store, runs)
+    )
+
+
+def _succeeded(runs: Sequence[Execution]) -> list[Execution]:
+    """The ``SUCCEEDED`` executions, oldest first."""
+    return sorted((r for r in runs if r.state is ExecutionState.SUCCEEDED), key=_age)
+
+
+def _age(execution: Execution) -> tuple[datetime, str]:
+    return (execution.created_at, execution.id)
+
+
+def _is_newest_succeeded(execution: Execution, runs: Sequence[Execution]) -> bool:
+    succeeded = _succeeded(runs)
+    return bool(succeeded) and succeeded[-1].id == execution.id
+
+
+def _is_idle(
+    store: ExecutionStore,
+    task: TaskRef,
+    runs: Sequence[Execution],
+    needs_attention: NeedsAttention,
+) -> bool:
+    """No execution of the task is active, and none needs attention."""
+    if store.active_for_task(task) is not None:
+        return False
+    return not any(needs_attention(store, run) for run in runs)
+
+
+def _within_limit(runs: Sequence[Execution], limit: int) -> bool:
+    """Fewer than ``limit`` executions, failed or cancelled ones too, are newer than the
+    task's first ``SUCCEEDED`` one."""
+    succeeded = _succeeded(runs)
+    if not succeeded:
+        return False
+    first = _age(succeeded[0])
+    return sum(1 for run in runs if _age(run) > first) < limit
+
+
+def _any_refused(store: ExecutionStore, runs: Sequence[Execution]) -> bool:
+    return any(_refused(store, run) for run in runs)
+
+
+def _refused(store: ExecutionStore, execution: Execution) -> bool:
+    """Whether the execution's last transition gave a code that forbids a correction."""
+    events = store.events(execution_id=execution.id, types=(EventType.EXECUTION_TRANSITIONED,))
+    if not events:
+        return False
+    return events[-1].reason in _REFUSED_CODES
+
+
+def _checks_allow(components: Components, execution: Execution, resource: Resource) -> bool:
+    """Questions 4 and 5: the platform's checks, on the revision the change request has."""
+    request = change_request_of(components.execution_store, components.target, execution, resource)
+    summary = components.source_control.checks(request)
+    return _failed_and_settled(summary.checks) and _on_revision(
+        components, execution, summary.revision
+    )
+
+
+def _failed_and_settled(checks: Sequence[CheckResult]) -> bool:
+    states = {check.state for check in checks}
+    return CheckState.FAILED in states and CheckState.PENDING not in states
+
+
+def _on_revision(components: Components, execution: Execution, revision: str) -> bool:
+    published = execution.candidate_revision
+    if published is None:
+        return False
+    if revision == published:
+        return True
+    target = components.target
+    return components.source_control.only_updates_since(
+        target.repository,
+        published=published,
+        head=revision,
+        base_branch=target.base_branch,
+    )
+
+
+def _held_task(components: Components, ref: TaskRef) -> Task | None:
+    """Question 6: the tracker still holds the task, or gave its claim back after a failed
+    correction; the task as the tracker has it now."""
+    standing = components.task_provider.standing(ref)
+    if standing.standing is Standing.HELD or standing.reason == _CLAIM_LOST:
+        return components.task_provider.get(ref)
+    return None

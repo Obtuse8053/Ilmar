@@ -40,6 +40,7 @@ from ilmar.core.cancel_watcher import WATCH_INTERVAL_SECONDS
 from ilmar.core.cancellation import cancel_requests, cancellation_accepted
 from ilmar.core.clock import NonDecreasingClock
 from ilmar.core.components import Components
+from ilmar.core.corrections import change_request_of
 from ilmar.core.effects import (
     NEVER_TRANSIENT,
     ClaimChangedError,
@@ -69,7 +70,7 @@ from ilmar.core.worker import (
     needs_attention,
 )
 from ilmar.domain.budget import BudgetLimits, Suspension, SuspensionReason, exhausted
-from ilmar.domain.changes import ChangeRequest, ChangeRequestState
+from ilmar.domain.changes import ChangeRequestState
 from ilmar.domain.errors import (
     ClockBehindError,
     ConflictError,
@@ -90,7 +91,6 @@ from ilmar.domain.ledger import (
     ResourceKind,
     ResourceStatus,
     instance_operation_key,
-    operation_key,
 )
 from ilmar.domain.tasks import ClearResult, HeldClaim, ReleaseResult, Task, TaskRef
 from ilmar.ports.execution_store import ExecutionStore
@@ -794,16 +794,7 @@ class Coordinator:
         execution = self._store.get(resource.execution_id)
         if execution is None or execution.state is not S.SUCCEEDED or not resource.identity:
             return
-        upsert = self._store.operation(
-            operation_key(OperationKind.UPSERT_CHANGE_REQUEST, execution.id, execution.attempt)
-        )
-        request = ChangeRequest(
-            repository=self._c.target.repository,
-            key=resource.identity,
-            url=upsert.result.get("url", "") if upsert else "",
-            source_branch=resource.name,
-            target_branch=self._c.target.base_branch,
-        )
+        request = change_request_of(self._store, self._c.target, execution, resource)
         try:
             state = self._c.source_control.change_request_state(request)  # read only
         except ProviderError:
