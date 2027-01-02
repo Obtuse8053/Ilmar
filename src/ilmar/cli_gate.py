@@ -428,9 +428,9 @@ def _request_end_trial(
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     try:
-        trial = unrevoked_trial(reader.trial_records())  # type: ignore[attr-defined]
+        trial = unrevoked_trial(reader.trial_records())
     finally:
-        reader.close()  # type: ignore[attr-defined]
+        reader.close()
     if trial is None:
         print("error: there is no unrevoked trial authorization to end", file=err)
         return CONFIGURATION
@@ -576,13 +576,13 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     try:
-        records = store.gate_records()  # type: ignore[attr-defined]
-        trials = store.trial_records()  # type: ignore[attr-defined]
+        records = store.gate_records()
+        trials = store.trial_records()
     except sqlite3.Error as exc:
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     finally:
-        store.close()  # type: ignore[attr-defined]
+        store.close()
     for t in trials:
         state = (f"revoked {t.revoked_at.isoformat()} by {t.revoked_by}"
                  if t.revoked_at is not None else "unrevoked")  # fmt: skip
@@ -596,7 +596,8 @@ def _show(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
     if not records:
         print("no gate records", file=out)
     for r in records:
-        state = "active" if r.active else f"revoked {r.revoked_at.isoformat()} by {r.revoked_by}"
+        state = ("active" if r.revoked_at is None
+                 else f"revoked {r.revoked_at.isoformat()} by {r.revoked_by}")  # fmt: skip
         e = r.evidence
         print(f"#{r.seq} {e.mode} {state}: repository {e.repository_id} ({e.repository}), "
               f"agent {e.agent_version}, recorded {r.recorded_at.isoformat()} by "
