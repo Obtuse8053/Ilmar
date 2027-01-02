@@ -18,6 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 from ilmar.domain.workspace import ResourceLimits
@@ -208,6 +209,16 @@ class VerificationCommand:
 
 
 @dataclass(frozen=True, slots=True)
+class RuleFiles:
+    """Ilmar's own rule files for the checks (ADR-0056 §4), from the running release."""
+
+    folder: Path
+    digest: str
+    """``sha256:`` of the files. It is part of the policy's digest; the folder is not, because it
+    differs for each release."""
+
+
+@dataclass(frozen=True, slots=True)
 class VerificationPolicy:
     """What verification runs and how changed paths are classified.
 
@@ -223,6 +234,8 @@ class VerificationPolicy:
     safety_controls: tuple[str, ...] = ()
     """ADR-0031: a candidate touching these is never pushed. Set from the running
     release's list (``ilmar.domain.safety_controls``) and the operator's additions."""
+    rules: RuleFiles | None = None
+    """ADR-0056 §4: the folder with Ilmar's rule files, read-only in the sandbox."""
 
     def __post_init__(self) -> None:
         if not self.image:
@@ -261,6 +274,8 @@ class VerificationPolicy:
         }
         if self.safety_controls:  # absent before #92: earlier digests are unchanged
             canonical["safety_controls"] = list(self.safety_controls)
+        if self.rules is not None:  # absent without rules: earlier digests are unchanged
+            canonical["rules"] = self.rules.digest
         text = json.dumps(canonical, sort_keys=True, separators=(",", ":"))
         return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 

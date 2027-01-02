@@ -24,6 +24,7 @@ from ilmar.domain.verification import (
     CheckClass,
     EvidenceRecord,
     Independence,
+    RuleFiles,
     Verdict,
     VerificationCommand,
     VerificationPolicy,
@@ -315,6 +316,27 @@ def test_verification_sandbox_has_no_network_no_credential_and_a_fresh_checkout(
     assert spec.owner == OWNER
     assert world.runtime.stopped  # the sandbox is discarded
     assert record.candidate_revision != record.base_revision
+
+
+def test_the_sandbox_gets_ilmars_rule_files_read_only_and_none_without_them(
+    world: World, tmp_path: Path
+) -> None:
+    folder = tmp_path / "rules"
+    folder.mkdir()
+    execution, candidate = world.candidate({"src/app.py": "print(2)\n"})
+    world.verifier(rules=RuleFiles(folder=folder, digest="sha256:r")).verify(
+        execution=execution,
+        repository=REPO,
+        candidate=candidate,
+        agent_result=COMPLETED,
+        owner=OWNER,
+        run=1,
+    )
+    (spec,) = world.runtime.started
+    assert spec.standards_folder == folder
+
+    verify(world, {"src/app.py": "print(3)\n"}, run=2)
+    assert world.runtime.started[-1].standards_folder is None
 
 
 def test_each_run_uses_a_new_checkout_and_sandbox(world: World) -> None:
