@@ -123,7 +123,7 @@ class Rejection:
         return f"{said}: {self.why}" if self.why else said
 
 
-class _Rejected(Exception):  # noqa: N818 - internal control flow, never escapes
+class _RejectedError(Exception):  # internal control flow, never escapes
     def __init__(self, kind: Violation, why: str = "") -> None:
         super().__init__(kind.value)
         self.kind = kind
@@ -131,7 +131,7 @@ class _Rejected(Exception):  # noqa: N818 - internal control flow, never escapes
 
 
 def _reject(kind: Violation, why: str = "") -> NoReturn:
-    raise _Rejected(kind, why)
+    raise _RejectedError(kind, why)
 
 
 def _malformed(why: str) -> NoReturn:
@@ -194,7 +194,7 @@ class StreamValidator:
                 self._append(chunk[start:end])
                 progress |= self._complete_line()
                 start = end + 1
-        except _Rejected as rejected:
+        except _RejectedError as rejected:
             self._fail(rejected.kind, self.lines, rejected.why)
             return StreamVerdict.VIOLATION
         return StreamVerdict.PROGRESS if progress else StreamVerdict.NONE
