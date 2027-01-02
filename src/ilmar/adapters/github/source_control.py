@@ -68,6 +68,7 @@ DEFAULT_IDENTITY = Identity("Ilmar", "ilmar@users.noreply.github.com")
 _SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/-]+(?<![./])(?<!\.lock)$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_MAX_UPDATES = 50  # merges of the base branch that a change request may have received
 _ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
 _PASSED = {"success", "neutral", "skipped"}
@@ -138,6 +139,18 @@ class GitHubSourceControl:
             if name == ref and _SHA.match(sha):
                 return sha
         return None
+
+    def only_updates_since(
+        self, repository: RepositoryRef, *, published: str, head: str, base_branch: str
+    ) -> bool:
+        if not (_SHA.match(published) and _SHA.match(head)):
+            return False  # no commit has such a name
+        base = f"refs/ilmar/remote/{_branch(base_branch)}"
+        git, url = self._repository(repository)
+        self._fetch_all(git, url)
+        if not (git.has_commit(published) and git.has_commit(head)):
+            return False
+        return _only_merges_of(git, published=published, head=head, base=base)
 
     def checkout(
         self,
@@ -544,6 +557,32 @@ def _branch(name: str) -> str:
     if not _BRANCH.match(name):
         raise ProviderError(f"invalid branch name: {name!r}")
     return name
+
+
+def _only_merges_of(git: HardenedGit, *, published: str, head: str, base: str) -> bool:
+    """Walk ``head`` back by first parents to ``published``; every step must be a merge
+    whose second parent is an ancestor of ``base`` (ADR-0048)."""
+    current = head
+    for _ in range(_MAX_UPDATES + 1):
+        if current == published:
+            return True
+        parents = _parents(git, current)
+        if len(parents) != 2:
+            return False
+        is_base = git.run("merge-base", "--is-ancestor", parents[1], base, check=False)
+        if is_base.returncode != 0:
+            return False
+        current = parents[0]
+    return False
+
+
+def _parents(git: HardenedGit, revision: str) -> list[str]:
+    # Read from the commit object: graft and shallow files must not change the answer.
+    raw = git.run("cat-file", "commit", revision, check=False)
+    if raw.returncode != 0:
+        return []
+    header = raw.text().split("\n\n", 1)[0].splitlines()
+    return [line[len("parent ") :] for line in header if line.startswith("parent ")]
 
 
 def _short(revision: str | None) -> str:

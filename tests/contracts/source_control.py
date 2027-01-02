@@ -561,6 +561,33 @@ class SourceControlContract:
             )
         assert provider.branch_head(repo, TASK_BRANCH) is None
 
+    # -- updates from the base branch (ADR-0048) -------------------------
+
+    def test_a_revision_is_an_update_of_itself(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        base = self._base(provider, repo)
+        assert provider.only_updates_since(repo, published=base, head=base, base_branch="main")
+
+    def test_an_ordinary_commit_is_not_an_update(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        base = self._base(provider, repo)
+        head = self.push_external(provider, repo, "main", {"human.txt": "hi\n"})
+        assert not provider.only_updates_since(repo, published=base, head=head, base_branch="main")
+
+    def test_unknown_revisions_are_not_updates(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        base = self._base(provider, repo)
+        unknown = "0" * 40
+        assert not provider.only_updates_since(
+            repo, published=unknown, head=base, base_branch="main"
+        )
+        assert not provider.only_updates_since(
+            repo, published=base, head=unknown, base_branch="main"
+        )
+
     # -- change requests -------------------------------------------------
 
     def _spec(
