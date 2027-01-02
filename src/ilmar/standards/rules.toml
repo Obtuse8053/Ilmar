@@ -1,0 +1,81 @@
+# What each rule becomes in each language (ADR-0056 §5). Every rule says, for every language
+# that has a folder here, exactly one of:
+#   rules       = the names of the linter's rules that hold it, with their limits if they have any
+#   instruction = the sentence in general.md or in that language's instructions.md that asks for it
+#   reason      = why it does not apply
+# tests/unit/test_rules.py fails when a rule or a language is missing.
+
+[small-functions]
+purpose = "A function is small enough to understand at once."
+python = { rules = ["C901", "PLR0915"], limits = { max-complexity = 8, max-statements = 50 } }
+rust = { instruction = "A function does one thing and stays short" }
+
+[layout]
+purpose = "All code is laid out the same way."
+python = { rules = ["E", "W", "I"], limits = { line-length = 100 } }
+rust = { rules = ["rustfmt"] }
+
+[likely-mistakes]
+purpose = "Code that is probably not what was meant is refused."
+python = { rules = ["F", "B", "A", "PIE", "PLE", "PLW", "RUF"] }
+rust = { rules = ["clippy::correctness", "clippy::suspicious"] }
+
+[simple-code]
+purpose = "The plain way to write something is used."
+python = { rules = ["UP", "SIM", "C4", "RET", "FURB", "RSE"] }
+rust = { rules = ["clippy::style", "clippy::complexity"] }
+
+[performance]
+purpose = "Needless work is avoided where that costs nothing."
+python = { rules = ["PERF"] }
+rust = { rules = ["clippy::perf"] }
+
+[names]
+purpose = "Names follow the habits of the language."
+python = { rules = ["N"] }
+rust = { rules = ["nonstandard_style"] }
+
+[unused-parameters]
+purpose = "Nothing is passed that is not used."
+python = { rules = ["ARG"] }
+rust = { rules = ["unused_variables"] }
+
+[errors-are-not-hidden]
+purpose = "An error is handled or passed on."
+python = { rules = ["BLE"] }
+rust = { instruction = "Handle an error or pass it on with what was being done. Never hide one." }
+
+[security]
+purpose = "Known dangerous calls and secrets in the code are refused."
+python = { rules = ["S"] }
+rust = { instruction = "Write no `unsafe` code unless the task needs it." }
+
+[private-parts]
+purpose = "What is private is used only where it belongs."
+python = { rules = ["SLF"] }
+rust = { reason = "The compiler refuses it." }
+
+[dates]
+purpose = "Every date has a time zone."
+python = { rules = ["DTZ"] }
+rust = { reason = "The standard library has no date without a time zone." }
+
+[leftovers]
+purpose = "No commented-out code and no debugger stays behind."
+python = { rules = ["ERA", "T10"] }
+rust = { instruction = "A comment says why, not what." }
+
+[imports]
+purpose = "An import names the full path."
+python = { rules = ["TID"], limits = { ban-relative-imports = "all" } }
+rust = { reason = "The compiler checks every path, also a relative one." }
+
+[test-style]
+purpose = "Tests are written in the way the test tool means them."
+python = { rules = ["PT"] }
+rust = { reason = "The rule is about pytest." }
+
+[narrow-exceptions]
+purpose = "An exception to a rule names the rule and is as small as possible."
+python = { rules = ["PGH"] }
+rust = { instruction = "For an exception to a lint, use `#[expect(…, reason = \"…\")]` on the smallest item." }
