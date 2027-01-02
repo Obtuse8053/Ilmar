@@ -7,3 +7,4 @@
 - Keep items private or `pub(crate)` unless another crate uses them. Document public ones,
   with their errors.
 - For an exception to a lint, use `#[expect(…, reason = "…")]` on the smallest item.
+- Keep a function at 60 lines or fewer and its `clippy::cognitive_complexity` at 8 or less.

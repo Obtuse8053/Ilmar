@@ -1,0 +1,4 @@
+# The most complex a function may be, as clippy::cognitive_complexity counts it.
+cognitive-complexity-threshold = 8
+# The most lines a function may have, as clippy::too_many_lines counts them.
+too-many-lines-threshold = 60
