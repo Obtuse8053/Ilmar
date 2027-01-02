@@ -294,6 +294,86 @@ def test_candidates_without_ci_changes_publish(world: World) -> None:
     assert world.provider.branch_head(REPO, BRANCH) == candidate.revision
 
 
+# -- updates from the base branch (ADR-0048) -------------------------------------------------
+
+OTHER = "ilmar/other"
+
+
+def _only_updates(world: World, published: str, head: str) -> bool:
+    return world.provider.only_updates_since(
+        REPO, published=published, head=head, base_branch="main"
+    )
+
+
+def _update(world: World, branch: str, *, source: str = "main", times: int = 1) -> str:
+    """Merge ``origin/source`` into ``branch`` ``times`` times, as the merge rule does."""
+    clone = world.tmp / f"update-{os.urandom(4).hex()}"
+    world.human("clone", "--quiet", "--branch", branch, str(world.bare), str(clone), cwd=world.tmp)
+    head = world.human("rev-parse", "HEAD", cwd=clone)
+    theirs = world.human("rev-parse", f"origin/{source}", cwd=clone)
+    tree = world.human("rev-parse", "HEAD^{tree}", cwd=clone)
+    for _ in range(times):
+        head = world.human("commit-tree", tree, "-p", head, "-p", theirs, "-m", "update", cwd=clone)
+    world.human("push", "--quiet", "origin", f"{head}:refs/heads/{branch}", cwd=clone)
+    return head
+
+
+def _published(world: World) -> str:
+    return world.push(BRANCH, {"work.txt": "work\n"})
+
+
+def test_the_published_revision_is_an_update_of_itself(world: World) -> None:
+    published = _published(world)
+    assert _only_updates(world, published, published)
+
+
+@pytest.mark.parametrize("times", [1, 2])
+def test_merges_of_the_base_branch_are_updates(world: World, times: int) -> None:
+    published = _published(world)
+    head = _update(world, BRANCH, times=times)
+    assert _only_updates(world, published, head)
+
+
+def test_fifty_merges_of_the_base_branch_are_updates_and_fifty_one_are_not(world: World) -> None:
+    published = _published(world)
+    assert _only_updates(world, published, _update(world, BRANCH, times=50))
+    assert not _only_updates(world, published, _update(world, BRANCH))
+
+
+def test_an_ordinary_commit_on_top_is_not_an_update(world: World) -> None:
+    published = _published(world)
+    head = world.push(BRANCH, {"more.txt": "more\n"}, start=BRANCH)
+    assert not _only_updates(world, published, head)
+
+
+def test_an_ordinary_commit_and_then_an_update_is_not(world: World) -> None:
+    published = _published(world)
+    world.push(BRANCH, {"more.txt": "more\n"}, start=BRANCH)
+    assert not _only_updates(world, published, _update(world, BRANCH))
+
+
+def test_an_update_and_then_an_ordinary_commit_is_not(world: World) -> None:
+    published = _published(world)
+    _update(world, BRANCH)
+    head = world.push(BRANCH, {"more.txt": "more\n"}, start=BRANCH)
+    assert not _only_updates(world, published, head)
+
+
+def test_a_merge_of_another_branch_is_not_an_update(world: World) -> None:
+    published = _published(world)
+    world.push(OTHER, {"other.txt": "other\n"})
+    assert not _only_updates(world, published, _update(world, BRANCH, source=OTHER))
+
+
+def test_unknown_or_malformed_revisions_are_not_updates(world: World) -> None:
+    published = _published(world)
+    unknown = "1" * 40
+    assert not _only_updates(world, unknown, published)
+    assert not _only_updates(world, published, unknown)
+    assert not _only_updates(world, unknown, unknown)
+    assert not _only_updates(world, "main", published)
+
+
 # -- races and freezing ---------------------------------------------------------------------
 
 

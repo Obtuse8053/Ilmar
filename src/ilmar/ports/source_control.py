@@ -43,6 +43,15 @@ class SourceControlProvider(Protocol):
         """The revision ``branch`` points at on the platform, or ``None`` if it does not exist."""
         ...
 
+    def only_updates_since(
+        self, repository: RepositoryRef, *, published: str, head: str, base_branch: str
+    ) -> bool:
+        """True when ``head`` is ``published``, or is reached from it only by merges of
+        ``base_branch`` (ADR-0048). Such a branch has received nobody's work but the merge
+        rule's. An unknown or malformed revision gives False. Read only.
+        """
+        ...
+
     def checkout(
         self,
         repository: RepositoryRef,

@@ -719,6 +719,9 @@ class _ChangeRequestRecord:
     state: ChangeRequestState = ChangeRequestState.OPEN
 
 
+_MAX_UPDATES = 50  # as in the GitHub adapter (ADR-0048)
+
+
 class FakeSourceControl:
     """An in-memory source-control platform with content-addressed revisions.
 
@@ -735,6 +738,7 @@ class FakeSourceControl:
         """``repository_id`` by slug; an exception is raised instead."""
         self._revisions: dict[str, Tree] = {}
         self._parents: dict[str, str | None] = {}
+        self._second_parents: dict[str, str] = {}  # only merges have one
         self._frozen: set[str] = set()  # like refs/ilmar/candidates/* in the real adapter
         self._branches: dict[tuple[RepositoryRef, str], str] = {}
         self._change_requests: dict[tuple[RepositoryRef, str], _ChangeRequestRecord] = {}
@@ -762,6 +766,16 @@ class FakeSourceControl:
         tree = dict(self._revisions[base])
         tree.update({path: _Entry(data=text.encode()) for path, text in files.items()})
         revision = self._store(base, tree, "external")
+        self._branches[(repository, branch)] = revision
+        return revision
+
+    def update_from_base(self, repository: RepositoryRef, branch: str, *, base_branch: str) -> str:
+        """Merge ``base_branch`` into ``branch`` as a merge commit, as the merge rule does."""
+        current = self._branches[(repository, branch)]
+        base = self._branches[(repository, base_branch)]
+        tree = {**self._revisions[current], **self._revisions[base]}
+        revision = self._store(current, tree, f"merge {base}")
+        self._second_parents.setdefault(revision, base)
         self._branches[(repository, branch)] = revision
         return revision
 
@@ -931,7 +945,35 @@ class FakeSourceControl:
     ) -> tuple[CheckOutput, ...]:
         return self._failure_outputs.get((repository, revision), ())
 
+    def only_updates_since(
+        self, repository: RepositoryRef, *, published: str, head: str, base_branch: str
+    ) -> bool:
+        base = self._branches.get((repository, base_branch))
+        if base is None or published not in self._revisions or head not in self._revisions:
+            return False
+        current = head
+        for _ in range(_MAX_UPDATES + 1):
+            if current == published:
+                return True
+            first, second = self._parents.get(current), self._second_parents.get(current)
+            if first is None or second is None or not self._is_ancestor(second, base):
+                return False
+            current = first
+        return False
+
     # -- internals -------------------------------------------------------
+
+    def _is_ancestor(self, candidate: str, revision: str) -> bool:
+        pending, seen = [revision], set()
+        while pending:
+            current = pending.pop()
+            if current == candidate:
+                return True
+            if current not in seen:
+                seen.add(current)
+                parents = (self._parents.get(current), self._second_parents.get(current))
+                pending.extend(p for p in parents if p is not None)
+        return False
 
     def _store(self, parent: str | None, tree: Tree, message: str) -> str:
         digest = hashlib.sha256()
