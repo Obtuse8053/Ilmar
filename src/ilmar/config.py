@@ -328,7 +328,15 @@ def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
     for key in _SUPERVISOR_FLOORS:
         values[key] = _supervisor_limit(raw, key, getattr(defaults, key))
     _check_supervisor_limits(values, defaults)
-    return Supervisor(enabled=enabled, rehearsal=rehearsal, **values)  # type: ignore[arg-type]
+    return Supervisor(
+        enabled=enabled,
+        rehearsal=rehearsal,
+        min_interval_seconds=values["min_interval_seconds"],
+        backoff_max_seconds=values["backoff_max_seconds"],
+        cooldown_seconds=values["cooldown_seconds"],
+        per_hour=int(values["per_hour"]),
+        per_day=int(values["per_day"]),
+    )
 
 
 def _supervisor_limit(raw: Mapping[str, Any], key: str, default: float | int) -> float | int:

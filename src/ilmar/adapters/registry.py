@@ -147,7 +147,7 @@ class Registry:
         parser = getattr(module, attribute, None)
         if not callable(parser):
             raise ConfigError(f"[adapters.{port}] kind '{kind}': {reference} is not a parser")
-        return parser  # type: ignore[no-any-return]
+        return cast(Parser, parser)
 
 
 DEFAULT_REGISTRY = Registry(
@@ -318,21 +318,23 @@ def build(
                 error.add_note(secrets.redact(note))
         raise
     provider = blueprint.target.repository.provider
-    if created["source_control"].name != provider:  # type: ignore[attr-defined]
+    source_control = cast(SourceControlProvider, created["source_control"])
+    if source_control.name != provider:
         close_all(list(reversed(closers)))
         raise ConfigError(
             "[adapters.source_control] the adapter's name does not match the provider "
             f"'{provider}' of its target repository"
         )
     context = blueprint.context
+    # _check_port has checked that each adapter is what its port needs.
     return Components(
         instance_id=context.instance_id,
         layout=context.layout,
-        task_provider=created["task_provider"],  # type: ignore[arg-type]
-        source_control=created["source_control"],  # type: ignore[arg-type]
-        container_runtime=created["container_runtime"],  # type: ignore[arg-type]
-        agent_runner=created["agent_runner"],  # type: ignore[arg-type]
-        execution_store=created["execution_store"],  # type: ignore[arg-type]
+        task_provider=cast(TaskProvider, created["task_provider"]),
+        source_control=source_control,
+        container_runtime=cast(ContainerRuntime, created["container_runtime"]),
+        agent_runner=cast(AgentRunner, created["agent_runner"]),
+        execution_store=cast(ExecutionStore, created["execution_store"]),
         agent_sandbox=blueprint.agent_sandbox,
         target=blueprint.target,
         verification=context.verification,
