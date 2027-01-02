@@ -122,7 +122,7 @@ def close_all(closers: Sequence[Callable[[], None]]) -> None:
     for close in closers:
         try:
             close()
-        except Exception as failure:  # every resource must get its chance
+        except Exception as failure:  # noqa: BLE001 - every resource must get its chance
             failures.append(failure)
     if failures:
         combined = ProviderError(f"{len(failures)} resource(s) could not be closed")

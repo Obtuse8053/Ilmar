@@ -177,6 +177,13 @@ def _quote(path: bytes) -> bytes:
 
 def tree_entries(git: HardenedGit, revision: str) -> list[Entry]:
     """The files and symlinks of ``revision``'s tree, with their content."""
+    records = _tree_records(git, revision)
+    contents = _read_blobs(git, [oid for _, _, oid in records])
+    return [Entry(path, mode, contents[oid]) for path, mode, oid in records]
+
+
+def _tree_records(git: HardenedGit, revision: str) -> list[tuple[bytes, bytes, bytes]]:
+    """``(path, mode, blob id)`` for every file and symlink of ``revision``'s tree."""
     listing = git.run("ls-tree", "-r", "-z", "--full-tree", revision).stdout
     records: list[tuple[bytes, bytes, bytes]] = []
     for record in filter(None, listing.split(b"\0")):
@@ -188,8 +195,43 @@ def tree_entries(git: HardenedGit, revision: str) -> list[Entry]:
             raise ProviderError(f"unsupported mode {mode.decode()} at {_show(path)}")
         _check_tree_path(path)
         records.append((path, mode, oid))
-    contents = _read_blobs(git, [oid for _, _, oid in records])
-    return [Entry(path, mode, contents[oid]) for path, mode, oid in records]
+    return records
+
+
+def drop_ignored(git: HardenedGit, entries: list[Entry], base_revision: str) -> list[Entry]:
+    """``entries`` without the paths that ``base_revision``'s ``.gitignore`` files ignore.
+
+    A path that ``base_revision`` already contains is always kept. Only the
+    ``.gitignore`` files of ``base_revision`` count, never one from the
+    workspace. They are written into a fresh scratch directory, and git
+    (``check-ignore --no-index`` with an empty scratch repository) is given
+    only the path names, each prefixed with ``./`` so that none is read as
+    pathspec magic: nothing of the workspace is ever on disk where git looks.
+    """
+    records = _tree_records(git, base_revision)
+    rules = [
+        (path, mode, oid)
+        for path, mode, oid in records
+        if path.rsplit(b"/", 1)[-1] == b".gitignore" and mode in (MODE_FILE, MODE_EXECUTABLE)
+    ]
+    tracked = {path for path, _, _ in records}
+    candidates = [entry.path for entry in entries if entry.path not in tracked]
+    if not rules or not candidates:
+        return entries
+    contents = _read_blobs(git, [oid for _, _, oid in rules])
+    with tempfile.TemporaryDirectory(dir=git.git_dir) as scratch:
+        tree = Path(scratch) / "tree"
+        materialise([Entry(path, MODE_FILE, contents[oid]) for path, _, oid in rules], tree)
+        scan = HardenedGit(Path(scratch) / "git", home=Path(scratch) / "home", git=git.executable)
+        scan.init_bare()
+        result = scan.run(
+            f"--work-tree={tree}", "check-ignore", "--no-index", "-z", "--stdin",
+            input=b"".join(b"./" + path + b"\0" for path in candidates), check=False,
+        )  # fmt: skip
+    if result.returncode not in (0, 1):  # 1: nothing is ignored
+        raise ProviderError(f"git check-ignore failed: {result.error()}")
+    ignored = {path.removeprefix(b"./") for path in result.stdout.split(b"\0") if path}
+    return [entry for entry in entries if entry.path not in ignored]
 
 
 def _check_tree_path(path: bytes) -> None:

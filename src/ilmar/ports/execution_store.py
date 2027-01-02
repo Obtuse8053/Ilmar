@@ -11,6 +11,7 @@ from ilmar.domain.budget import (
     BudgetTotals,
     Charge,
     ChargeKind,
+    FinalCost,
     Suspension,
     exhausted,
     utc_day,
@@ -27,7 +28,14 @@ from ilmar.domain.errors import (
 )
 from ilmar.domain.events import Event, EventContext, EventType
 from ilmar.domain.execution import Execution, ExecutionState, Transition
-from ilmar.domain.gates import GateRecord, TrialRecord
+from ilmar.domain.gates import (
+    GateRecord,
+    GateRecorded,
+    TrialAuthorized,
+    TrialRecord,
+    gate1_blocker,
+    rehearsal_blocker,
+)
 from ilmar.domain.ledger import (
     Commit,
     Fence,
@@ -84,6 +92,9 @@ class ExecutionStore(Protocol):
     Accounting and suspension (ADR-0029 §2 and §3):
 
     * charges are append-only: never changed, removed or refunded;
+    * final costs (ADR-0029 amendment of 2026-12-31) are append-only too: one
+      per attempt, written when the attempt ends, for an attempt that has a
+      stored reservation. :func:`check_final_costs` refuses the rest;
     * :meth:`commit` checks :func:`check_budget` in its transaction, so an
       attempt starts only with its reservation, within the allowances given,
       and never while a suspension is in force.
@@ -131,15 +142,25 @@ class ExecutionStore(Protocol):
         """Every gate record, revoked ones included, oldest first (ADR-0040).
 
         Written only through ``Commit.gate``, by a person (the commit's context
-        actor); a mode has at most one active record."""
+        actor); a mode has at most one active record. Each carries its latest
+        review, if any (ADR-0050)."""
         ...
 
     def budget_totals(self, at: datetime) -> BudgetTotals:
-        """What is charged in the UTC day and month of ``at``."""
+        """What counts towards the allowances in the UTC day and month of ``at``.
+
+        ``day_micros`` and ``month_micros`` are the spent amounts plus the open ones.
+        Spent is the final cost of each attempt whose reservation is in the period, and
+        open is the charges in the period whose attempt has no final cost yet. So a
+        run that starts before midnight counts on the day it started."""
         ...
 
     def charges(self, execution_id: str) -> Sequence[Charge]:
         """The execution's charges, in the order they were written."""
+        ...
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        """The attempt's final cost, or ``None`` while it has none."""
         ...
 
     def history(self, execution_id: str) -> Sequence[Transition]:
@@ -306,7 +327,7 @@ def check_admissions(changes: Commit, latest_update: datetime | None) -> None:
 _ADMITTING = frozenset({ExecutionState.CLAIMED, ExecutionState.PROVISIONING})
 
 
-def check_budget(
+def check_budget(  # noqa: C901 - older than the size limit
     changes: Commit,
     *,
     suspension: Suspension | None,
@@ -399,10 +420,11 @@ def check_budget(
 TRIAL_LIMIT = "trial-limit"
 
 
-def check_trial(
+def check_trial(  # noqa: C901 - older than the size limit
     changes: Commit,
     *,
     trial: Callable[[int], TrialRecord | None],
+    gates: Callable[[], Sequence[GateRecord]],
     created_since: Callable[[datetime], int],
     charged_since: Callable[[datetime], int],
 ) -> None:
@@ -415,8 +437,19 @@ def check_trial(
       happens inside the trial's window.
     * Executions created since the trial started, with this commit's, stay
       within ``max_executions``.
-    * Money reserved or charged since the trial started, with this commit's
-      charges, stays within ``max_spend_micros``."""
+    * Money charged since the trial started, with this commit's charges, stays
+      within ``max_spend_micros``. An attempt that has a final cost counts with the
+      higher of its charges and that cost.
+    * A Gate 2 rehearsal still has its Gate 1 record (ADR-0046 §1). Writing one
+      without it is refused here too, with ``LedgerIntegrityError``."""
+    if isinstance(changes.gate, GateRecorded):  # ADR-0050 §1
+        missing = gate1_blocker(changes.gate.evidence, gates())
+        if missing is not None:
+            raise LedgerIntegrityError(missing)
+    if isinstance(changes.gate, TrialAuthorized):
+        blocker = rehearsal_blocker(changes.gate.terms, gates())
+        if blocker is not None:
+            raise LedgerIntegrityError(blocker)
     cap = changes.trial
     if cap is None:
         return
@@ -427,6 +460,8 @@ def check_trial(
     record = trial(cap.trial_seq)
     if record is None or record.revoked_at is not None or not cap.matches(record):
         refuse(f"trial {cap.trial_seq} is revoked, missing or not the one authorized")
+    if record is not None and (blocker := rehearsal_blocker(record.terms, gates())) is not None:
+        refuse(blocker)
     created = [t for e, t in changes.created if not e.state.is_terminal]
     admitting = created + [t for _, t in changes.applied if t.to_state in _ADMITTING]
     for transition in admitting:
@@ -439,7 +474,27 @@ def check_trial(
         refuse("the trial's spending cap would be exceeded")
 
 
-def check_commit(
+def check_final_costs(
+    changes: Commit,
+    *,
+    reserved: Callable[[str, int], bool],
+    final_cost: Callable[[str, int], FinalCost | None],
+) -> None:
+    """ADR-0029 amendment (2026-12-31): an attempt's final cost is written once.
+    Refused with ``LedgerIntegrityError``, and nothing is written, when it names
+    an attempt with no stored reservation, or one that already has a final cost."""
+    for cost in changes.final_costs:
+        if not reserved(cost.execution_id, cost.attempt):
+            raise LedgerIntegrityError(
+                f"{cost.execution_id} attempt {cost.attempt} has no reservation to settle"
+            )
+        if final_cost(cost.execution_id, cost.attempt) is not None:
+            raise LedgerIntegrityError(
+                f"{cost.execution_id} attempt {cost.attempt} already has a final cost"
+            )
+
+
+def check_commit(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     *,

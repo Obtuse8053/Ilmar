@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ilmar.domain.errors import StartLogError
+from ilmar.domain.gates import TRIAL_MAX_DURATION
 
 START_LOG_NAME = "starts.log"
 HOUR = timedelta(hours=1)
@@ -193,6 +194,12 @@ def chain(earlier: Sequence[StartRecord], *, now: datetime, limits: StartLimits)
     return count
 
 
+def starts_since(records: Sequence[StartRecord], since: datetime) -> int:
+    """How many starts are on record since ``since`` (ADR-0046 §1). A future-dated
+    record counts, so a clock that went backwards only makes the limit stricter."""
+    return sum(1 for r in records if r.at >= since)
+
+
 def breach_if_started(
     records: Sequence[StartRecord], *, now: datetime, limits: StartLimits
 ) -> str | None:
@@ -270,12 +277,13 @@ def account_start(
     decide from the log alone. Returns the breach, or ``None`` to go on.
 
     Raises :class:`StartLogError` (exit 78) when the log is unusable. Records
-    older than the longest window are dropped afterwards; that never affects the
-    decision, which is already made.
+    older than the longest window, and than the longest rehearsal (ADR-0046 counts
+    its starts here), are dropped afterwards; that never affects the decision,
+    which is already made.
     """
     path = start_log_path(coordinator_root)
     records = record_start(path, StartRecord(now, boot_id))
     found = breach(records, now=now, limits=limits)
-    compact(path, records, now=now, keep=limits.longest_window,
+    compact(path, records, now=now, keep=max(limits.longest_window, TRIAL_MAX_DURATION),
             chain_tail=limits.chain_depth + 1)  # fmt: skip
     return found

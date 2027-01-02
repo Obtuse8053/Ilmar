@@ -77,7 +77,7 @@ MAX_RECORD_BYTES = 64 * 1024
 # -- the dispatch context and the protected environment (fail closed) -------------------
 
 
-def check_context(env: Mapping[str, str]) -> list[str]:
+def check_context(env: Mapping[str, str]) -> list[str]:  # noqa: C901 - older than the size limit
     """Started by hand, on main, at exactly the commit the maintainer named."""
     problems = []
     if env.get("GITHUB_ACTIONS") != "true":
@@ -143,7 +143,7 @@ def check_main_rules(rules: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 class _NoRedirects(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> urllib.request.Request | None:
+    def redirect_request(self, *_args: Any, **_kwargs: Any) -> urllib.request.Request | None:
         return None  # a redirect is an error here, never followed with the token
 
 
@@ -250,7 +250,7 @@ def sha256_of(path: Path) -> str:
     return digest.hexdigest()
 
 
-def install_wheels(wheels: Path, site: Path, lock_text: str) -> list[str]:
+def install_wheels(wheels: Path, site: Path, lock_text: str) -> list[str]:  # noqa: C901 - older than the size limit
     """Unpack exactly the locked pure-Python wheels into SITE, after checking each digest.
 
     No pip and no build step: nothing from a wheel runs while it is installed.
@@ -369,8 +369,7 @@ def write_outputs(env: Mapping[str, str], outputs: Mapping[str, str]) -> None:
     if not path:
         raise RunError("GITHUB_OUTPUT is not set")
     with open(path, "a", encoding="utf-8") as handle:
-        for key, value in outputs.items():
-            handle.write(f"{key}={value}\n")
+        handle.writelines(f"{key}={value}\n" for key, value in outputs.items())
 
 
 # -- records ------------------------------------------------------------------------------
@@ -491,7 +490,7 @@ def cleanup(env: Mapping[str, str]) -> list[str]:
     return done
 
 
-def main(
+def main(  # noqa: C901, PLR0915 - older than the size limit
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,

@@ -108,7 +108,8 @@ def test_a_malformed_middle_fails_the_run_despite_a_valid_result(bad: str, kind:
     validator = run(lines(*events))
     assert validator.rejection == Rejection(kind, middle + 2)
     assert validator.result is None
-    assert str(validator.rejection) == f"malformed stream: {kind.value} at line {middle + 2}"
+    said = f"malformed stream: {kind.value} at line {middle + 2}"
+    assert str(validator.rejection).startswith(said)
 
 
 def test_invalid_utf8_is_malformed() -> None:
@@ -197,6 +198,30 @@ def test_rate_limit_events_are_accepted_before_between_and_after_the_result() ->
     assert validator.telemetry_after_result == 1
 
 
+def recorded_tool_progress() -> list[str]:
+    fixture = json.loads((FIXTURES / "2.1.318-tool-progress.json").read_text())
+    return [json.dumps(sample) for sample in fixture["samples"]]
+
+
+def test_tool_progress_is_accepted_and_is_not_progress() -> None:
+    """Claude Code sends it on a timer, also while a command hangs (#244)."""
+    beats = recorded_tool_progress()
+    assert len(beats) == 2
+    validator = StreamValidator()
+    assert validator.feed(lines(INIT, ASSISTANT)) is V.PROGRESS
+    for beat in beats:
+        assert validator.feed(lines(beat)) is V.NONE
+    assert validator.feed(lines(TOOL_RESULT)) is V.PROGRESS
+    validator.feed(lines(SUCCESS_RESULT))
+    assert validator.close() is not V.VIOLATION
+    assert validator.result is not None
+
+
+def test_tool_progress_after_the_result_is_a_violation() -> None:
+    data = lines(INIT, SUCCESS_RESULT, recorded_tool_progress()[0])
+    assert rejection(data) == Rejection(Violation.DATA_AFTER_RESULT, 3)
+
+
 def test_trailing_telemetry_is_bounded() -> None:
     within = lines(INIT, SUCCESS_RESULT, *[RATE_LIMIT] * MAX_TRAILING_TELEMETRY)
     assert rejection(within) is None
@@ -209,9 +234,14 @@ def test_the_verified_list_is_closed_and_recorded() -> None:
     the result. Changing this list needs a recorded sample, the live test and
     maintainer review (ADR-0035 §2)."""
     entries = {(e.type, e.subtype): e for e in VERIFIED_TELEMETRY}
-    assert set(entries) == {("rate_limit_event", None), ("system", "api_retry")}
+    assert set(entries) == {
+        ("rate_limit_event", None),
+        ("system", "api_retry"),
+        ("tool_progress", None),
+    }
     assert entries["rate_limit_event", None].after_result
     assert not entries["system", "api_retry"].after_result
+    assert not entries["tool_progress", None].after_result
     assert all(e.observed_on and e.basis for e in VERIFIED_TELEMETRY)
 
 
@@ -345,3 +375,29 @@ def test_there_is_a_fixture_for_rate_limit_after_the_result() -> None:
     assert any(
         e["type"] == "rate_limit_event" and e["after_result"] for f in fixtures for e in f["events"]
     )
+
+
+SECRET = "sk-ant-api03-AbC123_must-never-appear"
+
+
+@pytest.mark.parametrize(
+    ("line", "why"),
+    [
+        (SECRET, "not UTF-8 JSON"),
+        (f'{{"type": "assistant", "x": NaN, "y": "{SECRET}"}}', "not UTF-8 JSON"),
+        (f'["{SECRET}"]', "not an object"),
+        (f'{{"text": "{SECRET}"}}', "no type"),
+        (f'{{"type": "assistant", "subtype": ["{SECRET}"]}}', "subtype is not a string"),
+        (f'{{"type": "tool_summary", "text": "{SECRET}"}}', "unknown type tool_summary"),
+        (f'{{"type": "{SECRET}"}}', "unknown type"),
+        ('{"type": "Has Spaces"}', "unknown type"),
+        ('{"type": "digits9"}', "unknown type"),
+        (f'{{"type": "{"a" * 41}"}}', "unknown type"),
+    ],
+)
+def test_a_malformed_line_says_why_and_nothing_else_of_it(line: str, why: str) -> None:
+    """What to fix must be knowable without the line being kept (#232)."""
+    rejected = rejection(lines(INIT, line, SUCCESS_RESULT))
+    assert rejected is not None
+    assert str(rejected) == f"malformed stream: malformed-event at line 2: {why}"
+    assert SECRET not in repr(rejected)

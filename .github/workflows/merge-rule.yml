@@ -1,0 +1,67 @@
+name: Merge rule
+
+# ADR-0053 §1 (#98): merges Ilmar's routine pull requests, and says why the others
+# wait. **Merging is off** unless the repository variable ILMAR_MERGE is "on"
+# (docs/operations/merging.md). Off, only the first job runs, and it can only read.
+#
+# Both jobs run the rule from main and read pull requests through the API only. No
+# code from a pull request is checked out or run. The report is in the run's summary.
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  schedule: # in case a run was missed
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: merge-rule
+  cancel-in-progress: false
+
+jobs:
+  report:
+    name: Report what the merge rule would do
+    if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE != 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Judge the open pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account Ilmar opens pull requests with.
+          ILMAR_LOGIN: ${{ vars.ILMAR_LOGIN || github.repository_owner }}
+        run: python3 -I .github/merge_rule.py
+
+  merge:
+    name: Merge what the rule allows
+    if: github.ref == 'refs/heads/main' && vars.ILMAR_MERGE == 'on'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30 # it may wait for CI on a branch it updated
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write # starts CI on a branch it updated, and then this workflow
+      issues: write # closes the finished task
+      checks: read
+      statuses: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Judge the open pull requests and merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The account Ilmar opens pull requests with.
+          ILMAR_LOGIN: ${{ vars.ILMAR_LOGIN || github.repository_owner }}
+        run: python3 -I .github/merge_rule.py --merge

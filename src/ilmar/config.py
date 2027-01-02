@@ -35,6 +35,7 @@ from typing import Any
 from ilmar.domain.budget import BudgetLimits, usd_to_micros
 from ilmar.domain.errors import ConfigError
 from ilmar.domain.gates import ILMAR_REPOSITORY_ID
+from ilmar.domain.safety_controls import ILMAR_REPOSITORY as ILMAR_PROTECTED_PATHS
 from ilmar.domain.safety_controls import safety_controls
 from ilmar.domain.verification import (
     DEFAULT_CHECK_INFLUENCING_PATHS,
@@ -115,7 +116,8 @@ class Autonomy:
     ``manual`` (the default) is ``ilmar run --once`` only. ``supervised`` is
     Mode 1. Asking for it is one of three opt-ins: the loop (#91) also needs an
     unrevoked gate record and the fail-closed start checks, and stays disabled
-    until all hold. ``autonomous`` and ``self-hosting`` are refused here.
+    until all hold. ``autonomous`` is Mode 2 (ADR-0050): the same rules and more,
+    and a gate record of its own. ``self-hosting`` is refused here.
     """
 
     mode: str = "manual"
@@ -131,11 +133,16 @@ class Autonomy:
 class Supervisor:
     """``[supervisor]`` (ADR-0043): restarts by an outside supervisor (systemd).
 
-    Off by default, and it cannot be turned on yet: supervisor restarts belong
-    to Mode 2, which needs its own gate (#96). The limits may only be made
-    stricter than these defaults; loosening one needs a new ADR."""
+    Off by default. It can be turned on in ``autonomous`` mode, which requires it
+    and needs its own gate (ADR-0050), and for a Gate 2 rehearsal. The
+    limits may only be made stricter than these defaults; loosening one needs a
+    new ADR."""
 
     enabled: bool = False
+    rehearsal: bool = False
+    """ADR-0046 §3: this configuration is for a Gate 2 rehearsal. It lets
+    ``enabled`` and the gateway route load in ``supervised`` mode, and then only
+    ``ilmar run --loop --trial``, with a rehearsal in force, does any work."""
     min_interval_seconds: float = 60.0
     backoff_max_seconds: float = 3600.0
     cooldown_seconds: float = 21600.0
@@ -143,14 +150,16 @@ class Supervisor:
     per_day: int = 20
 
 
-SUPERVISOR_MODES: tuple[str, ...] = ()
-"""Operating modes in which ``[supervisor] enabled = true`` is allowed: none
-until a Mode 2 mode and its gate exist (ADR-0043 §3)."""
+SUPERVISOR_MODES: tuple[str, ...] = ("autonomous",)
+"""Operating modes in which ``[supervisor] enabled = true`` is allowed (ADR-0043
+§3, ADR-0050 §1)."""
 
-MODES = ("manual", "supervised")
-LATER_MODES = ("autonomous", "self-hosting")
+MODES = ("manual", "supervised", "autonomous")
+LOOP_MODES = ("supervised", "autonomous")
+"""Modes in which ``ilmar run --loop`` may run, each with its gate record."""
+LATER_MODES = ("self-hosting",)
 ILMAR_REPOSITORY = "obtuse8053/ilmar"
-"""Ilmar's own repository: never a Mode 1 target (ADR-0030 §5)."""
+"""Ilmar's own repository. As a target it has its own conditions (ADR-0054 §4)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -243,15 +252,33 @@ def parse_config(
         base_dir=base_dir,
         source=source,
     )
-    if config.autonomy.mode == "supervised":
-        self_target = _table(data, "verification", "[verification]").get("self_repository")
-        _check_supervised(config, self_target=self_target is True)
-    if config.supervisor.enabled and config.autonomy.mode not in SUPERVISOR_MODES:
+    _check_mode(config)
+    if targets_ilmar(config):
+        _check_own_repository(config)
+    return config
+
+
+def _check_mode(config: IlmarConfig) -> None:
+    """What each operating mode needs, and which modes the supervisor may run in."""
+    if config.autonomy.mode in LOOP_MODES:
+        _check_supervised(config)
+    if config.autonomy.mode == "autonomous":
+        _check_autonomous(config)
+    if config.supervisor.rehearsal and config.autonomy.mode != "supervised":
+        raise ConfigError(
+            f"[supervisor] rehearsal = true is not available in mode {config.autonomy.mode!r}: "
+            'a Gate 2 rehearsal runs under every rule of "supervised" (ADR-0046)'
+        )
+    if (
+        config.supervisor.enabled
+        and not config.supervisor.rehearsal
+        and config.autonomy.mode not in SUPERVISOR_MODES
+    ):
         raise ConfigError(
             f"[supervisor] enabled = true is not available in mode {config.autonomy.mode!r}: "
-            "supervisor restarts need Mode 2 and its gate (ADR-0043)"
+            "supervisor restarts need Mode 2 and its gate (ADR-0043), or a Gate 2 rehearsal "
+            "(ADR-0046)"
         )
-    return config
 
 
 SECRET_SOURCES = ("environment", "systemd-credentials")
@@ -277,24 +304,39 @@ _SUPERVISOR_FLOORS: dict[str, tuple[float, float]] = {
 
 def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
     """ADR-0043 §2: every limit may only be stricter than its default."""
-    _reject_unknown(raw, {"enabled", *_SUPERVISOR_FLOORS}, "[supervisor]")
+    _reject_unknown(raw, {"enabled", "rehearsal", *_SUPERVISOR_FLOORS}, "[supervisor]")
     enabled = raw.get("enabled", False)
     if not isinstance(enabled, bool):
         raise ConfigError("[supervisor] enabled must be true or false")
+    rehearsal = raw.get("rehearsal", False)
+    if not isinstance(rehearsal, bool):
+        raise ConfigError("[supervisor] rehearsal must be true or false")
     defaults = Supervisor()
     values: dict[str, float | int] = {}
-    for key, (low, high) in _SUPERVISOR_FLOORS.items():
-        value = raw.get(key, getattr(defaults, key))
-        integral = key.startswith("per_")
-        if isinstance(value, bool) or not isinstance(value, int if integral else (int, float)):
-            kind = "an integer" if integral else "a number of seconds"
-            raise ConfigError(f"[supervisor] {key} must be {kind}")
-        if not low <= value <= high or (isinstance(value, float) and not math.isfinite(value)):
-            raise ConfigError(
-                f"[supervisor] {key} must be between {low:g} and {high:g} "
-                "(only stricter than the default; ADR-0043)"
-            )
-        values[key] = value if integral else float(value)
+    for key in _SUPERVISOR_FLOORS:
+        values[key] = _supervisor_limit(raw, key, getattr(defaults, key))
+    _check_supervisor_limits(values, defaults)
+    return Supervisor(enabled=enabled, rehearsal=rehearsal, **values)  # type: ignore[arg-type]
+
+
+def _supervisor_limit(raw: Mapping[str, Any], key: str, default: float | int) -> float | int:
+    """Reads one limit and checks its type and its allowed range."""
+    low, high = _SUPERVISOR_FLOORS[key]
+    value = raw.get(key, default)
+    integral = key.startswith("per_")
+    if isinstance(value, bool) or not isinstance(value, int if integral else (int, float)):
+        kind = "an integer" if integral else "a number of seconds"
+        raise ConfigError(f"[supervisor] {key} must be {kind}")
+    if not low <= value <= high or (isinstance(value, float) and not math.isfinite(value)):
+        raise ConfigError(
+            f"[supervisor] {key} must be between {low:g} and {high:g} "
+            "(only stricter than the default; ADR-0043)"
+        )
+    return value if integral else float(value)
+
+
+def _check_supervisor_limits(values: Mapping[str, float | int], defaults: Supervisor) -> None:
+    """Compares the limits with each other and with their defaults (ADR-0043 §2)."""
     if values["backoff_max_seconds"] < values["min_interval_seconds"]:
         raise ConfigError("[supervisor] backoff_max_seconds must be at least min_interval_seconds")
     if values["backoff_max_seconds"] < defaults.backoff_max_seconds:
@@ -308,7 +350,6 @@ def _parse_supervisor(raw: Mapping[str, Any]) -> Supervisor:
             "[supervisor] cooldown_seconds must be at least backoff_max_seconds and its "
             f"default of {defaults.cooldown_seconds:g} (only stricter; ADR-0043)"
         )
-    return Supervisor(enabled=enabled, **values)  # type: ignore[arg-type]
 
 
 def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:
@@ -336,11 +377,10 @@ def _parse_autonomy(raw: Mapping[str, Any]) -> Autonomy:
     return Autonomy(mode=mode, poll_interval_seconds=float(interval), repository_id=repository_id)
 
 
-def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
-    """Mode 1's own rules, refused here so they never reach a running loop."""
-    where = '[autonomy] mode = "supervised"'
-    if config.autonomy.repository_id == ILMAR_REPOSITORY_ID:
-        raise ConfigError(f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5)")
+def _check_supervised(config: IlmarConfig) -> None:
+    """Mode 1's own rules, which Mode 2 keeps, refused here so they never reach a
+    running loop."""
+    where = f'[autonomy] mode = "{config.autonomy.mode}"'
     if config.autonomy.repository_id is None:
         raise ConfigError(
             f"{where} needs [autonomy] repository_id: the approved target's immutable "
@@ -359,14 +399,52 @@ def _check_supervised(config: IlmarConfig, *, self_target: bool) -> None:
             f"{where} needs [adapters.agent_runner] expected_version as an exact x.y.z "
             "(ADR-0035): the gate evidence is for one pinned version"
         )
-    repositories = {
-        str(adapter.options.get("repository", "")).lower() for adapter in config.adapters.values()
-    }
-    if self_target or ILMAR_REPOSITORY in repositories:
+
+
+def _repositories(config: IlmarConfig) -> set[str]:
+    return {str(a.options.get("repository", "")).lower() for a in config.adapters.values()}
+
+
+def targets_ilmar(config: IlmarConfig) -> bool:
+    """Whether the target is Ilmar's own repository, by its ID or its name."""
+    by_id = config.autonomy.repository_id == ILMAR_REPOSITORY_ID
+    return by_id or ILMAR_REPOSITORY in _repositories(config)
+
+
+def _check_own_repository(config: IlmarConfig) -> None:
+    """ADR-0054 §4, in every mode. The gateway is checked with the adapters (``registry``),
+    and forks of Ilmar are refused live, by the loop."""
+    where = "Ilmar's own repository as the target"
+    if config.autonomy.mode == "supervised":
+        raise ConfigError(f'[autonomy] mode = "supervised" refuses {where} (ADR-0054)')
+    if _repositories(config) - {"", ILMAR_REPOSITORY} or (
+        config.autonomy.repository_id not in {None, ILMAR_REPOSITORY_ID}
+    ):
+        raise ConfigError(f"{where}: [autonomy] repository_id and the adapters name another one")
+    policy = config.verification
+    if policy is None or not set(ILMAR_PROTECTED_PATHS) <= set(policy.protected_paths):
+        raise ConfigError(f"{where} needs [verification] self_repository = true (ADR-0054)")
+    tasks = config.adapters.get("task_provider")
+    if tasks is None or not tasks.options.get("task_authors"):
         raise ConfigError(
-            f"{where} refuses Ilmar's own repository as the target (ADR-0030 §5): "
-            "Mode 1 uses a dedicated test repository"
+            f"{where} needs [adapters.task_provider] task_authors: anyone can open an issue "
+            "there, and change its text after it was labelled (ADR-0054)"
         )
+
+
+def _check_autonomous(config: IlmarConfig) -> None:
+    """ADR-0050 §1: what unattended operation needs on top of Mode 1's rules. The
+    gateway and its network are checked with the adapters (``registry``)."""
+    where = '[autonomy] mode = "autonomous"'
+    if not config.supervisor.enabled:
+        raise ConfigError(f"{where} needs [supervisor] enabled = true (ADR-0050)")
+    if config.credentials_from != "systemd-credentials":
+        raise ConfigError(
+            f'{where} needs [secrets] source = "systemd-credentials": nobody is there to '
+            "enter a key (ADR-0050)"
+        )
+    if config.verification is None or not any(c.required for c in config.verification.commands):
+        raise ConfigError(f"{where} needs at least one required [[verification.commands]] check")
 
 
 _BUDGET_KEYS = (
@@ -454,36 +532,75 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
     commands_raw = raw.get("commands", [])
     if not isinstance(commands_raw, list) or not commands_raw:
         raise ConfigError(f"{where} needs at least one [[verification.commands]] table")
-    commands = []
+    commands: list[VerificationCommand] = []
     for index, entry in enumerate(commands_raw):
-        at = f"[[verification.commands]] #{index + 1}"
-        if not isinstance(entry, Mapping):
-            raise ConfigError(f"{at} must be a table")
-        _reject_unknown(entry, {"name", "argv", "timeout_seconds", "required", "job"}, at)
-        argv = entry.get("argv")
-        if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
-            raise ConfigError(f"{at} argv must be a list of strings")
-        timeout = entry.get("timeout_seconds", 600)
-        required = entry.get("required", True)
-        if isinstance(timeout, bool) or not isinstance(timeout, int | float):
-            raise ConfigError(f"{at} timeout_seconds must be a number")
-        if not isinstance(required, bool):
-            raise ConfigError(f"{at} required must be true or false")
-        try:
-            commands.append(
-                VerificationCommand(
-                    str(entry.get("name", "")),
-                    tuple(argv),
-                    float(timeout),
-                    required,
-                    str(entry.get("job", DEFAULT_JOB)),
-                )
-            )
-        except ValueError as exc:
-            raise ConfigError(f"{at}: {exc}") from None
+        commands.append(
+            _parse_verification_command(entry, f"[[verification.commands]] #{index + 1}")
+        )
     self_repository = raw.get("self_repository", False)
     if not isinstance(self_repository, bool):
         raise ConfigError(f"{where} self_repository must be true or false")
+    limits = _resource_limits(raw)
+    try:
+        return VerificationPolicy(
+            image=image,
+            commands=tuple(commands),
+            protected_paths=DEFAULT_PROTECTED_PATHS
+            + (ILMAR_PROTECTED_PATHS if self_repository else ())
+            + _patterns(raw, "extra_protected_paths"),
+            check_influencing_paths=DEFAULT_CHECK_INFLUENCING_PATHS
+            + _patterns(raw, "extra_check_influencing_paths"),
+            ci_config_paths=DEFAULT_CI_CONFIG_PATHS + _patterns(raw, "extra_ci_config_paths"),
+            limits=ResourceLimits(**limits),
+            safety_controls=safety_controls(_patterns(raw, "extra_safety_controls")),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"{where}: {exc}") from None
+
+
+def _parse_verification_command(entry: Any, at: str) -> VerificationCommand:
+    """Reads one ``[[verification.commands]]`` table; ``at`` names it in messages."""
+    if not isinstance(entry, Mapping):
+        raise ConfigError(f"{at} must be a table")
+    _reject_unknown(entry, {"name", "argv", "timeout_seconds", "required", "job"}, at)
+    argv = _command_argv(entry, at)
+    timeout = _command_timeout(entry, at)
+    required = _command_required(entry, at)
+    try:
+        return VerificationCommand(
+            str(entry.get("name", "")),
+            argv,
+            timeout,
+            required,
+            str(entry.get("job", DEFAULT_JOB)),
+        )
+    except ValueError as exc:
+        raise ConfigError(f"{at}: {exc}") from None
+
+
+def _command_argv(entry: Mapping[str, Any], at: str) -> tuple[str, ...]:
+    argv = entry.get("argv")
+    if not isinstance(argv, list) or not all(isinstance(a, str) for a in argv):
+        raise ConfigError(f"{at} argv must be a list of strings")
+    return tuple(argv)
+
+
+def _command_timeout(entry: Mapping[str, Any], at: str) -> float:
+    timeout = entry.get("timeout_seconds", 600)
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float):
+        raise ConfigError(f"{at} timeout_seconds must be a number")
+    return float(timeout)
+
+
+def _command_required(entry: Mapping[str, Any], at: str) -> bool:
+    required = entry.get("required", True)
+    if not isinstance(required, bool):
+        raise ConfigError(f"{at} required must be true or false")
+    return required
+
+
+def _resource_limits(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Reads the optional container limits that were set; ``ResourceLimits`` checks their sign."""
     limits: dict[str, Any] = {}
     for key in ("memory_mb", "max_processes"):
         if key in raw:
@@ -491,24 +608,9 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
     if "cpus" in raw:
         cpus = raw["cpus"]
         if isinstance(cpus, bool) or not isinstance(cpus, int | float) or cpus <= 0:
-            raise ConfigError(f"{where} cpus must be a positive number")
+            raise ConfigError("[verification] cpus must be a positive number")
         limits["cpus"] = float(cpus)
-    try:
-        return VerificationPolicy(
-            image=image,
-            commands=tuple(commands),
-            protected_paths=DEFAULT_PROTECTED_PATHS + _patterns(raw, "extra_protected_paths"),
-            check_influencing_paths=DEFAULT_CHECK_INFLUENCING_PATHS
-            + _patterns(raw, "extra_check_influencing_paths"),
-            ci_config_paths=DEFAULT_CI_CONFIG_PATHS + _patterns(raw, "extra_ci_config_paths"),
-            limits=ResourceLimits(**limits),
-            safety_controls=safety_controls(
-                self_repository=self_repository,
-                extra=_patterns(raw, "extra_safety_controls"),
-            ),
-        )
-    except ValueError as exc:
-        raise ConfigError(f"{where}: {exc}") from None
+    return limits
 
 
 def _patterns(raw: Mapping[str, Any], key: str) -> tuple[str, ...]:

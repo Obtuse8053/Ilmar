@@ -48,6 +48,7 @@ from ilmar.domain.budget import (
     BudgetTotals,
     Charge,
     ChargeKind,
+    FinalCost,
     Suspension,
     SuspensionReason,
     utc_day,
@@ -68,6 +69,8 @@ from ilmar.domain.gates import (
     GateEvidence,
     GateRecord,
     GateRecorded,
+    GateReviewed,
+    GateRevoked,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -94,10 +97,11 @@ from ilmar.ports.execution_store import (
     check_commit,
     check_create,
     check_fence,
+    check_final_costs,
     check_trial,
 )
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 12
 """The version this code writes. A database is at it once it has been claimed."""
 NEW_DATABASE_VERSION = 3
 """A brand-new database is created at this version: no events yet, since the
@@ -469,15 +473,92 @@ WHEN OLD.revoked_at IS NOT NULL
   OR NEW.revoked_at IS NULL
 BEGIN SELECT RAISE(ABORT, 'a trial authorization is only ever revoked, once'); END;
 """,
+    # ADR-0050: a gate for ``autonomous``, and the reviews that keep it valid. The
+    # record table is rebuilt with a wider check; its rows are unchanged, so no event.
+    10: """
+DROP TRIGGER gate_record_cannot_be_removed;
+DROP TRIGGER gate_record_only_revoked_once;
+DROP INDEX gate_record_one_active_per_mode;
+ALTER TABLE gate_record RENAME TO gate_record_before;
+
+CREATE TABLE gate_record (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    mode         TEXT NOT NULL CHECK (mode IN ('supervised', 'autonomous')),
+    evidence     TEXT NOT NULL,
+    recorded_at  TEXT NOT NULL,
+    recorded_by  TEXT NOT NULL,
+    revoked_at   TEXT,
+    revoked_by   TEXT,
+    CHECK ((revoked_at IS NULL) = (revoked_by IS NULL))
+) STRICT;
+
+INSERT INTO gate_record (seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by)
+    SELECT seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by
+    FROM gate_record_before ORDER BY seq;
+
+DROP TABLE gate_record_before;
+
+
+CREATE UNIQUE INDEX gate_record_one_active_per_mode
+    ON gate_record (mode) WHERE revoked_at IS NULL;
+
+CREATE TRIGGER gate_record_cannot_be_removed BEFORE DELETE ON gate_record
+BEGIN SELECT RAISE(ABORT, 'gate records cannot be removed'); END;
+CREATE TRIGGER gate_record_only_revoked_once BEFORE UPDATE ON gate_record
+WHEN OLD.revoked_at IS NOT NULL
+  OR NEW.seq IS NOT OLD.seq OR NEW.mode IS NOT OLD.mode
+  OR NEW.evidence IS NOT OLD.evidence OR NEW.recorded_at IS NOT OLD.recorded_at
+  OR NEW.recorded_by IS NOT OLD.recorded_by OR NEW.revoked_at IS NULL
+BEGIN SELECT RAISE(ABORT, 'a gate record is only ever revoked, once'); END;
+
+CREATE TABLE gate_review (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    gate_seq     INTEGER NOT NULL REFERENCES gate_record (seq),
+    reviewed_at  TEXT NOT NULL,
+    reviewed_by  TEXT NOT NULL
+) STRICT;
+
+CREATE TRIGGER gate_review_cannot_be_removed BEFORE DELETE ON gate_review
+BEGIN SELECT RAISE(ABORT, 'gate reviews cannot be removed'); END;
+CREATE TRIGGER gate_review_cannot_change BEFORE UPDATE ON gate_review
+BEGIN SELECT RAISE(ABORT, 'gate reviews cannot change'); END;
+""",
+    # ADR-0029 amendment (2026-12-31) and #288: an attempt's final cost, written
+    # once when it ends. Attempts that have ended keep what was already charged.
+    11: """
+CREATE TABLE spending_ledger (
+    seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+    execution_id  TEXT NOT NULL REFERENCES executions (id),
+    attempt       INTEGER NOT NULL CHECK (attempt >= 1),
+    amount_micros INTEGER NOT NULL CHECK (amount_micros >= 0),
+    at            TEXT NOT NULL,
+    UNIQUE (execution_id, attempt)
+) STRICT;
+
+CREATE TRIGGER spending_ledger_cannot_be_removed BEFORE DELETE ON spending_ledger
+BEGIN SELECT RAISE(ABORT, 'final costs cannot be removed'); END;
+CREATE TRIGGER spending_ledger_cannot_change BEFORE UPDATE ON spending_ledger
+BEGIN SELECT RAISE(ABORT, 'final costs cannot change'); END;
+
+INSERT INTO spending_ledger (execution_id, attempt, amount_micros, at)
+    SELECT b.execution_id, b.attempt, SUM(b.amount_micros), MAX(b.at)
+    FROM budget_ledger b JOIN executions e ON e.id = b.execution_id
+    WHERE e.is_terminal = 1 OR b.attempt < e.attempt
+    GROUP BY b.execution_id, b.attempt ORDER BY MIN(b.seq);
+""",
 }
 
 GATE_SCHEMA_VERSION = 9
 """The first version with ``gate_record`` (#91, ADR-0040)."""
+REVIEW_SCHEMA_VERSION = 11
+"""The first version with ``gate_review`` (#96, ADR-0050)."""
 TRIAL_SCHEMA_VERSION = 10
 """The first version with ``trial_authorization`` (#93, ADR-0041)."""
 
 BUDGET_SCHEMA_VERSION = 8
 """The first version with ``budget_ledger`` and ``suspension`` (#18)."""
+SPENDING_SCHEMA_VERSION = 12
+"""The first version with ``spending_ledger``, the final costs (#288)."""
 
 _BASE_COLUMNS = (
     "id, task_provider, task_key, state, attempt, version, created_at, updated_at, "
@@ -625,6 +706,10 @@ class SQLiteExecutionStore:
             )
             for e, a, k, m, at in rows
         )
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        with self._reading(any_version=True) as conn:
+            return _final_cost(conn, execution_id, attempt)
 
     def list_in_states(self, states: Collection[ExecutionState]) -> Sequence[Execution]:
         values = sorted({state.value for state in states})
@@ -775,14 +860,17 @@ class SQLiteExecutionStore:
             check_trial(
                 changes,
                 trial=lambda seq: next((t for t in _trial_records(conn) if t.seq == seq), None),
+                gates=lambda: _gate_records(conn),
                 created_since=lambda at: _integer(conn.execute(
                     "SELECT COUNT(*) FROM executions WHERE created_at >= ?", (_encode_time(at),)
                 ).fetchone()[0]),
-                charged_since=lambda at: _integer(conn.execute(
-                    "SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE at >= ?",
-                    (_encode_time(at),),
-                ).fetchone()[0]),
+                charged_since=lambda at: _charged_since(conn, at),
             )  # fmt: skip
+            check_final_costs(
+                changes,
+                reserved=lambda e, a: _reserved(conn, e, a),
+                final_cost=lambda e, a: _final_cost(conn, e, a),
+            )
             # Derived and paired against the stored rows, before any is written.
             events = event_log.commit_events(
                 fence,
@@ -1075,6 +1163,21 @@ def _event_rows(
         raise ValueError("limit must not be negative")
     if limit == 0 or not _has_events(conn):
         return []
+    built = _event_query(after_seq, limit, execution_id, types, instance_scoped)
+    if built is None:  # no event type can match
+        return []
+    query, values = built
+    return _decode_event_rows(conn, query, values)
+
+
+def _event_query(
+    after_seq: int,
+    limit: int | None,
+    execution_id: str | None,
+    types: Collection[EventType] | None,
+    instance_scoped: bool,
+) -> tuple[str, list[object]] | None:
+    """The SQL and its values for the event filters, or None when no type can match."""
     query = "SELECT seq, line FROM events WHERE seq > ?"
     values: list[object] = [after_seq]
     if execution_id is not None:  # the events_by_execution index
@@ -1085,14 +1188,18 @@ def _event_rows(
     if types is not None:
         wanted = sorted({t.value for t in types})
         if not wanted:
-            return []
+            return None
         query += f" AND type IN ({', '.join('?' * len(wanted))})"
         values.extend(wanted)
     query += " ORDER BY seq"
     if limit is not None:
         query += " LIMIT ?"
         values.append(limit)
-    found = []
+    return query, values
+
+
+def _decode_event_rows(conn: sqlite3.Connection, query: str, values: list[object]) -> list[Event]:
+    found: list[Event] = []
     for seq, line in conn.execute(query, values).fetchall():
         event = Event.from_json(_text(line))
         if event.seq != seq:
@@ -1533,15 +1640,26 @@ def _gate_records(conn: sqlite3.Connection) -> tuple[GateRecord, ...]:
         "SELECT seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by "
         "FROM gate_record ORDER BY seq"
     ).fetchall()
+    reviews: dict[int, tuple[object, object]] = {}
+    if _version(conn) >= REVIEW_SCHEMA_VERSION:
+        reviews = {
+            _integer(gate): (at, by)
+            for gate, at, by in conn.execute(
+                "SELECT gate_seq, reviewed_at, reviewed_by FROM gate_review ORDER BY seq"
+            )
+        }  # the latest review of each record
     records = []
     for seq, mode, evidence, recorded_at, recorded_by, revoked_at, revoked_by in rows:
         stated = GateEvidence.from_json(_text(evidence))
         if stated.mode != _text(mode):
             raise LedgerIntegrityError(f"gate record {seq} was altered")
+        reviewed_at, reviewed_by = reviews.get(_integer(seq), (None, None))
         records.append(GateRecord(
             _integer(seq), stated, _decode_time(_text(recorded_at)), _text(recorded_by),
             None if revoked_at is None else _decode_time(_text(revoked_at)),
             None if revoked_by is None else _text(revoked_by),
+            None if reviewed_at is None else _decode_time(_text(reviewed_at)),
+            None if reviewed_by is None else _text(reviewed_by),
         ))  # fmt: skip
     return tuple(records)
 
@@ -1583,28 +1701,50 @@ def _write_gate(conn: sqlite3.Connection, changes: Commit, context: EventContext
         raise LedgerIntegrityError("this store cannot hold gate records yet")
     who = context.actor.ref or ""
     if isinstance(gate, TrialAuthorized | TrialRevoked):
-        if _version(conn) < TRIAL_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
-            raise LedgerIntegrityError("this store cannot hold trial authorizations yet")
-        if isinstance(gate, TrialAuthorized):
-            conn.execute(
-                "INSERT INTO trial_authorization (terms, authorized_at, authorized_by) "
-                "VALUES (?, ?, ?)",
-                (gate.terms.to_json(), _encode_time(gate.at), who),
-            )
-            return
+        _write_trial(conn, gate, who)
+    elif isinstance(gate, GateRecorded):
+        _record_gate(conn, gate, who)
+    elif isinstance(gate, GateReviewed):
+        _review_gate(conn, gate, who)
+    else:
+        _revoke_gate(conn, gate, who)
+
+
+def _write_trial(conn: sqlite3.Connection, gate: TrialAuthorized | TrialRevoked, who: str) -> None:
+    if _version(conn) < TRIAL_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store cannot hold trial authorizations yet")
+    if isinstance(gate, TrialAuthorized):
         conn.execute(
-            "UPDATE trial_authorization SET revoked_at = ?, revoked_by = ? "
-            "WHERE seq = (SELECT MAX(seq) FROM trial_authorization WHERE revoked_at IS NULL)",
-            (_encode_time(gate.at), who),
+            "INSERT INTO trial_authorization (terms, authorized_at, authorized_by) "
+            "VALUES (?, ?, ?)",
+            (gate.terms.to_json(), _encode_time(gate.at), who),
         )
         return
-    if isinstance(gate, GateRecorded):
-        conn.execute(
-            "INSERT INTO gate_record (mode, evidence, recorded_at, recorded_by) "
-            "VALUES (?, ?, ?, ?)",
-            (gate.evidence.mode, gate.evidence.to_json(), _encode_time(gate.at), who),
-        )
-        return
+    conn.execute(
+        "UPDATE trial_authorization SET revoked_at = ?, revoked_by = ? "
+        "WHERE seq = (SELECT MAX(seq) FROM trial_authorization WHERE revoked_at IS NULL)",
+        (_encode_time(gate.at), who),
+    )
+
+
+def _record_gate(conn: sqlite3.Connection, gate: GateRecorded, who: str) -> None:
+    conn.execute(
+        "INSERT INTO gate_record (mode, evidence, recorded_at, recorded_by) VALUES (?, ?, ?, ?)",
+        (gate.evidence.mode, gate.evidence.to_json(), _encode_time(gate.at), who),
+    )
+
+
+def _review_gate(conn: sqlite3.Connection, gate: GateReviewed, who: str) -> None:
+    if _version(conn) < REVIEW_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store cannot hold gate reviews yet")
+    conn.execute(
+        "INSERT INTO gate_review (gate_seq, reviewed_at, reviewed_by) "
+        "SELECT seq, ?, ? FROM gate_record WHERE mode = ? AND revoked_at IS NULL",
+        (_encode_time(gate.at), who, gate.mode),
+    )
+
+
+def _revoke_gate(conn: sqlite3.Connection, gate: GateRevoked, who: str) -> None:
     conn.execute(
         "UPDATE gate_record SET revoked_at = ?, revoked_by = ? "
         "WHERE mode = ? AND revoked_at IS NULL",
@@ -1628,15 +1768,107 @@ def _suspension(conn: sqlite3.Connection) -> Suspension | None:
 def _budget_totals(conn: sqlite3.Connection, at: datetime) -> BudgetTotals:
     if _version(conn) < BUDGET_SCHEMA_VERSION:
         return BudgetTotals()
-    day, month = conn.execute(
-        "SELECT (SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE day = ?), "
-        "(SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE month = ?)",
-        (utc_day(at), utc_month(at)),
+    day, month = utc_day(at), utc_month(at)
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # no final costs yet: charges only
+        charged = conn.execute(
+            "SELECT (SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE day = ?), "
+            "(SELECT COALESCE(SUM(amount_micros), 0) FROM budget_ledger WHERE month = ?)",
+            (day, month),
+        ).fetchone()
+        return BudgetTotals(_integer(charged[0]), _integer(charged[1]))
+    day_spent, day_open = _spent_and_open(conn, "day", day)
+    month_spent, month_open = _spent_and_open(conn, "month", month)
+    return BudgetTotals(day_spent + day_open, month_spent + month_open, day_spent, month_spent)
+
+
+_SPENT_AND_OPEN_SQL = {
+    # ``spent``: final costs of the attempts whose reservation is in the period.
+    # ``open``: charges in the period whose attempt has no final cost yet.
+    "day": (
+        "SELECT (SELECT COALESCE(SUM(f.amount_micros), 0) FROM spending_ledger AS f "
+        "JOIN budget_ledger AS r ON r.execution_id = f.execution_id AND r.attempt = f.attempt "
+        "AND r.kind = ? WHERE r.day = ?), "
+        "(SELECT COALESCE(SUM(c.amount_micros), 0) FROM budget_ledger AS c WHERE c.day = ? "
+        "AND NOT EXISTS (SELECT 1 FROM spending_ledger AS f "
+        "WHERE f.execution_id = c.execution_id AND f.attempt = c.attempt))"
+    ),
+    "month": (
+        "SELECT (SELECT COALESCE(SUM(f.amount_micros), 0) FROM spending_ledger AS f "
+        "JOIN budget_ledger AS r ON r.execution_id = f.execution_id AND r.attempt = f.attempt "
+        "AND r.kind = ? WHERE r.month = ?), "
+        "(SELECT COALESCE(SUM(c.amount_micros), 0) FROM budget_ledger AS c WHERE c.month = ? "
+        "AND NOT EXISTS (SELECT 1 FROM spending_ledger AS f "
+        "WHERE f.execution_id = c.execution_id AND f.attempt = c.attempt))"
+    ),
+}
+
+
+def _spent_and_open(conn: sqlite3.Connection, column: str, period: str) -> tuple[int, int]:
+    """Final costs of the attempts whose reservation is in ``period``, and the charges in
+    ``period`` whose attempt has no final cost yet (ADR-0029 amendment). ``column`` is
+    ``day`` or ``month``."""
+    spent, open_ = conn.execute(
+        _SPENT_AND_OPEN_SQL[column],
+        (ChargeKind.RESERVATION.value, period, period),
     ).fetchone()
-    return BudgetTotals(_integer(day), _integer(month))
+    return _integer(spent), _integer(open_)
+
+
+def _charged_since(conn: sqlite3.Connection, at: datetime) -> int:
+    """Charges since ``at``, where an attempt that has a final cost counts with the higher
+    of those charges and the final cost (ADR-0029 amendment: the cap stays careful)."""
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store predates final costs; claim it to migrate")
+    total = conn.execute(
+        "SELECT COALESCE(SUM(CASE WHEN f.amount_micros IS NOT NULL "
+        "AND f.amount_micros > s.charged THEN f.amount_micros ELSE s.charged END), 0) "
+        "FROM (SELECT execution_id, attempt, SUM(amount_micros) AS charged "
+        "FROM budget_ledger WHERE at >= ? GROUP BY execution_id, attempt) AS s "
+        "LEFT JOIN spending_ledger AS f "
+        "ON f.execution_id = s.execution_id AND f.attempt = s.attempt",
+        (_encode_time(at),),
+    ).fetchone()[0]
+    return _integer(total)
+
+
+def _reserved(conn: sqlite3.Connection, execution_id: str, attempt: int) -> bool:
+    if _version(conn) < BUDGET_SCHEMA_VERSION:
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM budget_ledger WHERE execution_id = ? AND attempt = ? AND kind = ?",
+        (execution_id, attempt, ChargeKind.RESERVATION.value),
+    ).fetchone()
+    return row is not None
+
+
+def _final_cost(conn: sqlite3.Connection, execution_id: str, attempt: int) -> FinalCost | None:
+    if _version(conn) < SPENDING_SCHEMA_VERSION:
+        return None
+    row = conn.execute(
+        "SELECT amount_micros, at FROM spending_ledger WHERE execution_id = ? AND attempt = ?",
+        (execution_id, attempt),
+    ).fetchone()
+    if row is None:
+        return None
+    amount, at = row
+    return FinalCost(execution_id, attempt, _integer(amount), _decode_time(_text(at)))
+
+
+def _write_final_costs(conn: sqlite3.Connection, costs: Sequence[FinalCost]) -> None:
+    if not costs:
+        return
+    if _version(conn) < SPENDING_SCHEMA_VERSION:  # pragma: no cover - claim migrates first
+        raise LedgerIntegrityError("this store predates final costs; claim it to migrate")
+    for cost in costs:
+        conn.execute(
+            "INSERT INTO spending_ledger (execution_id, attempt, amount_micros, at) "
+            "VALUES (?, ?, ?, ?)",
+            (cost.execution_id, cost.attempt, cost.amount_micros, _encode_time(cost.at)),
+        )
 
 
 def _write_accounting(conn: sqlite3.Connection, changes: Commit) -> None:
+    _write_final_costs(conn, changes.final_costs)
     if not (changes.charges or changes.suspend is not None or changes.resume is not None):
         return
     if _version(conn) < BUDGET_SCHEMA_VERSION:  # pragma: no cover - claim migrates first

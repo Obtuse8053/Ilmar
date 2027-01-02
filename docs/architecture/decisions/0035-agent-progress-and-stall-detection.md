@@ -352,3 +352,42 @@ These are shared by every adapter and tested in the contract suites:
   verified list is then updated through the process of §2.
 - A second agent runner is added. Its progress signal then needs its own
   definition under this port.
+
+## Amendments
+
+### 2026-12-29: a rejected line says why (#232)
+
+Approved by the maintainer on 2026-12-29 (#235).
+
+§4 keeps "a kind and a line number", and §6 lets error texts quote only those.
+That left a rejected run with nothing to act on: the line is gone, so nobody can
+tell what Claude Code sent. A `malformed-event` now also says what is wrong with
+the line, from a fixed set: not UTF-8 JSON, not an object, no type, a subtype
+that is not a string, or an unknown type.
+
+This amends §4 and §6 in one respect: an unknown type is **named** if it is at
+most 40 lower case letters and underscores. That is a piece of the line. The
+pattern admits no digit, hyphen or space, so it cannot carry a key or a
+sentence, and the runner still redacts the text. Nothing else of the line is
+kept or shown.
+
+### 2026-12-29: `tool_progress` is telemetry (#244)
+
+While a tool call takes longer than 30 seconds, the pinned Claude Code 2.1.318
+writes a `tool_progress` event every 30 seconds. It was in no class of §2, so any
+task with one slow command ended as `malformed-event`, without a retry.
+
+1. **The verified list gains `tool_progress`**, with any subtype, before the result
+   only. Every other unknown type is still a violation.
+2. **It is telemetry, not progress.** Claude Code sends it from a timer, also while
+   a command hangs. If it restarted the inactivity timer, a hung command would only
+   end at the hard limit. A single command that takes longer than
+   `stall_timeout_seconds` still ends the run, as §3 says.
+3. **Basis.** §2 asks for a recorded sample from the pinned version and a passing
+   live test. The sample is
+   `tests/fixtures/claude_code_streams/2.1.318-tool-progress.json`. In place of the
+   paid live test, which has no slow command, a test runs the real pinned Claude Code
+   against the stand-in provider with a command of 35 seconds. The provider plays no
+   part in this event.
+
+Approved by the maintainer on 2026-12-30 (#245).

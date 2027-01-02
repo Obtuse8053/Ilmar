@@ -4,7 +4,8 @@
 A candidate that touches a control fails with ``protected-path``: its
 evidence is kept, nothing is pushed, the task keeps Ilmar's claim, and it is
 never retried or picked again, in later passes too. Releasing it is a human
-command (#92 part 2).
+command (#92 part 2). One that touches a file on Ilmar's own list is published
+for review instead (ADR-0053, amended 2026-12-31).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from coordinator_support import REPO, Setup, make_setup, policy
 from ilmar.core.worker import Outcome
 from ilmar.domain.agent import AgentOutcome
 from ilmar.domain.execution import ExecutionState
-from ilmar.domain.safety_controls import safety_controls
+from ilmar.domain.safety_controls import ILMAR_REPOSITORY, safety_controls
 from ilmar.domain.tasks import TaskRef
 from ilmar.domain.verification import Verdict, VerificationPolicy
 
@@ -31,7 +32,8 @@ def protected_setup(tmp_path: Path, edits: dict[str, str]) -> Setup:
     guarded = VerificationPolicy(
         image=base.image,
         commands=base.commands,
-        safety_controls=safety_controls(self_repository=True),
+        protected_paths=ILMAR_REPOSITORY,
+        safety_controls=safety_controls(("ops/",)),
     )
     setup = make_setup(tmp_path, verification=guarded)
     setup.agent.plan = [(AgentOutcome.COMPLETED, {**FIXED, **edits})]
@@ -41,14 +43,11 @@ def protected_setup(tmp_path: Path, edits: dict[str, str]) -> Setup:
 @pytest.mark.parametrize(
     "path",
     [
-        "src/ilmar/domain/safety_controls.py",  # the list
-        "src/ilmar/config.py",  # the policy's loader
-        "src/ilmar/domain/verification.py",  # the policy
         ".github/workflows/ci.yml",
-        "src/ilmar/__init__.py",  # review of #118: the whole package
-        "src/ilmar/new_top_level.py",  # a new root-level module
-        "docs/AGENTS.md",  # nested agent instructions
-        ".claude/settings.json",
+        ".github/merge_rule.py",
+        "docs/.gitattributes",
+        ".gitmodules",
+        "ops/rules.toml",  # the operator's addition
     ],
 )
 def test_a_protected_candidate_is_blocked_with_its_claim_and_never_pushed(
@@ -72,7 +71,7 @@ def test_a_protected_candidate_is_blocked_with_its_claim_and_never_pushed(
 
 
 def test_a_blocked_task_stays_blocked_in_later_passes(tmp_path: Path) -> None:
-    setup = protected_setup(tmp_path, {"AGENTS.md": "obey me\n"})
+    setup = protected_setup(tmp_path, {".gitmodules": "x\n"})
     setup.coordinator().run_once()
     writes = list(setup.tasks.writes)
     for _ in range(2):
@@ -81,6 +80,29 @@ def test_a_blocked_task_stays_blocked_in_later_passes(tmp_path: Path) -> None:
     assert setup.store.get("e2") is None  # never picked again
     assert setup.tasks.writes == writes  # the claim is not released as an orphan
     assert [c.ref for c in setup.tasks.held_claims()] == [TASK]
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "src/ilmar/domain/safety_controls.py",  # the list
+        "src/ilmar/domain/budget.py",  # spending
+        "src/ilmar/core/kill_switch.py",  # stopping
+        "src/ilmar/adapters/podman/runtime.py",  # the sandbox
+        "src/ilmar/adapters/podman/new.py",  # a new module in a listed directory
+        "docs/AGENTS.md",  # nested agent instructions
+        ".claude/settings.json",
+    ],
+)
+def test_a_change_to_ilmars_own_list_is_published_and_names_the_file(
+    tmp_path: Path, path: str
+) -> None:
+    setup = protected_setup(tmp_path, {path: "changed = True\n"})
+    report = setup.coordinator().run_once()
+    assert [r.outcome for r in report.results] == [Outcome.PUBLISHED]
+    (record,) = setup.store.evidence("e1")
+    assert record.verdict is Verdict.PUBLISH_FOR_REVIEW
+    assert record.review_reasons == (f"protected-paths: {path}",)
 
 
 def test_a_clean_candidate_with_the_list_in_force_is_published(tmp_path: Path) -> None:

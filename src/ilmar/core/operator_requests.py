@@ -211,6 +211,38 @@ def _parse(raw: bytes, kind: str) -> tuple[dict[str, str] | None, str | None]:
 # -- submission: the first request of a kind wins ------------------------------------------
 
 
+def _checked_extra(kind: str, trial: int | None, note: str | None) -> dict[str, str]:
+    """The field that only this kind carries, checked before anything is written."""
+    if kind == END_TRIAL:
+        if trial is None or not _TRIAL.match(str(trial)):
+            raise ValueError("an end-trial request names the trial it revokes")
+        return {"trial": str(trial)}
+    if note is None or not note_ok(note):
+        raise ValueError("--note must be printable text of at most 200 characters")
+    return {"note": note}
+
+
+def _encode_entry(fields: dict[str, str]) -> bytes:
+    data = cancel_inbox.encode(fields).encode("utf-8")
+    if len(data) > cancel_inbox.MAX_BYTES:
+        raise ValueError("the request would be larger than 1 KiB")
+    return data
+
+
+def _standing_submission(inbox: int, kind: str, uid: int | None) -> Submission | None:
+    """The answer when the name is already taken: the request that stands, ``None``
+    to try again, or :class:`InvalidEntryError` for an entry that is not a request."""
+    standing = read_request(inbox, kind, uid=uid)
+    if standing.request is not None:
+        return Submission(standing.request, created=False)
+    if standing.empty:
+        return None  # taken and removed meanwhile: try again
+    raise InvalidEntryError(
+        f"the inbox holds an invalid {kind} entry ({standing.problem}); the running "
+        "loop will move it aside"
+    ) from None
+
+
 def submit(
     inbox: int,
     kind: str,
@@ -230,15 +262,7 @@ def submit(
     _check_kind(kind)
     if not cancel_inbox.actor_ok(actor):
         raise ValueError("--as must be a short lower-case label, such as 'alice'")
-    extra: dict[str, str]
-    if kind == END_TRIAL:
-        if trial is None or not _TRIAL.match(str(trial)):
-            raise ValueError("an end-trial request names the trial it revokes")
-        extra = {"trial": str(trial)}
-    else:
-        if note is None or not note_ok(note):
-            raise ValueError("--note must be printable text of at most 200 characters")
-        extra = {"note": note}
+    extra = _checked_extra(kind, trial, note)
     for _ in range(3):
         request_id = new_id()
         fields = {
@@ -248,21 +272,14 @@ def submit(
             "written_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             **extra,
         }
-        data = cancel_inbox.encode(fields).encode("utf-8")
-        if len(data) > cancel_inbox.MAX_BYTES:
-            raise ValueError("the request would be larger than 1 KiB")
+        data = _encode_entry(fields)
         try:
             published = cancel_inbox.publish_entry(inbox, kind, request_id, data)
         except FileExistsError:
-            standing = read_request(inbox, kind, uid=uid)
-            if standing.request is not None:
-                return Submission(standing.request, created=False)
-            if standing.empty:
-                continue  # taken and removed meanwhile: try again
-            raise InvalidEntryError(
-                f"the inbox holds an invalid {kind} entry ({standing.problem}); the running "
-                "loop will move it aside"
-            ) from None
+            answer = _standing_submission(inbox, kind, uid)
+            if answer is not None:
+                return answer
+            continue
         if published is None:
             continue
         mine = _request(kind, fields, published.digest, published.device, published.inode)

@@ -26,6 +26,8 @@
 - Asked for by the maintainer on 2026-11-14 (#111, P5 part 2b): per-attempt
   gateway budgets, durable ledger settlement, crash recovery and
   operator-visible spending events.
+- Amended on 2026-12-26 (#205, approved by the maintainer): §5 names two
+  provider failures whose cost is settled, not uncertain.
 
 ## Context and problem
 
@@ -138,6 +140,25 @@ handed to the sandbox only by the agent-run step (ADR-0037 §1, as proposed).
 Spend is uncertain when the stop cannot be confirmed, the record is
 incomplete, inconsistent, unreadable or already gone, the gateway did not
 trust a usage report, or a request was in flight at close or never settled.
+
+Two provider failures are **not** uncertain (#205). The gateway's record names
+them, and a record that contradicts itself is not trusted:
+
+| `CHARGE` reason | What happened | Charged |
+| --- | --- | --- |
+| `provider_not_connected` | no connection was made, so no request was sent | nothing |
+| `provider_error_<4xx or 5xx>`, or with `_usage_limit` | a complete error response without a usage report | the whole reservation |
+
+The provider does not document whether it bills a request that ends in an
+error. If it does, the reservation is the estimate already charged, and the
+attempt's own reservation in the ledger is never lowered. So these two are
+retried after an outage, or suspend as `provider-unavailable` or
+`provider-cap` (ADR-0029 §5), without a spend review. Asking for one after
+every overloaded answer would end unattended operation at the first short
+outage. The accepted risk: an error billed above its estimate is not noticed
+here. One attempt can hold only the requests then in flight (one, with
+`max_in_flight` 1), and the provider's own cap bounds the total.
+
 Unsettled requests are charged at their reservation, the best estimate
 available (not a bound; see Context). Any other, unexpected error during
 settlement is recorded as uncertain too, and then raised: the execution stops
@@ -181,3 +202,35 @@ the attempt is settled as uncertain.
 - Provider usage reports carry a signed or otherwise verifiable total.
 - ADR-0037 is accepted with a different token hand-over (§4's zero settlement
   rests on it).
+
+## Amendments
+
+### 2026-12-29: a run the runtime ends early keeps its gateway (#231)
+
+Approved by the maintainer on 2026-12-29 (#233).
+
+§4 names the worker's removal paths. It missed one in the runtime: `run` itself
+removes a sandbox whose command timed out, was stopped, stalled or had its
+output rejected (ADR-0014, ADR-0025 §2, ADR-0035). It removed the gateway too,
+so the record was gone before it could be read, and every such run ended as
+`spend-uncertain`.
+
+For a `GATEWAY` sandbox, `run` now removes only the sandbox's own container. The
+gateway and its private network stay until the worker has settled the spend and
+removes them with `remove_owned`. This amends, by addition, the port's rule
+that the whole sandbox goes.
+
+- Nothing of the agent keeps running, and nothing else mounts the workspace, so
+  the purpose of the old rule is kept.
+- The gateway holds the model key a little longer, as it does after a normal
+  run. Its lifetime limit still stops it if the coordinator dies.
+- A request still in flight when the agent goes is settled or left unsettled as
+  §3 and §5 already describe.
+
+### 2026-12-31: a final amount instead of an extra charge (maintainer, #281)
+
+The settlement of §4 writes the attempt's final amount to the spending ledger, instead of
+an `extra` charge beyond the reservation (ADR-0029, amended). The final amount may be below
+the reservation. Option 5 was rejected because it changed the reservation. Here no row
+changes: the final amount is a row of its own, written once. An uncertain cost never counts
+as less than the reservation, and still suspends Ilmar (§5).

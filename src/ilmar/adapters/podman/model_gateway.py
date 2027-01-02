@@ -28,8 +28,10 @@ What it does, for each request from the sandbox:
 * streams the response back unchanged, with an allow-listed set of headers,
   meters the usage it reports, settles the reservation, then closes the
   connection. A report that is missing, incomplete or not understood, an
-  error response, or a provider that could not be reached charges the whole
-  reservation and halts the attempt: nothing more is forwarded.
+  error response, or a connection lost after the request was sent charges the
+  whole reservation and halts the attempt: nothing more is forwarded. A
+  provider that could not be connected to was sent nothing: that halts the
+  attempt too, without a charge.
 
 Everything refused is answered here in the provider's error shape, and
 nothing reaches the provider. The log has one line per request (method, path,
@@ -83,13 +85,25 @@ _CHARGE = re.compile(
     r"CHARGE ticket=(\d{1,12}) charged=(\d{1,16}) reservation=(\d{1,16}) "
     r"overrun=(\d{1,16}) reason=([A-Za-z0-9.:_-]{1,80}) spent=\d{1,16} halted=(true|false)"
 )
+_PROVIDER_ERROR = re.compile(r"provider_error_[45]\d\d(?:_usage_limit)?")
+_NOT_CONNECTED = "provider_not_connected"
+_LIMIT = re.compile(
+    rb"spend(?:ing)?[ _-]?limit|usage[ _-]?limit|workspace[^.\n]{0,40}limit|credit[ _-]?balance"
+    rb"|billing|insufficient[ _-]?(?:credit|funds|quota)|quota[ _-]?exceeded|out of credits",
+    re.IGNORECASE,
+)
+"""A 4xx answer that says this is a spend, usage or billing refusal: the same words
+as ``claude_code.provider_errors``. The agent may ask again and then sees only this
+gateway's own refusal, so that refusal must still say so (#205)."""
 READY = "ilmar-gateway READY"
+_USAGE = re.compile(r"USAGE ticket=\d{1,12} input=(\d{1,16}) estimate=(\d{1,16}) from=(bill|bytes)")
+"""How close an estimate was to the bill (ADR-0051). Not part of the spend record."""
 _CLOSED = re.compile(
     r"CLOSED admitted=(\d{1,12}) settled=(\d{1,12}) charged=(\d{1,16}) open=(\d{1,12})"
 )
 
 
-def parse_spend(lines: list[str]) -> dict[str, Any]:
+def parse_spend(lines: list[str]) -> dict[str, Any]:  # noqa: C901, PLR0915 - older than the size limit
     """What this gateway's own log says an attempt's model requests cost.
 
     Read by the runtime from the sidecar's log (ADR-0039). ``READY``,
@@ -102,6 +116,8 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
     * a ticket is admitted twice, or charged without its admission;
     * a ``CHARGE`` names another reservation than its ``ADMIT``, or its
       overrun is not ``max(0, charged - reservation)``;
+    * a ``CHARGE`` for a provider error is not the whole reservation, one for a
+      provider never connected to is not zero, or either did not halt;
     * a ``CLOSED`` line's totals differ from the lines before it (lines are
       missing), it appears twice, or an ``ADMIT`` follows it.
 
@@ -109,13 +125,16 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
     may be incomplete, and the caller must not take it as the whole cost.
     ``uncertain`` is the first reason the true cost is unknown even so: a
     settlement that was not a trusted report, or a request admitted but never
-    settled. A ``CHARGE`` after ``CLOSED`` (a request that outlasted the drain)
-    still counts."""
+    settled. Two failures are *not* uncertain (ADR-0039 §5): the provider was
+    never connected to, so nothing was sent; or it answered with a complete
+    error, charged at the whole reservation. A ``CHARGE`` after
+    ``CLOSED`` (a request that outlasted the drain) still counts."""
     admitted: dict[int, int] = {}
     charged = overrun = settled = admits = 0
     ready = closed = False
     left_open = 0
     uncertain: str | None = None
+    margins: list[int] = []  # estimate minus billed input, where a bill was used
     for line in lines:
         if line.startswith("ilmar-gateway READY"):
             if line != READY or ready:
@@ -142,8 +161,16 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
             settled += 1
             charged += int(match[2])
             overrun += int(match[4])
-            if match[5] != "reported" and uncertain is None:
+            reason = match[5]
+            if reason == _NOT_CONNECTED or _PROVIDER_ERROR.fullmatch(reason):
+                expected = 0 if reason == _NOT_CONNECTED else line_reserved
+                if line_charged != expected or match[6] != "true":
+                    raise ValueError("a gateway CHARGE line does not fit its reason")
+            elif reason != "reported" and uncertain is None:
                 uncertain = f"a report the gateway did not trust ({match[5]})"
+        elif (usage := _USAGE.fullmatch(line)) is not None:
+            if usage[3] == "bill":
+                margins.append(int(usage[2]) - int(usage[1]))
         elif line.startswith("CLOSED"):
             match = _CLOSED.fullmatch(line)
             if match is None or closed or not ready:
@@ -158,7 +185,8 @@ def parse_spend(lines: list[str]) -> dict[str, Any]:
     return {
         "requests": settled + len(admitted), "charged": charged,
         "unsettled": sum(admitted.values()), "overrun": overrun, "uncertain": uncertain,
-        "closed": closed,
+        "closed": closed, "from_bill": len(margins),
+        "smallest_margin": min(margins, default=None),
     }  # fmt: skip
 
 
@@ -185,6 +213,10 @@ RESPONSE_HEADERS = frozenset(
 RATE_LIMIT_HEADERS = "anthropic-ratelimit-"
 CREDENTIAL_HEADERS = ("x-api-key", "authorization")
 UPSTREAM_TIMEOUT = 600.0
+CONNECT_TIMEOUT = 30.0
+"""For connecting to the provider (each address, and the TLS handshake)."""
+MAX_ERROR_BYTES = 65536
+"""A longer error response is not taken for a plain provider error."""
 CLIENT_TIMEOUT = 60.0
 """How long the sandbox may take to send a request: this long for each read of
 the request line and headers, and this long for the whole body."""
@@ -347,7 +379,7 @@ class Gateway:
                     raise
             return None
 
-    def record_charge(self, ticket: int, charged: int, line: str) -> None:
+    def record_charge(self, charged: int, line: str) -> None:
         """Put a settlement on record. The totals move only once the line is
         written, so ``CLOSED`` never claims a ``CHARGE`` the log does not hold:
         a line that could not be written leaves the request admitted but never
@@ -407,7 +439,7 @@ class _Handler(BaseHTTPRequestHandler):
     server_version = "ilmar-gateway"
     sys_version = ""
 
-    def log_message(self, format: str, *args: object) -> None:
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - the base class's name
         """Replaced by one line per request in ``_finish``."""
 
     def do_GET(self) -> None:
@@ -415,7 +447,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = do_GET  # noqa: N815
 
-    def do_POST(self) -> None:
+    def do_POST(self) -> None:  # noqa: C901, PLR0915 - older than the size limit
         gateway = self.owner
         config = gateway.config
         if not gateway.client_allowed(self.client_address[0]):
@@ -519,7 +551,7 @@ class _Handler(BaseHTTPRequestHandler):
 
     # -- forwarding -------------------------------------------------------------------
 
-    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:
+    def _forward(self, path: str, query: str, admitted: ga.Admitted, ticket: int | None) -> None:  # noqa: C901, PLR0915 - older than the size limit
         upstream = self.owner.config.upstream
         body = admitted.body
         headers = {
@@ -539,14 +571,22 @@ class _Handler(BaseHTTPRequestHandler):
         connection: http.client.HTTPConnection
         if upstream.scheme == "https":
             connection = http.client.HTTPSConnection(
-                upstream.host, upstream.port, timeout=UPSTREAM_TIMEOUT,
+                upstream.host, upstream.port, timeout=CONNECT_TIMEOUT,
                 context=ssl.create_default_context(),
             )  # fmt: skip
         else:
             connection = http.client.HTTPConnection(
-                upstream.host, upstream.port, timeout=UPSTREAM_TIMEOUT
+                upstream.host, upstream.port, timeout=CONNECT_TIMEOUT
             )
         try:
+            try:
+                connection.connect()
+            except OSError:
+                # No connection, or no TLS session: no byte of the request was
+                # sent, so it cost nothing. The attempt still halts.
+                self._settle(ticket, admitted, None, "provider not connected", charged=0)
+                return self._refuse(502, "api_error", "the provider could not be reached")
+            connection.sock.settimeout(UPSTREAM_TIMEOUT)
             try:
                 connection.request("POST", target, body=body, headers=headers)
                 response = connection.getresponse()
@@ -567,18 +607,36 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("connection", "close")
             self.end_headers()
             sent = 0
+            complete = False
+            error = bytearray()
             try:
                 while chunk := response.read1(CHUNK):
                     meter.feed(chunk)
+                    if response.status != 200 and len(error) <= MAX_ERROR_BYTES:
+                        error += chunk
                     self.wfile.write(chunk)
                     self.wfile.flush()
                     sent += len(chunk)
+                # A body shorter than its content-length ends without an exception.
+                complete = response.chunked or response.length == 0
             except (OSError, http.client.HTTPException):
                 self.close_connection = True  # the client sees a cut-off stream
                 meter.reject("stream cut off")
             meter.finish()
-            counting_failed = ticket is None and response.status != 200
-            failure = f"provider status {response.status}" if counting_failed else None
+            failure = None
+            limit = 400 <= response.status <= 499 and _LIMIT.search(error)
+            what = f"{response.status} usage limit" if limit else f"{response.status}"
+            if ticket is None and response.status != 200:
+                failure = f"provider status {what}"
+            elif (
+                400 <= response.status <= 599
+                and complete
+                and len(error) <= MAX_ERROR_BYTES
+                and b'"usage"' not in error
+            ):
+                # The provider said, in full, that it gives no result, and reports no
+                # usage: the whole reservation, and no doubt left (ADR-0039 §5).
+                failure = f"provider error {what}"
             self._settle(ticket, admitted, meter, failure)
             self._finish(response.status, len(body), sent, dropped=admitted.dropped,
                          capped=admitted.capped_from)  # fmt: skip
@@ -592,10 +650,13 @@ class _Handler(BaseHTTPRequestHandler):
         admitted: ga.Admitted,
         meter: ga.UsageMeter | None,
         failure: str | None,
+        *,
+        charged: int | None = None,
     ) -> None:
         """Charge a metered request and log it, once. A counting request is not
         billed; its provider failing, or being unreachable, still halts the
-        attempt. Without a ``meter`` there is no report: the whole reservation."""
+        attempt. Without a ``meter`` there is no report: the whole reservation,
+        or ``charged`` when the caller knows better."""
         gateway = self.owner
         if ticket is None:
             if failure is not None:
@@ -607,15 +668,22 @@ class _Handler(BaseHTTPRequestHandler):
         admission = gateway.admission
         reservation = admitted.reservation
         if failure is not None or meter is None:
-            settled = admission.Settled(reservation, reservation, failure or "no report")
+            cost = reservation if charged is None else charged
+            settled = admission.Settled(cost, reservation, failure or "no report")
         else:
             price = gateway.budget.policy.prices[admitted.model]
             settled = admission.charge(meter, price, reservation)
         gateway.budget.settle(ticket, settled)
         self._charged_in_budget = True
         reason = _REASON.sub("_", settled.reason)[:80]
+        if settled.trusted:  # before the CHARGE, so that it is not after CLOSED
+            gateway.log(
+                f"USAGE ticket={ticket} input={settled.input_tokens} "
+                f"estimate={admitted.input_estimate} "
+                f"from={'bill' if admitted.from_bill else 'bytes'}"
+            )
         gateway.record_charge(
-            ticket, settled.charged,
+            settled.charged,
             f"CHARGE ticket={ticket} charged={settled.charged} reservation={reservation} "
             f"overrun={settled.overrun} reason={reason} "
             f"spent={gateway.budget.spent()} halted={str(gateway.budget.halted).lower()}",
@@ -715,7 +783,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     closer: list[Gateway] = []
     asked = threading.Event()
 
-    def on_close(signum: int, frame: object) -> None:
+    def on_close(_signum: int, _frame: object) -> None:
         asked.set()
         for gateway in closer:
             threading.Thread(target=gateway.close, args=(args.drain_seconds,), daemon=True).start()

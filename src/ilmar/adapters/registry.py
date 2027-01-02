@@ -33,7 +33,7 @@ from typing import Any
 
 from ilmar.adapters.credentials import read_credentials
 from ilmar.adapters.options import Options, Secrets
-from ilmar.config import PORT_NAMES, IlmarConfig
+from ilmar.config import PORT_NAMES, IlmarConfig, targets_ilmar
 from ilmar.core.components import AgentSandbox, Components, Target, close_all
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.naming import safe_identifier
@@ -443,7 +443,7 @@ def _create(port: str, kind: str, step: Plan, secrets: Secrets) -> object:
         return step.create(secrets)
     except ConfigError as error:
         raise ConfigError(secrets.redact(str(error))) from None
-    except Exception as error:  # any adapter error may quote a secret
+    except Exception as error:  # noqa: BLE001 - any adapter error may quote a secret
         # Adapter errors may quote what they were given; a secret never survives,
         # and nothing chained to this error carries the original text.
         detail = secrets.redact(str(error)) or "no detail"
@@ -457,7 +457,7 @@ def _closer(close: Callable[[Any], None], adapter: object, secrets: Secrets) -> 
     def run() -> None:
         try:
             close(adapter)
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - raised again without its secrets
             raise ProviderError(secrets.redact(f"{type(error).__name__}: {error}")) from None
 
     return run
@@ -471,35 +471,47 @@ def _check_port(port: str, kind: str, adapter: object) -> None:
     under the same name and kind, with no extra required parameter.
     """
     protocol = _PORTS[port]
-    problems: list[str] = []
-    for member, declared in vars(protocol).items():
-        if member.startswith("_"):
-            continue
-        if isinstance(declared, property):
-            try:
-                value = getattr(adapter, member)
-            except Exception:  # reported as a problem
-                problems.append(f"{member} is not readable")
-                continue
-            if member == "name" and (not isinstance(value, str) or not value):
-                problems.append("name is not a non-empty string")
-            continue
-        if not callable(declared):
-            continue
-        actual = getattr(adapter, member, None)
-        if actual is None:
-            problems.append(f"{member} is missing")
-        elif not callable(actual):
-            problems.append(f"{member} is not callable")
-        else:
-            problem = _signature_problem(member, declared, actual)
-            if problem:
-                problems.append(problem)
+    problems = _port_problems(protocol, adapter)
     if problems:
         raise ConfigError(
             f"[adapters.{port}] kind '{kind}' built something that is not a "
             f"{protocol.__name__}: {'; '.join(sorted(problems))}"
         )
+
+
+def _port_problems(protocol: type, adapter: object) -> list[str]:
+    problems: list[str] = []
+    for member, declared in vars(protocol).items():
+        if member.startswith("_"):
+            continue
+        if isinstance(declared, property):
+            problem = _property_problem(member, adapter)
+        elif callable(declared):
+            problem = _method_problem(member, declared, adapter)
+        else:
+            continue
+        if problem:
+            problems.append(problem)
+    return problems
+
+
+def _property_problem(member: str, adapter: object) -> str | None:
+    try:
+        value = getattr(adapter, member)
+    except Exception:  # noqa: BLE001 - reported as a problem
+        return f"{member} is not readable"
+    if member == "name" and (not isinstance(value, str) or not value):
+        return "name is not a non-empty string"
+    return None
+
+
+def _method_problem(member: str, declared: Callable[..., Any], adapter: object) -> str | None:
+    actual = getattr(adapter, member, None)
+    if actual is None:
+        return f"{member} is missing"
+    if not callable(actual):
+        return f"{member} is not callable"
+    return _signature_problem(member, declared, actual)
 
 
 def _signature_problem(member: str, declared: Callable[..., Any], actual: Any) -> str | None:
@@ -536,32 +548,53 @@ def _signature_problem(member: str, declared: Callable[..., Any], actual: Any) -
     return None
 
 
-GATEWAY_MODES = ("manual",)
-"""Modes in which an agent may be routed through the model gateway (ADR-0044 §3)."""
+GATEWAY_MODES = ("manual", "autonomous")
+"""Modes in which an agent may be routed through the model gateway (ADR-0044 §3,
+ADR-0050 §1)."""
+SHARED_NETWORKS = frozenset({"podman", "bridge", "host", "default"})
+"""Networks other containers of this account may use: not the gateway's own."""
 
 
 def _check_gateway(
     config: IlmarConfig, sandbox: AgentSandbox, networks: frozenset[NetworkPolicy], runtime: str
 ) -> None:
-    """ADR-0044: the gateway on both sides or neither, in manual mode only, with a
-    budget whose attested provider cap stays the backstop."""
+    """ADR-0044: the gateway on both sides or neither, in manual mode or for a Gate 2
+    rehearsal (ADR-0046) only, with a budget whose attested provider cap stays the backstop."""
     wanted = sandbox.network is NetworkPolicy.GATEWAY
     if NetworkPolicy.GATEWAY in networks and not wanted:
         raise ConfigError(
             f"{runtime} configures a model gateway, but [adapters.agent_runner] does not use it: "
             'set model_route = "gateway" or remove the gateway_* options'
         )
+    if config.autonomy.mode == "autonomous":
+        _require_gateway(config, wanted, '[autonomy] mode = "autonomous"', "ADR-0050")
+    elif targets_ilmar(config):
+        _require_gateway(config, wanted, "Ilmar's own repository as the target", "ADR-0054")
     if not wanted:
         return
-    if config.autonomy.mode not in GATEWAY_MODES:
+    if config.autonomy.mode not in GATEWAY_MODES and not config.supervisor.rehearsal:
         raise ConfigError(
             f"the model gateway is not available in mode {config.autonomy.mode!r}: only in "
-            f"{', '.join(GATEWAY_MODES)} until Mode 2's own decision (ADR-0044)"
+            f"{', '.join(GATEWAY_MODES)}, or for a Gate 2 rehearsal (ADR-0044, ADR-0046)"
         )
     if config.budget is None:
         raise ConfigError(
             "the model gateway needs [budget]: each attempt's reservation comes from it, and "
             "provider_cap_attested_usd records the workspace cap that stays the hard backstop"
+        )
+
+
+def _require_gateway(config: IlmarConfig, wanted: bool, where: str, adr: str) -> None:
+    if not wanted:
+        raise ConfigError(
+            f"{where} reaches the model only through the gateway: "
+            f'set [adapters.agent_runner] model_route = "gateway" ({adr})'
+        )
+    network = config.adapters["container_runtime"].options.get("gateway_egress_network")
+    if network is None or str(network).lower() in SHARED_NETWORKS:
+        raise ConfigError(
+            f"{where} needs a network of the gateway's own: "
+            f"set [adapters.container_runtime] gateway_egress_network ({adr})"
         )
 
 

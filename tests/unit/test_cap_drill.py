@@ -139,7 +139,7 @@ class FakeAnthropic:
         usage = {"input_tokens": tokens, "output_tokens": 8}
         return 200, head, json.dumps({"usage": usage}).encode()
 
-    def admin(
+    def admin(  # noqa: C901 - older than the size limit
         self, path: str, query: Mapping[str, str], headers: Mapping[str, str]
     ) -> cap_drill.Response:
         def ok(data: object) -> cap_drill.Response:
@@ -448,7 +448,7 @@ class FakeGitHub:
         self.pulls = 3
         self.lag = 0  # how many listings miss a newly labelled issue
 
-    def __call__(
+    def __call__(  # noqa: C901 - older than the size limit
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None, timeout: float
     ) -> cap_drill.Response:
         path = urllib.parse.urlsplit(url).path
@@ -788,7 +788,7 @@ def test_at_a_one_dollar_limit_the_crossing_request_stays_within_115_cents() -> 
 
 def test_an_actual_cost_above_115_cents_is_an_overshoot_not_a_verification() -> None:
     fake = FakeAnthropic(limit="100", spent="0")
-    fake.charged = Decimal("116")
+    fake.charged = Decimal(116)
     state = {"preflight": {"workspace_id": WS, "month_to_date_before_cents": "0",
                            "limit_cents": "100", "allowance_cents": "115"},
              "exhaust": {"estimated_cents": "100"}}  # fmt: skip

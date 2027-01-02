@@ -43,7 +43,7 @@ def test_validate_shows_target_sandbox_and_secret_names_only(
     monkeypatch.setenv("GITHUB_TOKEN", "ghp_VISIBLE-IF-LEAKED")
     assert main(["config", "validate", str(REPO_ROOT / "ilmar.example.toml")]) == 0
     out = capsys.readouterr().out
-    assert "target: github:Obtuse8053/Ilmar (main)" in out
+    assert "target: github:your-account/your-project (main)" in out
     assert "network allowlist (api.anthropic.com)" in out
     assert "secrets read from the environment: ANTHROPIC_API_KEY, GITHUB_TOKEN" in out
     assert "ghp_VISIBLE-IF-LEAKED" not in out
@@ -194,3 +194,66 @@ def test_run_prints_each_stable_reason_code_beside_its_detail(
     assert main(["run", "--once", "--config", str(config)]) == 1
     printed = capsys.readouterr().out
     assert "e1: failed [resource-ownership-conflict] OwnershipConflictError: foreign" in printed
+
+
+# A mistyped command in these seven commands exits 3 (documented), not argparse's 2.
+USAGE_ERROR_ARGV: list[list[str]] = [
+    ["suspend"],  # missing --config
+    ["suspend", "--config", "ilmar.toml", "--bogus"],  # unknown option
+    ["resume"],
+    ["resume", "--config", "ilmar.toml", "--bogus"],
+    ["budget"],
+    ["budget", "--config", "ilmar.toml", "--bogus"],
+    ["blocked"],  # missing action
+    ["blocked", "list", "--bogus"],
+    ["gate"],  # missing gate command
+    ["gate", "show", "--bogus"],
+    ["project"],  # missing project command
+    ["project", "show", "--bogus"],
+    ["quarantine"],  # missing action
+    ["quarantine", "list", "--bogus"],
+]
+
+
+@pytest.mark.parametrize("argv", USAGE_ERROR_ARGV, ids=" ".join)
+def test_usage_error_in_a_documented_command_exits_3(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(argv) == 3
+    assert "usage" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv", [["suspend", "--help"], ["blocked", "--help"], ["--help"]], ids=" ".join
+)
+def test_help_still_exits_0(argv: list[str], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(argv)
+    assert exit_info.value.code == 0
+    assert "usage" in capsys.readouterr().out
+
+
+def test_run_usage_error_still_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["run"])  # missing --config: argparse's usage exit stays 2
+    assert exit_info.value.code == 2
+    capsys.readouterr()
+
+
+def test_config_usage_error_still_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["config"])  # missing subcommand: argparse's usage exit stays 2
+    assert exit_info.value.code == 2
+    capsys.readouterr()
+
+
+def test_unknown_command_still_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        main(["frobnicate"])
+    assert exit_info.value.code == 2
+    capsys.readouterr()
+
+
+def test_no_command_still_exits_2(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([]) == 2
+    capsys.readouterr()

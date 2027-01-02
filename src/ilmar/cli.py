@@ -6,7 +6,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,15 +17,17 @@ from ilmar import (
     cli_events,
     cli_gate,
     cli_loop,
+    cli_project,
     cli_quarantine,
     cli_suspend,
 )
 from ilmar.adapters.credentials import read_credentials
-from ilmar.adapters.registry import build, plan
+from ilmar.adapters.registry import Blueprint, build, plan
 from ilmar.cli_loop import make_coordinator
-from ilmar.config import load_config
+from ilmar.config import IlmarConfig, load_config
 from ilmar.core.coordinator import ExitCode
 from ilmar.core.ownership import Ownership
+from ilmar.domain.budget import micros_to_usd
 from ilmar.domain.errors import ConfigError, FencingError, OwnershipConflictError
 
 RUN_MODE_REQUIRED = (
@@ -35,42 +37,75 @@ RUN_MODE_REQUIRED = (
 )
 
 
+# Commands that document exit 3 for a usage or configuration problem. argparse exits 2
+# for every usage error, so for these commands a usage error is mapped to 3 here.
+# `run`, `config`, no command and an unknown command keep argparse's 2.
+USAGE_IS_CONFIGURATION = frozenset(
+    {
+        "events",
+        "cancel",
+        "suspend",
+        "resume",
+        "budget",
+        "blocked",
+        "gate",
+        "project",
+        "quarantine",
+    }
+)
+
+
+def _pass_on_runner(args: argparse.Namespace) -> Callable[[argparse.Namespace], int] | None:
+    """The ``run`` of a command that only passes its arguments on, or None.
+
+    The table is built on each call, so every ``run`` is looked up when its command
+    runs, and a replaced ``run`` is the one called.
+    """
+    runners: dict[str, Callable[[argparse.Namespace], int]] = {
+        "events": cli_events.run,
+        "cancel": cli_cancel.run,
+        "suspend": cli_suspend.run,
+        "resume": cli_suspend.run,
+        "budget": cli_suspend.run,
+        "blocked": cli_blocked.run,
+        "gate": cli_gate.run,
+        "project": cli_project.run,
+        "quarantine": cli_quarantine.run,
+    }
+    return runners.get(args.command)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     words = list(sys.argv[1:] if argv is None else argv)
     try:
         args = parser.parse_args(words)
     except SystemExit as stop:
-        # `ilmar events` uses exit 2 for "no event coverage": a usage error there is 3.
-        if words[:1] in (["events"], ["cancel"]) and stop.code == 2:
-            return cli_events.CONFIGURATION
+        if stop.code == 2 and words[:1] and words[0] in USAGE_IS_CONFIGURATION:
+            return int(ExitCode.CONFIGURATION)
         raise
-    if args.command == "events":
-        return cli_events.run(args)
-    if args.command == "cancel":
-        return cli_cancel.run(args)
-    if args.command in ("suspend", "resume", "budget"):
-        return cli_suspend.run(args)
-    if args.command == "blocked":
-        return cli_blocked.run(args)
-    if args.command == "gate":
-        return cli_gate.run(args)
-    if args.command == "quarantine":
-        return cli_quarantine.run(args)
+    runner = _pass_on_runner(args)
+    if runner is not None:
+        return runner(args)
     if args.command == "config":
         return _config_validate(Path(args.path), check_environment=args.check_environment)
     if args.command == "run":
-        if args.trial and not args.loop:
-            print("error: --trial runs only with --loop", file=sys.stderr)
-            return int(ExitCode.CONFIGURATION)
-        if args.loop:
-            return cli_loop.run(Path(args.config), trial=args.trial)
-        if not args.once:
-            print(f"error: {RUN_MODE_REQUIRED}", file=sys.stderr)
-            return int(ExitCode.CONFIGURATION)
-        return _run_once(Path(args.config))
+        return _run_command(args)
     parser.print_help()
     return 2
+
+
+def _run_command(args: argparse.Namespace) -> int:
+    """Choose between the one-pass and the loop run, and refuse a missing choice."""
+    if args.trial and not args.loop:
+        print("error: --trial runs only with --loop", file=sys.stderr)
+        return int(ExitCode.CONFIGURATION)
+    if args.loop:
+        return cli_loop.run(Path(args.config), trial=args.trial)
+    if not args.once:
+        print(f"error: {RUN_MODE_REQUIRED}", file=sys.stderr)
+        return int(ExitCode.CONFIGURATION)
+    return _run_once(Path(args.config))
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -108,6 +143,7 @@ def _build_parser() -> argparse.ArgumentParser:
     cli_blocked.add_parser(commands)
     cli_gate.add_parser(commands)
     cli_quarantine.add_parser(commands)
+    cli_project.add_parser(commands)
     validate.add_argument(
         "--check-environment",
         action="store_true",
@@ -129,6 +165,18 @@ def _config_validate(path: Path, *, check_environment: bool = False) -> int:
     except ConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    _print_plan(path, config, blueprint)
+    systemd = config.credentials_from == "systemd-credentials"
+    if not check_environment:
+        origin = "systemd credentials" if systemd else "environment"
+        print(f"  secrets read from the {origin}: {', '.join(blueprint.environment) or 'none'}")
+        return 0
+    if systemd:
+        return _check_systemd_secrets(blueprint.environment)
+    return _check_environment_secrets(blueprint.environment)
+
+
+def _print_plan(path: Path, config: IlmarConfig, blueprint: Blueprint) -> None:
     print(f"{path}: OK")
     for port, kind in blueprint.kinds.items():
         print(f"  {port}: {kind}")
@@ -140,24 +188,38 @@ def _config_validate(path: Path, *, check_environment: bool = False) -> int:
     policy = blueprint.context.verification
     names = ", ".join(c.name for c in policy.commands)
     print(f"  verification: {names} ({policy.digest()})")
-    systemd = config.credentials_from == "systemd-credentials"
-    origin = "systemd credentials" if systemd else "environment"
-    if not check_environment:
-        print(f"  secrets read from the {origin}: {', '.join(blueprint.environment) or 'none'}")
-        return 0
-    if systemd:
-        # Only inside the unit does $CREDENTIALS_DIRECTORY exist. Each file is
-        # checked as Ilmar would read it; the value is never printed.
-        try:
-            read_credentials(blueprint.environment, environ=os.environ)
-        except ConfigError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            return 1
-        for name in blueprint.environment:
-            print(f"  secret {name}: set (systemd credential)")
-        return 0
-    missing = [name for name in blueprint.environment if not os.environ.get(name)]
-    for name in blueprint.environment:
+    print(f"  mode: {config.autonomy.mode}")
+    _print_budget(config)
+
+
+def _print_budget(config: IlmarConfig) -> None:
+    if config.budget is None:
+        print("  budget: none")
+        return
+    limits = config.budget.limits
+    print(
+        f"  budget: {micros_to_usd(limits.daily_micros)} USD a day, "
+        f"{micros_to_usd(limits.monthly_micros)} USD a month, "
+        f"{micros_to_usd(limits.reserve_micros)} USD reserved per attempt"
+    )
+
+
+def _check_systemd_secrets(names: tuple[str, ...]) -> int:
+    # Only inside the unit does $CREDENTIALS_DIRECTORY exist. Each file is
+    # checked as Ilmar would read it; the value is never printed.
+    try:
+        read_credentials(names, environ=os.environ)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    for name in names:
+        print(f"  secret {name}: set (systemd credential)")
+    return 0
+
+
+def _check_environment_secrets(names: tuple[str, ...]) -> int:
+    missing = [name for name in names if not os.environ.get(name)]
+    for name in names:
         print(f"  secret {name}: {'missing' if name in missing else 'set'}")
     if missing:
         print(f"error: not set: {', '.join(missing)}", file=sys.stderr)
@@ -169,6 +231,10 @@ def _run_once(path: Path) -> int:
     """One coordinator pass. Exit codes: 0 success, 1 failure, 2 blocked, 3 configuration."""
     try:
         config = load_config(path)
+        if config.supervisor.rehearsal:  # ADR-0046 §3: lifted for the trial loop alone
+            raise ConfigError(
+                "[supervisor] rehearsal = true runs only with `ilmar run --loop --trial` (ADR-0046)"
+            )
         config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         components = build(config)
     except ConfigError as exc:
@@ -195,7 +261,7 @@ def _run_once(path: Path) -> int:
             except OwnershipConflictError as exc:
                 print(f"error: {exc}", file=sys.stderr)
                 return int(ExitCode.CONFIGURATION)
-            except Exception as exc:  # the process boundary: never report a false outcome
+            except Exception as exc:  # noqa: BLE001 - the process boundary: no false outcome
                 print(
                     f"error: unexpected {type(exc).__name__}; the journal shows where work "
                     "stopped and a human must look",

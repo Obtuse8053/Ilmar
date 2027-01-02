@@ -33,6 +33,7 @@ import json
 import sqlite3
 import sys
 import time
+from collections import deque
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,6 +111,12 @@ def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) ->
     )
     listing.add_argument(
         "--limit", type=_positive, metavar="N", help="stop after N matching events"
+    )
+    listing.add_argument(
+        "--last",
+        type=_positive,
+        metavar="N",
+        help="only the last N matching events; with --follow, new events follow them",
     )
     listing.add_argument(
         "--execution",
@@ -197,41 +204,94 @@ class Filter:
         return self.reasons is None or event.reason in self.reasons
 
 
-def _export(store: EventReader, wanted: Filter, args: argparse.Namespace, *, out: TextIO,
-            err: TextIO, sleep: Callable[[float], None]) -> int:  # fmt: skip
-    cursor, printed = wanted.after, 0
+def _export(
+    store: EventReader,
+    wanted: Filter,
+    args: argparse.Namespace,
+    *,
+    out: TextIO,
+    err: TextIO,
+    sleep: Callable[[float], None],
+) -> int:
     if not store.event_lines(limit=1):
         print("error: no event coverage: this store has no event log yet. It starts when a "
               "coordinator next claims the store; nothing was changed.", file=err)  # fmt: skip
         return NO_COVERAGE
+    # --last keeps only the newest N matches while the log is read to its end, then
+    # prints them; it is None once they have been printed and the export streams.
+    tail: deque[str] | None = deque(maxlen=args.last) if args.last is not None else None
+    export = _Exporter(wanted, args, out=out, err=err, cursor=wanted.after, tail=tail)
     try:
         while True:
-            batch = store.event_lines(after_seq=cursor, limit=_BATCH)
-            for seq, line in batch:
-                try:
-                    event = _decode(seq, line)
-                except CorruptEventError as exc:
-                    out.flush()
-                    print(f"error: the event at seq {seq} is corrupt ({exc}); events after "
-                          "it are not printed. Run `ilmar events verify`.", file=err)  # fmt: skip
-                    return CORRUPT
-                cursor = seq
-                if not wanted.matches(event):
-                    continue
-                out.write((_text(event) if args.format == "text" else line) + "\n")
-                printed += 1
-                if args.limit is not None and printed >= args.limit:
-                    out.flush()
-                    return OK
+            batch = store.event_lines(after_seq=export.cursor, limit=_BATCH)
+            stopped = export.write_batch(batch)
+            if stopped is not None:
+                return stopped
             if len(batch) == _BATCH:
                 continue
-            out.flush()
+            export.end_of_log()
             if not args.follow:
                 return OK
             sleep(args.interval)
     except KeyboardInterrupt:  # how --follow ends
         out.flush()
         return OK
+
+
+@dataclass
+class _Exporter:
+    """The state of one export run: the cursor, the count printed and the --last tail."""
+
+    wanted: Filter
+    args: argparse.Namespace
+    out: TextIO
+    err: TextIO
+    cursor: int
+    tail: deque[str] | None
+    printed: int = 0
+
+    def write_batch(self, batch: Sequence[tuple[int, str]]) -> int | None:
+        """Handle one batch of ``(seq, line)``; the exit code if the export must stop."""
+        for seq, line in batch:
+            try:
+                event = _decode(seq, line)
+            except CorruptEventError as exc:
+                return self._corrupt(seq, exc)
+            self.cursor = seq
+            if not self.wanted.matches(event):
+                continue
+            text = _text(event) if self.args.format == "text" else line
+            if self.tail is not None:
+                self.tail.append(text)
+            elif self._print(text):
+                return OK
+        return None
+
+    def end_of_log(self) -> None:
+        """Print the --last tail, if any, once the log has been read to its end."""
+        self._write_tail()
+        self.out.flush()
+
+    def _print(self, text: str) -> bool:
+        """Print one event; True when --limit is reached."""
+        self.out.write(text + "\n")
+        self.printed += 1
+        if self.args.limit is not None and self.printed >= self.args.limit:
+            self.out.flush()
+            return True
+        return False
+
+    def _corrupt(self, seq: int, exc: CorruptEventError) -> int:
+        self._write_tail()  # the matches before the corrupt event
+        self.out.flush()
+        print(f"error: the event at seq {seq} is corrupt ({exc}); events after "
+              "it are not printed. Run `ilmar events verify`.", file=self.err)  # fmt: skip
+        return CORRUPT
+
+    def _write_tail(self) -> None:
+        if self.tail is not None:
+            self.out.write("".join(text + "\n" for text in self.tail))
+            self.tail = None
 
 
 def _decode(seq: int, line: str) -> Event:
@@ -313,6 +373,7 @@ def _check_combination(args: argparse.Namespace) -> None:
     if args.action == "verify":
         listing = [name for name, given in (
             ("--after", args.after != 0), ("--limit", args.limit is not None),
+            ("--last", args.last is not None),
             ("--execution", bool(args.execution)), ("--type", bool(args.types)),
             ("--reason", bool(args.reason)), ("--follow", args.follow),
         ) if given]  # fmt: skip
@@ -327,6 +388,8 @@ def _check_combination(args: argparse.Namespace) -> None:
             raise ConfigError("events prints jsonl or text")
         if args.failures_only:
             raise ConfigError("--failures-only is for verify")
+        if args.last is not None and args.limit is not None:
+            raise ConfigError("--last and --limit cannot be combined")
         args.format = args.format or "jsonl"
 
 

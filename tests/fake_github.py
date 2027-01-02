@@ -32,12 +32,15 @@ class FakeIssue:
     state: str = "open"
     assignees: list[str] = field(default_factory=list)
     pull_request: bool = False
+    author: str | None = "alice"
+    """``None``: the account was deleted."""
 
     def as_json(self, repository: str) -> dict[str, Any]:
         data: dict[str, Any] = {
             "number": self.number,
             "title": self.title,
             "body": self.body,
+            "user": None if self.author is None else {"login": self.author},
             "state": self.state,
             "labels": [{"name": name} for name in sorted(self.labels)],
             "assignees": [{"login": login} for login in self.assignees],
@@ -57,6 +60,7 @@ class FakeGitHub:
         self.comments: dict[int, list[dict[str, Any]]] = {}
         self.requests: list[HttpRequest] = []
         self.labels_created: set[str] = set()
+        self.label_events: dict[int, list[dict[str, Any]]] = {}
         self._comment_ids = itertools.count(1000)
         self.before: list[Callable[[HttpRequest], None]] = []
         self.pulls: dict[int, dict[str, Any]] = {}
@@ -119,7 +123,7 @@ class FakeGitHub:
 
     # -- transport -------------------------------------------------------
 
-    def __call__(self, request: HttpRequest) -> HttpResponse:
+    def __call__(self, request: HttpRequest) -> HttpResponse:  # noqa: C901 - older than the size limit
         for hook in list(self.before):
             hook(request)
         self.requests.append(request)
@@ -160,7 +164,7 @@ class FakeGitHub:
                 return HttpResponse(301, {"Location": new}, b"")
         return self._route(request.method, path, query, body, request.url)
 
-    def _route(
+    def _route(  # noqa: C901, PLR0915 - older than the size limit
         self, method: str, path: str, query: dict[str, str], body: Any, full_url: str
     ) -> HttpResponse:
         if method == "GET" and path == "/issues":
@@ -177,6 +181,8 @@ class FakeGitHub:
             if method == "GET" and issue is not None:
                 return _json(200, issue.as_json(self.repository))
             return _json(404, {"message": "Not Found"})
+        if match := re.fullmatch(r"/issues/(\d+)/events", path):
+            return self._page(self.label_events.get(int(match.group(1)), []), query, full_url)
         if match := re.fullmatch(r"/issues/(\d+)/comments", path):
             number = int(match.group(1))
             if number not in self.issues:

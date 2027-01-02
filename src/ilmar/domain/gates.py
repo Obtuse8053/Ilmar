@@ -31,13 +31,23 @@ from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 
-GATED_MODES = ("supervised",)
+GATED_MODES = ("supervised", "autonomous")
+"""The modes a gate record may be written for. ``manual`` needs none."""
+AUTONOMOUS = "autonomous"
+GATE_VALID_FOR = timedelta(days=90)
+"""ADR-0050 §3: how long an ``autonomous`` record holds after it is recorded or
+last reviewed. A ``supervised`` one does not expire."""
+REVIEW_NOTICE = timedelta(days=14)
+"""ADR-0050 §3: how long before that Ilmar starts to say so."""
+OPEN_CHANGE_REQUESTS = 3
+"""ADR-0050 §4: with this many of its pull requests open, Ilmar takes no new task."""
+ATTENDED_EXECUTIONS = 5
+"""ADR-0050 §2: finished executions a repository other than the rehearsed one needs."""
 ILMAR_REPOSITORY_ID = 1441625109
 """Ilmar's own repository on GitHub (Obtuse8053/Ilmar), by its immutable ID.
-No gate record, trial or Mode 1 configuration may name it, and the loop refuses
-it, or any fork of it, as the live target (ADR-0030 §5, ADR-0041). Names and the
-``self_repository`` flag remain as defence in depth."""
-"""The modes a gate record may be written for. ``manual`` needs none."""
+It may get gate records, and the loop accepts it in ``autonomous`` mode only
+(ADR-0054). No trial or Mode 1 configuration may name it, and a fork of it is never a
+target (ADR-0041)."""
 
 _VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}$")
@@ -70,8 +80,6 @@ class GateEvidence:
             raise ValueError(f"no gate is recorded for mode {self.mode!r}")
         if type(self.repository_id) is not int or not 0 < self.repository_id < 2**53:
             raise ValueError("repository_id must be a positive integer")
-        if self.repository_id == ILMAR_REPOSITORY_ID:
-            raise ValueError("a gate is never recorded for Ilmar's own repository")
         checks = (
             ("repository", _REPOSITORY, "owner/name"),
             ("agent_version", _VERSION, "an exact x.y.z"),
@@ -110,10 +118,20 @@ class GateRecord:
     recorded_by: str
     revoked_at: datetime | None = None
     revoked_by: str | None = None
+    reviewed_at: datetime | None = None
+    """When a person last reviewed it (ADR-0050 §3)."""
+    reviewed_by: str | None = None
 
     @property
     def active(self) -> bool:
         return self.revoked_at is None
+
+    @property
+    def valid_until(self) -> datetime | None:
+        """When it lapses unless a person reviews it; ``None`` if it does not."""
+        if self.evidence.mode != AUTONOMOUS:
+            return None
+        return (self.reviewed_at or self.recorded_at) + GATE_VALID_FOR
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +154,19 @@ class GateRevoked:
             raise ValueError(f"no gate is recorded for mode {self.mode!r}")
 
 
+@dataclass(frozen=True, slots=True)
+class GateReviewed:
+    """A commit's change: a person reviewed the active record of ``mode`` at ``at``,
+    which holds for :data:`GATE_VALID_FOR` from then (ADR-0050 §3)."""
+
+    mode: str
+    at: datetime
+
+    def __post_init__(self) -> None:
+        if self.mode != AUTONOMOUS:
+            raise ValueError(f"a {self.mode!r} gate record is not reviewed: it does not expire")
+
+
 def active_gate(records: Iterable[GateRecord], mode: str) -> GateRecord | None:
     """The unrevoked record of ``mode``, if there is one (at most one exists)."""
     found = [r for r in records if r.evidence.mode == mode and r.active]
@@ -150,6 +181,39 @@ TRIAL_MAX_EXECUTIONS = 20
 TRIAL_MAX_DURATION = timedelta(hours=72)
 TRIAL_MODE = "supervised-trial"
 """Not a mode of ``[autonomy]``: ``ilmar run --loop --trial`` under ``supervised``."""
+
+
+REHEARSAL_KIND = "gate2-rehearsal"
+REHEARSAL_MAX_RESTARTS = 10
+REHEARSAL_SUPERVISORS = ("systemd",)
+REHEARSAL_AUTHORIZATION = re.compile(
+    r"^https://github\.com/Obtuse8053/Ilmar/issues/96#issuecomment-\d{1,20}$"
+)
+"""A maintainer's comment on #96, naming the repository and every limit (ADR-0046 §2)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RehearsalTerms:
+    """What makes a trial a Gate 2 rehearsal (ADR-0046 §1): the loop may run under a
+    supervisor, through the model gateway, within these further bounds."""
+
+    max_restarts: int
+    """Starts of the loop recorded in the start log while the rehearsal is in
+    force, the first one included."""
+    workspace_cap_micros: int
+    """The person's statement of the provider workspace's spend cap."""
+    supervisor: str
+    """Which supervisor the person says they installed themselves."""
+
+    def __post_init__(self) -> None:
+        if type(self.max_restarts) is not int or not 1 <= self.max_restarts <= (
+            REHEARSAL_MAX_RESTARTS
+        ):
+            raise ValueError(f"max_restarts must be 1 to {REHEARSAL_MAX_RESTARTS}")
+        if type(self.workspace_cap_micros) is not int or self.workspace_cap_micros < 1:
+            raise ValueError("workspace_cap_micros must be positive")
+        if self.supervisor not in REHEARSAL_SUPERVISORS:
+            raise ValueError(f"supervisor must be one of {', '.join(REHEARSAL_SUPERVISORS)}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,9 +232,12 @@ class TrialTerms:
     starts_at: datetime
     expires_at: datetime
     purpose: str
-    """The Gate 1 issue or comment this trial is for."""
+    """The Gate 1 issue or comment this trial is for; for a rehearsal, the
+    maintainer's comment on #96 that authorizes it."""
+    rehearsal: RehearsalTerms | None = None
+    """Set for a Gate 2 rehearsal (ADR-0046), ``None`` for an ordinary trial."""
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: C901 - older than the size limit
         if type(self.repository_id) is not int or not 0 < self.repository_id < 2**53:
             raise ValueError("repository_id must be a positive integer")
         if self.repository_id == ILMAR_REPOSITORY_ID:
@@ -193,9 +260,22 @@ class TrialTerms:
             raise ValueError("a trial lasts more than nothing and at most 72 hours")
         if not isinstance(self.purpose, str) or not GATE1_URL.match(self.purpose):
             raise ValueError("purpose must be the Gate 1 issue, pull request or comment URL")
+        if self.rehearsal is None:
+            return
+        if not REHEARSAL_AUTHORIZATION.match(self.purpose):
+            raise ValueError("a rehearsal's authorization must be the URL of a comment on "
+                             "https://github.com/Obtuse8053/Ilmar/issues/96")  # fmt: skip
+        if self.max_spend_micros > self.rehearsal.workspace_cap_micros:
+            raise ValueError("max_spend_micros may not exceed the attested workspace cap")
 
     def to_json(self) -> str:
+        """An ordinary trial's JSON has no rehearsal key at all, so records written
+        before ADR-0046 are read and re-encoded unchanged. A rehearsal's has every
+        one, and an older Ilmar refuses it as terms it does not understand."""
         data = asdict(self)
+        rehearsal = data.pop("rehearsal")
+        if rehearsal is not None:
+            data |= {"kind": REHEARSAL_KIND, **rehearsal}
         data["starts_at"] = self.starts_at.astimezone(UTC).isoformat()
         data["expires_at"] = self.expires_at.astimezone(UTC).isoformat()
         return json.dumps(data, sort_keys=True, separators=(",", ":"))
@@ -203,8 +283,14 @@ class TrialTerms:
     @classmethod
     def from_json(cls, text: str) -> TrialTerms:
         data = json.loads(text)
-        if not isinstance(data, dict) or set(data) != set(cls.__slots__):
+        trial = set(cls.__slots__) - {"rehearsal"}
+        extra = set(RehearsalTerms.__slots__)
+        if not isinstance(data, dict) or set(data) not in (trial, trial | extra | {"kind"}):
             raise ValueError("a trial's terms are not understood")
+        if "kind" in data:
+            if data.pop("kind") != REHEARSAL_KIND:
+                raise ValueError("a trial of an unknown kind")
+            data["rehearsal"] = RehearsalTerms(**{key: data.pop(key) for key in extra})
         data["starts_at"] = datetime.fromisoformat(data["starts_at"])
         data["expires_at"] = datetime.fromisoformat(data["expires_at"])
         return cls(**data)
@@ -247,7 +333,70 @@ def unrevoked_trial(records: Iterable[TrialRecord]) -> TrialRecord | None:
     return found[-1] if found else None
 
 
-GateChange = GateRecorded | GateRevoked | TrialAuthorized | TrialRevoked
+def rehearsal_blocker(terms: TrialTerms, gates: Iterable[GateRecord]) -> str | None:
+    """Why a rehearsal lacks the Gate 1 record it needs (ADR-0046 §1), or ``None``;
+    always ``None`` for an ordinary trial. The record must be unrevoked and, as the
+    permanent loop requires of it, name this repository ID and agent version."""
+    if terms.rehearsal is None:
+        return None
+    gate = active_gate(gates, "supervised")
+    if gate is None:
+        return "a Gate 2 rehearsal needs an unrevoked Gate 1 record (ilmar gate record)"
+    if gate.evidence.repository_id != terms.repository_id:
+        return (f"the Gate 1 record is for repository {gate.evidence.repository_id}, not the "
+                f"rehearsal's {terms.repository_id}")  # fmt: skip
+    if gate.evidence.agent_version != terms.agent_version:
+        return (f"the Gate 1 record is for agent {gate.evidence.agent_version}, not the "
+                f"rehearsal's {terms.agent_version}")  # fmt: skip
+    return None
+
+
+def gate1_blocker(evidence: GateEvidence, gates: Iterable[GateRecord]) -> str | None:
+    """Why an ``autonomous`` record cannot be written: it needs an active Gate 1 record
+    for the same repository ID and agent version (ADR-0050 §1). ``None`` for another mode."""
+    if evidence.mode != AUTONOMOUS:
+        return None
+    gate = active_gate(gates, "supervised")
+    if gate is None:
+        return "an autonomous gate record needs an active Gate 1 record (--mode supervised)"
+    if gate.evidence.repository_id != evidence.repository_id:
+        return (f"the Gate 1 record is for repository {gate.evidence.repository_id}, not "
+                f"{evidence.repository_id}")  # fmt: skip
+    if gate.evidence.agent_version != evidence.agent_version:
+        return (f"the Gate 1 record is for agent {gate.evidence.agent_version}, not "
+                f"{evidence.agent_version}")  # fmt: skip
+    return None
+
+
+def autonomous_blocker(gates: Iterable[GateRecord], now: datetime) -> str | None:
+    """Why no ``autonomous`` record is in force (ADR-0050 §1, §3 and §6), or ``None``:
+    it must be active, rest on the Gate 1 record active now, and not be overdue."""
+    records = tuple(gates)
+    gate = active_gate(records, AUTONOMOUS)
+    if gate is None:
+        return "no active autonomous gate record (ilmar gate record --mode autonomous)"
+    if (missing := gate1_blocker(gate.evidence, records)) is not None:
+        return missing
+    gate1 = active_gate(records, "supervised")
+    if gate1 is not None and gate1.seq > gate.seq:
+        return ("Gate 1 was recorded again after the autonomous gate, which ended with the "
+                "old record: record the autonomous gate again")  # fmt: skip
+    if gate.valid_until is not None and now >= gate.valid_until:
+        return (f"the autonomous gate record lapsed on {gate.valid_until.date().isoformat()}: "
+                "a person must review it (ilmar gate review)")  # fmt: skip
+    return None
+
+
+def review_notice(gates: Iterable[GateRecord], now: datetime) -> str | None:
+    """Two weeks before an ``autonomous`` record lapses, what to say about it."""
+    gate = active_gate(gates, AUTONOMOUS)
+    if gate is None or gate.valid_until is None or now < gate.valid_until - REVIEW_NOTICE:
+        return None
+    return (f"the autonomous gate record lapses on {gate.valid_until.date().isoformat()}: "
+            "review it with `ilmar gate review`, or Ilmar stops then")  # fmt: skip
+
+
+GateChange = GateRecorded | GateRevoked | GateReviewed | TrialAuthorized | TrialRevoked
 
 
 @dataclass(frozen=True, slots=True)

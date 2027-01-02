@@ -41,6 +41,17 @@ class Task:
     description: str
     labels: frozenset[str] = field(default_factory=frozenset)
     url: str | None = None
+    retry_requested: bool = False
+    """The tracker carries a person's request to try this task again (ADR-0052)."""
+
+
+@dataclass(frozen=True, slots=True)
+class RetryRequest:
+    """A request to retry that was taken from the tracker. ``label`` is what
+    carried it, ``by`` the account that added it, where the tracker says."""
+
+    label: str
+    by: str | None = None
 
 
 class ClaimOutcome(enum.Enum):
@@ -118,7 +129,9 @@ STANDING_REASONS: dict[Standing, frozenset[str]] = {
     Standing.CLAIMED_BY_OTHER: frozenset(
         {"task-claimed-by-human", "task-claimed-by-other-instance"}
     ),
-    Standing.INELIGIBLE: frozenset({"task-closed", "task-unlabelled", "task-excluded"}),
+    Standing.INELIGIBLE: frozenset(
+        {"task-closed", "task-unlabelled", "task-excluded", "task-author-unlisted"}
+    ),
     Standing.GONE: frozenset({"task-gone"}),
 }
 """The reason codes each standing may carry; registered in ADR-0024's registry."""
@@ -130,6 +143,7 @@ REASON_PRECEDENCE: tuple[str, ...] = (
     "task-claimed-by-other-instance",
     "task-unlabelled",
     "task-excluded",
+    "task-author-unlisted",
     "task-claim-lost",
 )
 """The most decisive reason first, when several apply (ADR-0026 §1)."""

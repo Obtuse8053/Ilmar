@@ -1,6 +1,6 @@
 # ADR-0046: A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts
 
-- Status: Proposed
+- Status: Accepted (2026-12-25, maintainer approval)
 - Date: 2026-11-16, revised 2026-11-17 after review and 2026-12-25 (Gate 1
   recorded; ADR-0047)
 - Depends on: ADR-0040 (gate records), ADR-0041 (trial authorization),

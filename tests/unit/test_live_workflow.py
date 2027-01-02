@@ -24,9 +24,11 @@ import pytest
 
 import live_ci
 import live_run
+from unit.action_pins import pin_of, pin_problems, read_workflows, uses
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOW = (ROOT / ".github" / "workflows" / "live.yml").read_text()
+WORKFLOWS = read_workflows()
+WORKFLOW = WORKFLOWS["live.yml"]
 CI = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
 CONTAINERFILE = (ROOT / "images" / "claude-code" / "Containerfile").read_text()
 TOKEN = "github_pat_" + "A1b2C3d4" * 8
@@ -77,18 +79,23 @@ def first_secret_step() -> int:
     return next(i for i, s in enumerate(steps("live")) if SECRET.search(s))
 
 
-def test_everything_is_checked_before_any_secret_in_this_order() -> None:
-    """The tree is expected_sha; main still points at it (asked of the API, not the
-    event); the wheels match their digests; the image matches the prepare job's."""
-    before = steps("live")[: first_secret_step()]
-    assert [s.splitlines()[0] for s in before] == [
-        "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0",
-        "uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0",
+def before_the_secrets(workflows: dict[str, str] = WORKFLOWS) -> list[str]:
+    """The first line of each step before the secrets, in order."""
+    return [
+        uses("actions/checkout", workflows),
+        uses("actions/download-artifact", workflows),
         "name: Check the context and the commit again (before any secret)",
         "name: Install the locked wheels (digests checked, nothing resolved)",
         "name: Podman environment",
         "name: Load the images (by digest; nothing is built here)",
     ]
+
+
+def test_everything_is_checked_before_any_secret_in_this_order() -> None:
+    """The tree is expected_sha; main still points at it (asked of the API, not the
+    event); the wheels match their digests; the image matches the prepare job's."""
+    before = steps("live")[: first_secret_step()]
+    assert [s.splitlines()[0] for s in before] == before_the_secrets()
     assert "run: python3 scripts/live_ci.py --guard-context" in before[2]
     assert "GH_TOKEN: ${{ github.token }}" in before[2]
     assert "run: python3 scripts/live_ci.py --install-wheels " in before[3]
@@ -99,8 +106,9 @@ def test_everything_is_checked_before_any_secret_in_this_order() -> None:
 
 # What may run once a step has held the secrets: each step's exact text, and why
 # it is acceptable. A name kept with a changed body (another command, another
-# env entry, another action input) fails, not only the known-bad patterns.
-AFTER_THE_SECRETS = {
+# env entry, another action input) fails, not only the known-bad patterns. The
+# upload action's pin is the one all workflows share (unit/action_pins.py).
+_AFTER_THE_SECRETS = {
     # The tests themselves: our script, exec'd, from the checked-out expected_sha.
     "name: Live tests": """name: Live tests
         timeout-minutes: 65
@@ -132,7 +140,7 @@ name: Clean up after a failure or cancellation
     # its step; every record was leak-checked in all encodings when written.
     "name: Keep the records (no credentials)": """name: Keep the records (no credentials)
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        <upload-artifact>
         with:
           name: live-records
           path: ${{ runner.temp }}/live-reports/*.json
@@ -140,6 +148,16 @@ name: Clean up after a failure or cancellation
           retention-days: 7
 """,
 }
+
+
+def after_the_secrets(workflows: dict[str, str] = WORKFLOWS) -> dict[str, str]:
+    upload = uses("actions/upload-artifact", workflows)
+    return {
+        name: text.replace("<upload-artifact>", upload) for name, text in _AFTER_THE_SECRETS.items()
+    }
+
+
+AFTER_THE_SECRETS = after_the_secrets()
 FORBIDDEN_AFTER_SECRETS = re.compile(
     r"\bpip\b|\bnpm\b|\bnpx\b|\bcurl\b|\bwget\b|\bapt(-get)?\b|git (clone|fetch|pull)"
     r"|\bdocker\b|\bgh\b|python3? -c|podman (pull|build|load|import|run|create|exec)"
@@ -147,16 +165,17 @@ FORBIDDEN_AFTER_SECRETS = re.compile(
 )
 
 
-def after_secret_problems(workflow: str) -> list[str]:
+def after_secret_problems(workflow: str, workflows: dict[str, str] = WORKFLOWS) -> list[str]:
     """Every way the steps after the first secret step differ from the reviewed list."""
+    expected_steps = after_the_secrets(workflows)
     live = steps("live", workflow)
     first = next(i for i, step in enumerate(live) if SECRET.search(step))
     after = live[first:]
     names = [step.splitlines()[0] for step in after]
-    if names != list(AFTER_THE_SECRETS):
+    if names != list(expected_steps):
         return [f"steps after the secrets: {names}"]
     problems = []
-    for step, (name, expected) in zip(after, AFTER_THE_SECRETS.items(), strict=True):
+    for step, (name, expected) in zip(after, expected_steps.items(), strict=True):
         if step.rstrip("\n") + "\n" != expected:
             problems.append(f"{name}: changed")
         if FORBIDDEN_AFTER_SECRETS.search(step):
@@ -168,6 +187,9 @@ def test_nothing_is_installed_pulled_or_fetched_after_the_secrets() -> None:
     assert after_secret_problems(WORKFLOW) == []
 
 
+UPLOAD_PIN = pin_of("actions/upload-artifact", WORKFLOWS)
+
+
 @pytest.mark.parametrize(
     ("old", "new"),
     [
@@ -177,10 +199,10 @@ def test_nothing_is_installed_pulled_or_fetched_after_the_secrets() -> None:
         # Same command, one more env entry for the tests.
         ("        run: exec python3 scripts/live_ci.py\n",
          "          PYTHONPATH: ./elsewhere\n        run: exec python3 scripts/live_ci.py\n"),
-        # Another commit of the upload action.
-        ("upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n        with:\n"
-         "          name: live-records",
-         "upload-artifact@" + "f" * 40 + " # v4.6.2\n        with:\n          name: live-records"),
+        # Another commit of the upload action, its version comment kept.
+        ("upload-artifact@" + UPLOAD_PIN + "\n        with:\n          name: live-records",
+         "upload-artifact@" + "f" * 40 + " # " + UPLOAD_PIN.split(" # ")[1]
+         + "\n        with:\n          name: live-records"),
         # A new step after the secrets.
         ("      - name: Keep the records (no credentials)\n",
          "      - name: Fetch a helper\n        run: gh release download x\n"
@@ -193,6 +215,70 @@ def test_nothing_is_installed_pulled_or_fetched_after_the_secrets() -> None:
 def test_a_changed_or_added_step_after_the_secrets_is_caught(old: str, new: str) -> None:
     assert WORKFLOW.count(old) == 1, old
     assert after_secret_problems(WORKFLOW.replace(old, new)) != []
+
+
+# -- action pins: one per action over all workflows (#98) ------------------------------
+
+PINNED_ACTIONS = ("actions/checkout", "actions/download-artifact", "actions/upload-artifact")
+NEW_PIN = "0123456789abcdef0123456789abcdef01234567 # v99.1.0"
+
+
+def test_each_action_has_exactly_one_pin_over_all_workflows() -> None:
+    assert len(WORKFLOWS) > 1
+    assert pin_problems(WORKFLOWS) == []
+
+
+def test_two_pins_of_one_action_are_named_with_their_files() -> None:
+    old = "actions/checkout@" + pin_of("actions/checkout", WORKFLOWS)
+    changed = {
+        **WORKFLOWS,
+        "live.yml": WORKFLOWS["live.yml"].replace(old, "actions/checkout@" + NEW_PIN),
+    }
+    (problem,) = pin_problems(changed)
+    others = sorted(name for name, text in WORKFLOWS.items() if old in text and name != "live.yml")
+    assert len(others) > 1
+    assert problem == (
+        f"actions/checkout has 2 pins: {old.split('@')[1]} in {', '.join(others)}; "
+        f"{NEW_PIN} in live.yml"
+    )
+
+
+def bumped(action: str, only: str | None = None) -> dict[str, str]:
+    """The workflows with ``action`` set to NEW_PIN everywhere, or in ``only``."""
+    old = f"{action}@{pin_of(action, WORKFLOWS)}"
+    assert old in WORKFLOW
+    return {
+        name: text.replace(old, f"{action}@{NEW_PIN}") if only in (None, name) else text
+        for name, text in WORKFLOWS.items()
+    }
+
+
+def live_problems(workflows: dict[str, str]) -> list[str]:
+    """What the pin rule and the live job's step checks find in ``workflows``."""
+    problems = pin_problems(workflows)
+    if problems:
+        return problems
+    live = steps("live", workflows["live.yml"])
+    first = next(i for i, s in enumerate(live) if SECRET.search(s))
+    if [s.splitlines()[0] for s in live[:first]] != before_the_secrets(workflows):
+        problems.append("steps before the secrets changed")
+    return problems + after_secret_problems(workflows["live.yml"], workflows)
+
+
+@pytest.mark.parametrize("action", PINNED_ACTIONS)
+def test_a_new_version_set_in_every_workflow_passes(action: str) -> None:
+    assert live_problems(WORKFLOWS) == []
+    workflows = bumped(action)
+    assert NEW_PIN in workflows["live.yml"]
+    assert live_problems(workflows) == []
+
+
+@pytest.mark.parametrize("action", PINNED_ACTIONS)
+def test_a_new_version_set_only_in_live_yml_fails(action: str) -> None:
+    problems = live_problems(bumped(action, only="live.yml"))
+    assert len(problems) == 1
+    assert problems[0].startswith(f"{action} has 2 pins: ")
+    assert problems[0].endswith(f"; {NEW_PIN} in live.yml")
 
 
 def test_the_live_job_never_installs_builds_or_resolves() -> None:

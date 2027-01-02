@@ -130,7 +130,7 @@ _BLOCK_ORDER = (
 )
 
 
-def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:
+def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:  # noqa: C901 - older than the size limit
     """The marker's counts are exact, and the baseline is one block right after it.
 
     ``events.coverage_started`` at seq 1 states how many executions,
@@ -194,7 +194,7 @@ def _fold(events: Iterable[Event]) -> tuple[_Fold, bool]:
     return fold, marker_seen
 
 
-def _apply(fold: _Fold, event: Event) -> None:
+def _apply(fold: _Fold, event: Event) -> None:  # noqa: C901 - older than the size limit
     data = event.data
     if event.type in (EventType.EXECUTION_CREATED, EventType.EXECUTION_BASELINE):
         subject = f"execution:{event.execution}"
@@ -307,7 +307,7 @@ def verify(events: Iterable[Event], stored: StoredState) -> Report:
     return _verify(materialised, stored)
 
 
-def _verify(materialised: Sequence[Event], stored: StoredState) -> Report:
+def _verify(materialised: Sequence[Event], stored: StoredState) -> Report:  # noqa: C901 - older than the size limit
     fold, marker_seen = _fold(materialised)
     if not marker_seen:
         fold.fail("no-coverage-marker", "store", "events exist without events.coverage_started")

@@ -158,9 +158,44 @@ def line_problems(line: str) -> list[str]:
     return problems
 
 
+def to_schema_11(db: Path) -> None:
+    """The store exactly as schema 11 would have left it: no ``spending_ledger``
+    (before #288's migration)."""
+    with closing(sqlite3.connect(db)) as conn:
+        rebuild = (
+            "DROP TRIGGER spending_ledger_cannot_be_removed;",
+            "DROP TRIGGER spending_ledger_cannot_change;",
+            "DROP TABLE spending_ledger;",
+            "DELETE FROM sqlite_sequence WHERE name = 'spending_ledger';",
+            "PRAGMA user_version = 11;",
+        )
+        conn.executescript("\n".join(("BEGIN;", *rebuild, "COMMIT;")))
+
+
+def to_schema_10(db: Path) -> None:
+    """The store exactly as schema 10 would have left it: no ``gate_review``, and a
+    ``gate_record`` that admits only ``supervised`` (before #96's migration)."""
+    to_schema_11(db)
+    with closing(sqlite3.connect(db)) as conn:
+        rebuild = (
+            "DROP TABLE gate_review;",
+            "DROP TRIGGER gate_record_cannot_be_removed;",
+            "DROP TRIGGER gate_record_only_revoked_once;",
+            "DROP INDEX gate_record_one_active_per_mode;",
+            "ALTER TABLE gate_record RENAME TO gate_record_after;",
+            MIGRATIONS[8],
+            "INSERT INTO gate_record SELECT * FROM gate_record_after ORDER BY seq;",
+            "DROP TABLE gate_record_after;",
+            "DELETE FROM sqlite_sequence WHERE name = 'gate_review';",
+            "PRAGMA user_version = 10;",
+        )
+        conn.executescript("\n".join(("BEGIN;", *rebuild, "COMMIT;")))
+
+
 def to_schema_9(db: Path) -> None:
     """The store exactly as schema 9 would have left it: no ``trial_authorization``
     (before #93's migration, which only added that table and its triggers)."""
+    to_schema_10(db)
     with closing(sqlite3.connect(db)) as conn:
         conn.executescript(
             "BEGIN;\nDROP TABLE trial_authorization;\n"

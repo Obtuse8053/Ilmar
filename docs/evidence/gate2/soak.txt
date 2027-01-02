@@ -1,0 +1,106 @@
+# The long soak (#96): fake provider only, no network, no paid calls. Run on the same host.
+
+$ cat soak-gate2.sh
+#!/bin/bash
+# Gate 2 long soak (#96): fake provider only, no network, no paid calls.
+for rev in "$HOME/ilmar-auto" "$HOME/ilmar-rehearsal-3"; do
+  cd "$rev"
+  for seed in 1 2 3; do
+    echo "=== $(git log -1 --format=%h) seed $seed started $(date -u +%FT%TZ)"
+    PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$rev/src" ILMAR_SOAK_LONG=200 ILMAR_SOAK_SEED=$seed \
+      "$HOME/ilmar-ci/.venv/bin/python" -m pytest "tests/unit/test_soak.py::test_a_long_soak" \
+      -p no:cacheprovider --basetemp="$HOME/soak-tmp" -q -s --durations=0 2>&1 | tail -15
+    echo "=== exit ${PIPESTATUS[0]} $(date -u +%FT%TZ)"
+  done
+done
+rm -rf "$HOME/soak-tmp"
+echo ALL DONE
+
+$ output, run with umask 022 and ulimit -n 4096
+=== 4990266 seed 1 started 2026-12-27T12:40:36Z
+....
+============================== slowest durations ===============================
+137.22s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+40.76s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+32.25s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+13.60s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+
+(6 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 223.97s (0:03:43)
+=== exit 0 2026-12-27T12:44:20Z
+=== 4990266 seed 2 started 2026-12-27T12:44:20Z
+....
+============================== slowest durations ===============================
+161.40s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+48.62s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+33.58s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+14.10s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.12s setup    tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+0.01s teardown tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+
+(4 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 257.97s (0:04:17)
+=== exit 0 2026-12-27T12:48:39Z
+=== 4990266 seed 3 started 2026-12-27T12:48:39Z
+....
+============================== slowest durations ===============================
+120.73s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+37.79s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+36.79s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+16.90s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.12s setup    tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+
+(5 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 212.44s (0:03:32)
+=== exit 0 2026-12-27T12:52:11Z
+=== dec63b9 seed 1 started 2026-12-27T12:52:11Z
+....
+============================== slowest durations ===============================
+131.17s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+35.69s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+35.57s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+12.00s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.12s setup    tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+0.04s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+0.01s teardown tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+
+(4 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 214.74s (0:03:34)
+=== exit 0 2026-12-27T12:55:47Z
+=== dec63b9 seed 2 started 2026-12-27T12:55:47Z
+....
+============================== slowest durations ===============================
+144.33s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+44.83s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+29.00s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+12.66s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.12s setup    tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+0.01s teardown tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+
+(4 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 231.12s (0:03:51)
+=== exit 0 2026-12-27T12:59:38Z
+=== dec63b9 seed 3 started 2026-12-27T12:59:38Z
+....
+============================== slowest durations ===============================
+105.72s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+32.07s call     tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+30.60s call     tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+14.72s call     tests/unit/test_soak.py::test_a_long_soak[memory-autonomous]
+0.11s setup    tests/unit/test_soak.py::test_a_long_soak[memory-supervised]
+0.02s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-supervised]
+0.01s setup    tests/unit/test_soak.py::test_a_long_soak[sqlite-autonomous]
+
+(5 durations < 0.005s hidden.  Use -vv to show these durations.)
+4 passed in 183.38s (0:03:03)
+=== exit 0 2026-12-27T13:02:42Z
+ALL DONE

@@ -164,7 +164,7 @@ def run_tests(env: Mapping[str, str], run: Callable[..., Any]) -> int:
     return int(done.returncode)
 
 
-def main(
+def main(  # noqa: C901 - older than the size limit
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,

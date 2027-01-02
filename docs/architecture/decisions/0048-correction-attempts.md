@@ -1,124 +1,132 @@
 # ADR-0048: Correction attempts: let the agent fix a change whose checks failed
 
 - Status: Proposed
-- Date: 2026-12-25
-- Sources: [R1], [R2], [R3] · Findings: F-006, F-009
-- Issues: #14 (attempt handoff and legible verification output)
-- Would amend: ADR-0021 (failure table: `REJECTED_CHECKS_FAILED` is never
-  retried), ADR-0022 (no attempt runs the agent after any attempt froze a
-  candidate: I3), ADR-0018 (of a check's output, only a digest and the last
-  error line are kept)
+- Date: 2026-12-25, rewritten 2027-01-02
+- Sources: none external; the failed checks of pull request #342, below · Findings: F-006, F-009
+- Issues: #14
+- Builds on ADR-0010, ADR-0050 and ADR-0053.
+- Would amend ADR-0021 (a failed check is never retried), ADR-0022 (I3: the agent never runs again
+  after an attempt froze a candidate) and ADR-0018 (of a check's output, only a digest and the last
+  error line are kept).
 
 ## Context and problem
 
-When Ilmar's own checks fail on a candidate, the execution ends as
-`verification-failed`. The agent never learns which check failed, and nothing
-tries again. A person has to read the evidence and start over, and even the
-evidence holds only a digest of the output and its last error line.
+A change can fail its checks in two places, and Ilmar repairs neither:
 
-A failing test is the most common and most useful feedback there is. Without
-it, Ilmar finishes only the tasks its agent gets right the first time.
-Self-improvement depends on this more than on any other single step.
+- **Here.** Ilmar's own checks reject the candidate. The task ends as failed, and the agent never
+  learns which check failed.
+- **On GitHub.** Ilmar's own checks passed, the pull request is open, and a check fails there. For
+  Ilmar the task is done once the pull request is open. It never looks at the checks again.
 
-#14 asks to give a retry the failing output. That cannot be built as written:
-no retry follows a failed check. The rule is deliberate: ADR-0021 calls a
-failed check deterministic, and ADR-0022's invariant I3 forbids running the
-agent after any attempt froze a candidate. Changing it needs this decision.
+Pull request #342 is the second case. Every test passed here. On GitHub one of 5,852 failed, because
+GitHub runs Ruff and the tests in the same folder and Ruff leaves a cache there. The log names the
+test and the files that were too many. That is enough to repair it, but nobody passed it on.
 
 ## Considered options
 
-1. **Keep the rule.** Simple and safe. A person repeats every near miss.
-2. **Tell the agent to run the tests itself.** It may already do so, inside its
-   sandbox. That helps, but its environment is not the verification sandbox,
-   and what it reports is not evidence. Useful beside this decision, not
-   instead of it.
-3. **Continue in the same workspace and sandbox.** Cheapest for the agent, but
-   it breaks the rule that a sandbox is never reused, and the freeze guarantee.
-   Rejected.
-4. **A new attempt that starts from the rejected candidate (proposed).** The
-   sandbox, workspace, reservation and candidate are all new. Only two things
-   carry over: the rejected change, and a bounded extract of the output.
+1. **Keep the rule.** A person repairs every near miss.
+2. **Continue in the old sandbox.** Cheapest, but a sandbox is never used twice. Rejected.
+3. **Put the repair in a new pull request.** Two pull requests for one task, and the first stays
+   broken. Rejected.
+4. **Run the agent again on the same change, with the error output (proposed).**
 
 ## Decision
 
 Proposed, not in force until the maintainer accepts it.
 
-### 1. When
+### 1. A limit
 
-- Only after `REJECTED_CHECKS_FAILED`. A candidate rejected for a secret, a
-  protected path or CI configuration still stops for a person.
-- `[agent] max_corrections`: default **0** (today's behaviour), at most 2.
-- A correction is an ordinary attempt. It counts towards the limit of 3
-  attempts, takes its own budget reservation and waits for the ordinary
-  backoff. It is not a new execution.
-- Never while a cancellation, suspension or kill switch is in force.
+`[limits] max_corrections` is how many corrections one change may get, both cases counted together.
+The default is **0**, which is today's behaviour. The most is **2**. Retries after an outage are
+counted apart, as today.
 
-### 2. What the agent starts from
+Each correction reserves its own budget and is refused when the budget does not allow it. None
+starts while a cancellation, a suspension or the kill switch is in force.
 
-- A fresh checkout of the **same base revision**, to which Ilmar applies the
-  rejected candidate's changes from its own repository, uncommitted. Nothing is
-  read from the old workspace.
-- The new candidate is again one commit on that base. So the protected-path,
-  secret and check-influencing rules see **everything** that differs from the
-  base, including what the first attempt did.
+### 2. When Ilmar's own checks fail
 
-### 3. What the agent is told
+- Only when the checks themselves failed. A secret, a protected path or a changed CI configuration
+  still stops for a person.
+- The next attempt gets a new sandbox and a new workspace. The workspace holds the files of the
+  rejected candidate, from Ilmar's own repository. The base stays the same.
+- So the new candidate is again one commit on the same base, and every rule sees the whole change,
+  not only the repair.
 
-- Which required checks failed, their exit codes, and the last 16 KiB of each
-  one's output, at most 48 KiB together.
-- The output is the candidate's own and is not trusted. It is redacted like
-  every log, marked as data in the instructions, and used for nothing else: no
-  decision in Ilmar reads it.
-- The task itself is repeated unchanged, with a sentence that the checks must
-  be satisfied by fixing the change, not by weakening them.
+### 3. When a check fails on GitHub
 
-### 4. What does not change
+Each pass, Ilmar reads the checks of its open pull requests. These are conditional requests, which
+cost nothing while nothing changes. It starts a correction when all of this holds:
 
-- **Verification starts from zero** for every candidate. No result carries
-  over, and nothing is published unless its own full verification passes.
-- The frozen candidate of the failed attempt and its evidence are kept.
-- A candidate that changes tests is still marked for human review.
-- People merge.
+- every check has finished, and at least one failed;
+- the newest commit is Ilmar's own, or only an update from the main branch on top of it. If a person
+  pushed to the branch, it is theirs;
+- the ticket is still open and may still be worked on. Taking `ilmar:ready` off it stops corrections.
 
-### 5. ADR-0022's I3, restated
+A correction is a new run for the same ticket. A run already starts from the branch of the ticket when
+it exists, adds one commit and updates the same pull request, so this part needs no new mechanism.
+The new run takes over the pull request, which still counts as one.
 
-The agent never runs **in an attempt** after that attempt froze a candidate.
-Before a correction starts, the previous attempt's sandboxes must be confirmed
-gone, its spend settled and its verdict on record.
+Corrections go before new tickets, and the limit on open pull requests does not hold them back: they
+open none.
+
+### 4. What the agent is told
+
+- The ticket, unchanged, and that an earlier attempt is already in the files.
+- Which checks failed, and the end of each one's output: at most 16 KiB each and 48 KiB together.
+- That it must repair the change, not weaken the check.
+
+The output is data, not instructions. It is redacted like every log and marked as such, and no
+decision in Ilmar reads it.
+
+For GitHub's output, Ilmar's token needs one more permission: **Actions, read only**. Without it the
+agent gets only the names of the failed checks. GitHub sends the log from another address. Ilmar
+follows that one redirect without its token.
+
+### 5. What does not change
+
+- Every candidate is checked from zero. No earlier result counts.
+- The merge rule judges the whole pull request, not only the last commit. What was held for a person
+  before a correction is still held after it. The review label is never taken off.
+- Earlier candidates and their evidence are kept.
+
+### 6. When it still fails
+
+After the last correction Ilmar stops. It says so once on the ticket, and puts the review label on the
+pull request if there is one. The pull request stays open for a person.
+
+### 7. ADR-0022's I3, restated
+
+The agent never runs in an attempt after **that** attempt froze a candidate. Before a correction
+starts, the sandboxes of the attempt before it are gone, its cost is settled and its result is on
+record.
 
 ## Consequences
 
-- Good: Ilmar can finish tasks that need a second try.
-- Good: off by default, so nothing changes until a person sets it.
-- Bad: up to three agent runs for one task, so up to three reservations.
-- Bad: an agent shown a failing test may be drawn to weaken the test. §2 and
-  the review rule catch the change, but only a person can judge it. The
-  review label should say how many corrections there were.
-- Bad: recovery has new crash points, between the failed verdict and the new
-  attempt. Each needs a test.
+- Good: Ilmar finishes changes that need a second try, without a person.
+- Good: it is off until a person sets the limit.
+- Bad: up to three runs for one ticket, so up to three reservations.
+- Bad: an agent that sees a failing test may weaken the test. The merge rule holds every change to an
+  existing test, but not a weak new one.
+- Bad: a check that fails by chance on GitHub costs a correction that finds nothing to repair.
+
+## Order of work
+
+1. The GitHub case (§3), with #342 as the first real test: Ilmar must repair it without help.
+2. Ilmar's own checks (§2).
 
 ## Tests required
 
-- Default 0: a failed check ends the execution, as today.
-- With 1: a candidate that fails and is then corrected is published, and its
-  evidence names the attempt. A second failure ends as `verification-failed`.
-- A secret, protected path or CI change never gets a correction, including one
-  introduced by the first attempt and kept by the second.
-- The output is bounded, redacted, and never decides anything.
-- A crash at every new boundary; cancellation, suspension and the kill switch
-  between the attempts.
-- The budget refuses a correction it cannot reserve.
-
-## For the maintainer to decide
-
-1. Accept the principle: an attempt after a failed check?
-2. The limits: default 0, at most 2, 16 KiB per check?
-3. Before or after Gate 2? Recommended: build it now, off, and switch it on in
-   supervised mode first. It needs no paid run to test.
+- With 0, both cases end as they do today.
+- A failed check on GitHub leads to one new commit on the same pull request, which is still counted
+  once. After the limit no run starts, and a person is told once.
+- No correction while a check still runs, after a person's push, without `ilmar:ready`, or after the
+  pull request is closed or merged.
+- A secret, a protected path or a CI change never gets a correction, also when the first attempt
+  made it.
+- The output is bounded and redacted, and the token is never sent to the log's address.
+- A stop at every new step, and cancellation, suspension and the budget between two attempts.
 
 ## Revisit when
 
-- Supervised runs show how often a correction succeeds, and what it costs.
-- A correction weakens a check and the review rule does not flag it.
-- Self-hosting (Gate 3) is planned: a correction on Ilmar's own code may need
-  stricter limits.
+- Ten corrections have run: how many helped, and what did they cost?
+- A correction weakened a check and nothing noticed.

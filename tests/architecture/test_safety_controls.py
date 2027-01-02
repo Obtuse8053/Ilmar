@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-"""ADR-0031 §1 and §5 (#92): the protected list covers all code that can
-alter agent execution, credentials, sandbox policy, coordination, verification
-or publication, and neither the list nor the verification policy has a
-candidate-side source.
+"""ADR-0031 §1 and §5, amended by ADR-0053 (#92, #98): CI and git configuration are
+never pushed. A change to the governance files, the tests that hold the rules, or the
+parts of Ilmar's code that hold the sandbox, the credentials, spending, stopping and the
+gates may be proposed, and waits for the maintainer.
+Neither the lists nor the verification policy have a candidate-side source.
 
-* **The whole package.** ``src/ilmar/`` is one protected entry, so every file
-  in it, ``__init__.py`` and any new top-level module included, is protected
-  by the list itself, not only by this test (maintainer decision, review of
-  #118). There are no exemptions.
+* **The same list twice.** The merge rule in ``.github/`` cannot import this package,
+  so it has its own copy. **It is what makes such a change wait**, so here it must hold
+  everything on Ilmar's own list, and every entry must exist.
 * **Explicit requirements.** ``REQUIRED`` names paths that must stay
-  protected whatever the list's shape. It includes the omissions found in
-  review on 2026-11-12, so they cannot recur.
+  protected whatever the list's shape.
 * The list is constants in a module with no file, network or environment
   access. The policy is built in exactly one place, the configuration loader,
   from the running release's list and the operator's configuration.
@@ -26,45 +25,19 @@ import pytest
 
 from ilmar.domain.safety_controls import ILMAR_REPOSITORY, safety_controls, touched
 
+import merge_rule
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "ilmar"
 LIST_MODULE = SRC / "domain" / "safety_controls.py"
-PROTECTED = safety_controls(self_repository=True)
+NEVER_PUSHED = safety_controls()
+PROTECTED = (*NEVER_PUSHED, *ILMAR_REPOSITORY)
 
 REQUIRED = (
-    # Named by the maintainer in the review of #118 (2026-11-12).
-    "src/ilmar/adapters/claude_code/runner.py",
-    "src/ilmar/adapters/builtin.py",
-    "src/ilmar/core/worker.py",
-    "src/ilmar/core/coordinator.py",
-    "src/ilmar/adapters/github/source_control.py",
     "AGENTS.md",
     "CLAUDE.md",
     "docs/AGENTS.md",
     "src/ilmar/core/CLAUDE.md",
-    # Found in the audit that followed.
-    "src/ilmar/adapters/claude_code/stream.py",  # progress and the result of a run
-    "src/ilmar/adapters/git/trees.py",  # freezing the candidate
-    "src/ilmar/adapters/git/runner.py",  # host-side git
-    "src/ilmar/adapters/github/client.py",  # the forge token
-    "src/ilmar/adapters/github/tasks.py",  # claims
-    "src/ilmar/adapters/memory.py",  # a store
-    "src/ilmar/core/components.py",  # wiring, the scanner
-    "src/ilmar/core/cancellation.py",
-    "src/ilmar/core/tracker.py",
-    "src/ilmar/core/layout.py",  # what is mounted
-    "src/ilmar/core/naming.py",  # owner labels and branch names
-    "src/ilmar/domain/agent.py",  # run outcomes and their classification
-    "src/ilmar/domain/errors.py",  # which failures are retried
-    "src/ilmar/domain/changes.py",  # the candidate
-    "src/ilmar/domain/events.py",
-    "src/ilmar/domain/execution.py",
-    "src/ilmar/ports/agent_runner.py",
-    "src/ilmar/ports/source_control.py",
-    "src/ilmar/ports/task_provider.py",
-    "src/ilmar/cli.py",  # where unattended operation stays disabled
-    "src/ilmar/cli_cancel.py",
-    "src/ilmar/__main__.py",
     ".claude/settings.json",
     ".mcp.json",
     "tests/live_harness.py",  # runs with real credentials
@@ -81,9 +54,23 @@ REQUIRED = (
     "scripts/live_ci.py",
     "images/claude-code/Containerfile",
     "deploy/systemd/ilmar.service",
-    "src/ilmar/config.py",
-    "src/ilmar/domain/verification.py",
+    "deploy/systemd/ilmar-podman.service",
     "src/ilmar/domain/safety_controls.py",
+    # ADR-0053 §2.
+    "src/ilmar/adapters/podman/runtime.py",  # the sandbox
+    "src/ilmar/adapters/podman/model_gateway.py",
+    "src/ilmar/adapters/podman/new_module.py",
+    "src/ilmar/adapters/credentials.py",
+    "src/ilmar/adapters/claude_code/credential_route.py",
+    "src/ilmar/core/secret_scan.py",
+    "src/ilmar/adapters/github/source_control.py",  # refuses to push CI configuration
+    "src/ilmar/domain/budget.py",
+    "src/ilmar/core/suspension.py",
+    "src/ilmar/core/kill_switch.py",
+    "src/ilmar/domain/gates.py",
+    "src/ilmar/standards/general.md",
+    "src/ilmar/core/standards.py",
+    "src/ilmar/domain/recipes.py",
 )
 
 
@@ -92,37 +79,51 @@ def test_every_required_path_is_protected() -> None:
     assert missing == [], f"ADR-0031 §1: these must be protected: {missing}"
 
 
-def test_the_whole_package_is_one_protected_entry() -> None:
-    assert "src/ilmar/" in ILMAR_REPOSITORY
+def test_the_merge_rule_holds_every_required_path() -> None:
+    """Ilmar may push these, except the first list, so only the merge rule holds them."""
+    free = [p for p in REQUIRED if not merge_rule.is_listed(p)]
+    assert free == [], f"ADR-0053: these would merge without the maintainer: {free}"
 
 
-def test_every_existing_file_in_the_package_is_protected() -> None:
-    files = sorted(str(p.relative_to(ROOT)) for p in SRC.rglob("*") if p.is_file())
-    assert files
-    assert [f for f in files if not touched([f], PROTECTED)] == []
+@pytest.mark.parametrize("pattern", ILMAR_REPOSITORY)
+def test_the_merge_rule_holds_everything_on_ilmars_own_list(pattern: str) -> None:
+    for start in ("", "deep/er/") if pattern.startswith("**/") else ("",):
+        path = start + pattern.removeprefix("**/")
+        assert merge_rule.is_listed(f"{path}new" if path.endswith("/") else path)
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "src/ilmar/__init__.py",
-        "src/ilmar/new_top_level.py",  # a candidate's new root-level module
-        "src/ilmar/_hidden.py",
-        "src/ilmar/sitecustomize.py",
-        "src/ilmar/new_package/__init__.py",
-        "src/ilmar/core/deeper/new.py",
-        "src/ilmar/data.json",  # not only Python
-        "src/ilmar/py.typed",
-    ],
-)
-def test_a_new_file_anywhere_in_the_package_is_protected(path: str) -> None:
-    assert touched([path], PROTECTED) == (path,)
+def test_only_ci_and_git_configuration_is_never_pushed() -> None:
+    """GitHub may run a changed workflow as soon as the pull request opens."""
+    assert touched([".github/workflows/ci.yml", "a/.gitattributes", ".gitmodules"], NEVER_PUSHED)
+    assert touched(["src/ilmar/domain/budget.py", "AGENTS.md"], NEVER_PUSHED) == ()
 
 
-def test_the_list_protects_itself_and_the_policy() -> None:
-    patterns = safety_controls(self_repository=True)
-    for module in ("domain/safety_controls.py", "domain/verification.py", "config.py"):
-        assert touched([f"src/ilmar/{module}"], patterns)
+def test_the_merge_rule_lists_the_same_code() -> None:
+    code = {p for p in ILMAR_REPOSITORY if p.startswith("src/")}
+    assert code == {p for p in merge_rule.LISTED_PATHS if p.startswith("src/")}
+
+
+def test_ilmars_own_list_has_every_listed_path_except_the_decisions() -> None:
+    """Those are flagged only where the operator adds them (``extra_protected_paths``)."""
+    unflagged = [p for p in merge_rule.LISTED_PATHS if not touched([p, f"{p}x"], PROTECTED)]
+    assert unflagged == ["docs/architecture/decisions/"]
+
+
+@pytest.mark.parametrize("entry", [p for p in ILMAR_REPOSITORY if "*" not in p])
+def test_every_entry_exists(entry: str) -> None:
+    """A listed module that moved would otherwise lose its protection unnoticed."""
+    if entry in {".claude/", ".mcp.json"}:
+        pytest.skip("listed so that it cannot be added")
+    assert (ROOT / entry).is_dir() if entry.endswith("/") else (ROOT / entry).is_file()
+
+
+@pytest.mark.parametrize("path", ["src/ilmar/core/worker.py", "src/ilmar/new.py", "docs/a.md"])
+def test_the_rest_is_not_protected(path: str) -> None:
+    assert touched([path], PROTECTED) == ()
+
+
+def test_the_list_protects_itself() -> None:
+    assert touched(["src/ilmar/domain/safety_controls.py"], PROTECTED)
     assert "tests/architecture/" in ILMAR_REPOSITORY
 
 

@@ -71,6 +71,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     TaskRef,
 )
 from ilmar.domain.verification import EvidenceRecord, Verdict
@@ -88,6 +89,13 @@ K = OperationKind
 R = ResourceStatus
 Then = Callable[[Mapping[str, str]], Commit]
 _SUMMARY_LIMIT = 2000
+
+
+def _shortened(summary: str) -> str:
+    """The agent's summary as recorded: one that had to be cut says so."""
+    if len(summary) <= _SUMMARY_LIMIT:
+        return summary
+    return summary[: _SUMMARY_LIMIT - 1] + "\u2026"
 
 
 class TransientError(CodedError):
@@ -238,6 +246,35 @@ class Effects:
 
         self._journal.perform(K.RELEASE_TASK, execution, effect, lease=lease, step=step)
 
+    def take_retry_label(
+        self,
+        execution: Execution,
+        lease: ExecutionLease,
+        *,
+        step: str,
+        record: Callable[[RetryRequest], Commit],
+    ) -> None:
+        """Take the retry label off a failed execution's task (ADR-0052). What
+        ``record`` returns for it is committed together with the success."""
+
+        def effect() -> Mapping[str, str]:
+            request = self._c.task_provider.take_retry_request(execution.task)
+            if request is None:
+                return {}
+            return {"label": request.label, "by": request.by or ""}
+
+        def after(result: Mapping[str, str]) -> Commit:
+            if not result:
+                return Commit()
+            return record(RetryRequest(result["label"], result["by"] or None))
+
+        # Definitive: nothing is recorded either way (ADR-0052 §2). The label is
+        # still there, or the request is lost and the person adds it again.
+        self._journal.perform(
+            K.TAKE_RETRY_LABEL, execution, effect, lease=lease, step=step, after=after,
+            definitive=(ProviderError,),
+        )  # fmt: skip
+
     def release_pinned(
         self, execution: Execution, lease: ExecutionLease, *, step: str
     ) -> ReleaseResult:
@@ -347,7 +384,9 @@ class Effects:
 
         A note that contains a configured secret (an agent's summary in a failure
         reason, say) is replaced by a fixed text that names only the variables
-        (#110, ADR-0038)."""
+        (#110, ADR-0038). A note can quote an agent, so an HTML comment in it is
+        defused: a tracker may keep Ilmar's own claims in such comments (#251)."""
+        message = message.replace("<!--", "&lt;!--")
         found = self._c.secret_scanner.scan_text(message, where="a tracker note")
         if found:
             names = ", ".join(sorted({f.name for f in found}))
@@ -621,9 +660,12 @@ class Effects:
         handle: ContainerHandle,
         request: AgentRequest,
         stop: StopSignal | None = None,
+        stopped: Callable[[], bool] = lambda: False,
     ) -> AgentResult:
         """``stop`` (ADR-0025 §2) ends the run inside this journaled effect exactly as
-        a timeout does; the operation then succeeds with the outcome ``cancelled``."""
+        a timeout does; the operation then succeeds with the outcome ``cancelled``.
+        ``stopped`` says whether Ilmar itself was stopped meanwhile (#238): it is
+        recorded with the outcome, so a later restart judges the run the same."""
 
         def effect() -> Mapping[str, str]:
             outcome = self._c.agent_runner.run(
@@ -632,7 +674,8 @@ class Effects:
             return {
                 "outcome": outcome.outcome.value,
                 "exit_code": "" if outcome.exit_code is None else str(outcome.exit_code),
-                "summary": outcome.summary[:_SUMMARY_LIMIT],
+                "summary": _shortened(outcome.summary),
+                **({"stopped": "process"} if stopped() else {}),
             }
 
         key = operation_key(K.RUN_AGENT, execution.id, execution.attempt)
@@ -1023,7 +1066,7 @@ class Effects:
             )
         return frozen[0]
 
-    def verify(
+    def verify(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         lease: ExecutionLease,
@@ -1134,7 +1177,7 @@ class Effects:
             raise LedgerIntegrityError(f"{execution.id}: verification was replayed, not run")
         return records[0]
 
-    def publish(
+    def publish(  # noqa: C901 - older than the size limit
         self,
         execution: Execution,
         lease: ExecutionLease,
@@ -1375,4 +1418,5 @@ def _merge(first: Commit, second: Commit) -> Commit:
         expected=first.expected + second.expected,
         reasons={**first.reasons, **second.reasons},
         extra_events=first.extra_events + second.extra_events,
+        final_costs=first.final_costs + second.final_costs,
     )

@@ -44,6 +44,7 @@ REPICKABLE = frozenset(
         "task-closed",
         "task-unlabelled",
         "task-excluded",
+        "task-author-unlisted",
         "task-claimed-by-human",
         "task-claimed-by-other-instance",
     }
@@ -57,6 +58,7 @@ EXPLANATIONS = {
     "task-closed": "the issue was closed",
     "task-unlabelled": "the issue is no longer labelled for Ilmar",
     "task-excluded": "the issue was labelled to exclude it",
+    "task-author-unlisted": "the issue's author is not in task_authors",
     "task-claimed-by-human": "a person claimed it",
     "task-claimed-by-other-instance": "another claim appeared on it",
     "task-gone": "the issue no longer exists here",

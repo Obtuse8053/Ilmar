@@ -70,7 +70,7 @@ class FakeGitHub:
     drop_labels: bool = False  # answer an add-labels call without adding them
     unlisted_reads: int = 0  # how many label listings miss a labelled issue (lag)
 
-    def __call__(self, request: HttpRequest) -> HttpResponse:
+    def __call__(self, request: HttpRequest) -> HttpResponse:  # noqa: C901 - older than the size limit
         self.requests.append(request)
         path = request.url.removeprefix(h.API)
         key = (request.method, path.split("?")[0])

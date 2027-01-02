@@ -11,6 +11,8 @@ Gate 1 drill (#93) must record it.
 
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
 import pytest
@@ -54,7 +56,31 @@ RATE = [
     "API Error: 529 overloaded_error",
     "Too Many Requests",
 ]
-OTHER = ["the tool failed", "max turns reached", ""]
+RECORDED: dict[str, str] = json.loads(
+    (Path(__file__).parents[1] / "fixtures/provider_errors/2.1.318-recorded.json").read_text()
+)["texts"]
+UNAVAILABLE = [
+    *(text for name, text in RECORDED.items() if name != "529"),
+    "API Error: Connection error.",
+    "API Error: Request timed out.",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider's usage report "
+    "was not trusted (provider status 503)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 529)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider not connected)",
+]
+BUDGET = [
+    "API Error: Request rejected (429) · this attempt's model budget cannot cover the request's "
+    "reservation",
+    "API Error: Request rejected (429) · this attempt is stopped: a request cost more than its "
+    "reservation",
+]
+OTHER = [
+    "the tool failed", "max turns reached", "",
+    "the tests expect a 503 but got 500", "curl: ECONNREFUSED", "the attempt is halted",
+    "my last step was: request timed out",
+]  # fmt: skip
 
 
 @pytest.mark.parametrize("text", CAP)
@@ -70,6 +96,62 @@ def test_authentication_failures_are_auth(text: str) -> None:
 @pytest.mark.parametrize("text", RATE)
 def test_ordinary_rate_limits_are_transient(text: str) -> None:
     assert classify(text) is ProviderFailure.RATE_LIMIT
+
+
+def test_a_recorded_overload_stays_a_rate_limit() -> None:
+    assert classify(RECORDED["529"]) is ProviderFailure.RATE_LIMIT
+
+
+@pytest.mark.parametrize("text", UNAVAILABLE)
+def test_an_outage_is_transient(text: str) -> None:
+    assert classify(text) is ProviderFailure.UNAVAILABLE
+
+
+@pytest.mark.parametrize("text", BUDGET)
+def test_a_used_up_attempt_budget_is_not_an_outage(text: str) -> None:
+    assert classify(text) is ProviderFailure.BUDGET
+
+
+@pytest.mark.parametrize("text", [
+    "API Error: 500 billing_error: your credit balance is too low",
+    "API Error: 503 authentication_error",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider's usage report "
+    "was not trusted (provider status 401)",
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 401)",
+])  # fmt: skip
+def test_spend_and_authentication_errors_win_over_an_outage(text: str) -> None:
+    assert classify(text) in (ProviderFailure.CAP, ProviderFailure.AUTH)
+
+
+@pytest.mark.parametrize("text", [
+    "API Error: Request rejected (429) · this attempt is stopped: the provider failed "
+    "(provider error 400 usage limit)",
+    "API Error: Request rejected (429) · this attempt is stopped: provider status 400 usage limit",
+])  # fmt: skip
+def test_a_limit_named_by_the_gateway_is_a_cap(text: str) -> None:
+    assert classify(text) is ProviderFailure.CAP
+
+
+def test_the_gateway_knows_a_limit_by_the_same_words() -> None:
+    from ilmar.adapters.claude_code import provider_errors
+    from ilmar.adapters.podman import model_gateway
+
+    assert model_gateway._LIMIT.pattern.decode() == provider_errors._CAP.pattern
+    assert model_gateway._LIMIT.flags & re.IGNORECASE
+
+
+def test_the_gateway_still_says_what_is_matched_here() -> None:
+    """The patterns name the gateway's own refusals: rewording one must fail here."""
+    from ilmar.adapters.podman import gateway_admission, model_gateway
+
+    source = "".join(Path(str(m.__file__)).read_text() for m in (gateway_admission, model_gateway))
+    for words in (
+        "this attempt's model budget cannot cover", "this attempt is stopped: ",
+        "a request cost more than its reservation", "the attempt is halted",
+        "the provider failed (", "provider error {", "usage limit", "provider not connected",
+    ):  # fmt: skip
+        assert words in source
 
 
 @pytest.mark.parametrize("text", OTHER)
@@ -98,6 +180,8 @@ def error_stream(text: str) -> str:
     [
         *((t, AgentOutcome.PROVIDER_REFUSED) for t in CAP + AUTH),
         *((t, AgentOutcome.RATE_LIMITED) for t in RATE),
+        *((t, AgentOutcome.PROVIDER_UNAVAILABLE) for t in UNAVAILABLE),
+        *((t, AgentOutcome.BUDGET_USED) for t in BUDGET),
         ("the tool failed", AgentOutcome.FAILED),
     ],
 )
@@ -163,6 +247,20 @@ def test_an_ordinary_rate_limit_counts_as_an_attempt_and_backs_off(tmp_path: Pat
     assert (state, attempt) == (S.RETRY_WAIT, 1)
     assert error == "the provider rate-limited the agent"
     assert "provider-rate-limited" in reasons
+
+
+def test_an_outage_counts_as_an_attempt_and_backs_off(tmp_path: Path) -> None:
+    state, attempt, error, reasons = coordinator_run(tmp_path, RECORDED["500"])
+    assert (state, attempt) == (S.RETRY_WAIT, 1)
+    assert error == "the model provider was unavailable"
+    assert "provider-unavailable" in reasons
+
+
+def test_a_used_up_attempt_budget_fails_without_a_retry_or_a_suspension(tmp_path: Path) -> None:
+    state, attempt, _, reasons = coordinator_run(tmp_path, BUDGET[0])
+    assert (state, attempt) == (S.FAILED, 1)
+    assert "attempt-budget-used" in reasons
+    assert "provider-cap" not in reasons
 
 
 def test_a_credential_route_refuses_the_execution_without_a_retry(tmp_path: Path) -> None:

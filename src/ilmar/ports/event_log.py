@@ -47,6 +47,7 @@ from ilmar.domain.gates import (
     TRIAL_MODE,
     GateRecord,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -86,6 +87,7 @@ def default_context(fence: Fence, changes: Commit) -> EventContext:
         for e in changes.extra_events
     ]
     times += [c.at for c in changes.charges]
+    times += [f.at for f in changes.final_costs]
     if changes.suspend is not None:
         times.append(changes.suspend.since)
     if changes.resume is not None:
@@ -95,7 +97,7 @@ def default_context(fence: Fence, changes: Commit) -> EventContext:
     return EventContext(at=max(times), instance=fence.instance_id, epoch=fence.epoch)
 
 
-def commit_events(
+def commit_events(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     context: EventContext | None,
@@ -156,7 +158,7 @@ def commit_events(
     return events + accounting + extras
 
 
-def check_extra_events(
+def check_extra_events(  # noqa: C901 - older than the size limit
     fence: Fence,
     changes: Commit,
     *,
@@ -213,7 +215,7 @@ def _check_context(fence: Fence, context: EventContext) -> None:
         raise LedgerIntegrityError("only the migration writes migration events")
 
 
-def check_pairing(
+def check_pairing(  # noqa: C901 - older than the size limit
     changes: Commit,
     events: Sequence[Event],
     *,
@@ -384,12 +386,13 @@ def stored_state(
     )
 
 
-def check_gate_change(
+def check_gate_change(  # noqa: C901 - older than the size limit
     changes: Commit, context: EventContext | None, active: GateRecord | TrialRecord | None
 ) -> None:
     """ADR-0040 and ADR-0041, enforced by the store: only a person records or
     revokes a gate or a trial; a mode has at most one active record and at most
-    one trial is in force; only an active record or unrevoked trial is revoked."""
+    one trial is in force; only an active record or unrevoked trial is revoked. Only
+    an active record is reviewed, and never at a time before its last review (ADR-0050)."""
     gate = changes.gate
     if gate is None:
         return
@@ -408,8 +411,16 @@ def check_gate_change(
             raise LedgerIntegrityError(
                 f"a {gate.evidence.mode} gate record is already active; revoke it first"
             )
-    elif active is None:
-        raise LedgerIntegrityError(f"no active {gate.mode} gate record to revoke")
+        return
+    what = "review" if isinstance(gate, GateReviewed) else "revoke"
+    if active is None:
+        raise LedgerIntegrityError(f"no active {gate.mode} gate record to {what}")
+    if (
+        isinstance(gate, GateReviewed)
+        and isinstance(active, GateRecord)
+        and gate.at < (active.reviewed_at or active.recorded_at)
+    ):
+        raise LedgerIntegrityError("a review cannot be earlier than the record or its last review")
 
 
 def gate_mode(changes: Commit) -> str | None:

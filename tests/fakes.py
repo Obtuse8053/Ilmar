@@ -45,6 +45,7 @@ from ilmar.domain.tasks import (
     HeldClaim,
     ReleaseResult,
     RestoreResult,
+    RetryRequest,
     Standing,
     Task,
     TaskRef,
@@ -117,6 +118,8 @@ class FakeTaskProvider:
         self._ids = itertools.count(1)
         self._tokens = itertools.count(1)
         self.writes: list[tuple[str, str, str]] = []  # (what, task, claim object or "")
+        self.retry_labels: dict[TaskRef, str | None] = {}  # who added it
+        self.retry_stuck: set[TaskRef] = set()  # the label cannot be removed
         self.standing_reads: list[TaskRef] = []
         self.unreadable: set[TaskRef] = set()  # standing raises: an uncertain read
         self.lagging: dict[TaskRef, int] = {}  # reads that do not see our claims yet
@@ -147,6 +150,9 @@ class FakeTaskProvider:
 
     def refs(self) -> tuple[TaskRef, ...]:
         return tuple(self._tasks)
+
+    def add_retry_label(self, ref: TaskRef, by: str | None = "maintainer") -> None:
+        self.retry_labels[ref] = by
 
     def claim_as(self, ref: TaskRef, worker: str, *, author: str | None = None) -> FakeClaim:
         """A claim object written by someone else (``author``, by default ``worker``)."""
@@ -199,7 +205,7 @@ class FakeTaskProvider:
 
     def list_eligible(self) -> Sequence[Task]:
         return tuple(
-            t.task
+            dataclasses.replace(t.task, retry_requested=ref in self.retry_labels)
             for ref, t in self._tasks.items()
             if t.open and not t.gone and t.eligible and not t.excluded and not self._human(t)
             and not t.label and not self._seen(ref, t)
@@ -208,6 +214,25 @@ class FakeTaskProvider:
     def get(self, ref: TaskRef) -> Task | None:
         tracked = self._tasks.get(ref)
         return None if tracked is None or tracked.gone else tracked.task
+
+    @property
+    def retry_label(self) -> str:
+        return "ilmar:retry"
+
+    def take_retry_request(self, ref: TaskRef) -> RetryRequest | None:
+        if ref not in self.retry_labels or ref not in {t.ref for t in self.list_eligible()}:
+            return None
+        by = self.retry_labels[ref]
+        self._drop_retry_label(ref)
+        return RetryRequest(self.retry_label, by)
+
+    def _drop_retry_label(self, ref: TaskRef) -> None:
+        if ref not in self.retry_labels:
+            return
+        if ref in self.retry_stuck:
+            raise ProviderError("the retry label could not be removed")
+        self._write("remove-retry-label", ref)
+        del self.retry_labels[ref]
 
     def claim(self, ref: TaskRef) -> Claim:
         tracked = self._tasks.get(ref)
@@ -218,6 +243,7 @@ class FakeTaskProvider:
         if self._human(tracked) or len(own) != len(seen):
             return Claim(ClaimOutcome.CLAIMED_BY_OTHER)
         if own:
+            self._drop_retry_label(ref)
             self._write("label", ref)
             tracked.label = True
             return Claim(ClaimOutcome.CLAIMED, own[0].token, own[0].object_id)
@@ -225,6 +251,7 @@ class FakeTaskProvider:
             return Claim(ClaimOutcome.CLAIMED_BY_OTHER)
         if not tracked.eligible or tracked.excluded:
             return Claim(ClaimOutcome.NOT_ELIGIBLE)
+        self._drop_retry_label(ref)
         claim = FakeClaim(self._object_id(), self._worker, self._token(), self._identity)
         self._write("post-claim", ref, claim.object_id)
         tracked.claims.append(claim)
@@ -252,7 +279,7 @@ class FakeTaskProvider:
         self._write("note", ref)
         tracked.updates.append(message)
 
-    def standing(self, ref: TaskRef) -> TaskStanding:
+    def standing(self, ref: TaskRef) -> TaskStanding:  # noqa: C901 - older than the size limit
         self.standing_reads.append(ref)
         for hook in list(self.before_standing):
             hook(ref)
@@ -411,6 +438,8 @@ class FakeContainerRuntime:
         self.started_specs: list[ContainerSpec] = []  # every spec start() accepted, in order
         self.model_routes: dict[str, ModelAccess] = {}  # GATEWAY sandboxes, by id
         self.model_spends: dict[str, ModelSpend | Exception] = {}
+        # Gateways that outlived their ended sandbox, by name, until removed.
+        self.kept_gateways: dict[str, ResourceOwner | None] = {}
         """What ``model_spend`` reports for a GATEWAY sandbox, by name; by default
         nothing was spent. An exception is raised instead (an unreadable record)."""
         self.spend_reads: list[str] = []
@@ -433,7 +462,7 @@ class FakeContainerRuntime:
 
     # -- ContainerRuntime ------------------------------------------------
 
-    def start(self, spec: ContainerSpec) -> ContainerHandle:
+    def start(self, spec: ContainerSpec) -> ContainerHandle:  # noqa: C901 - older than the size limit
         if spec.network is NetworkPolicy.UNRESTRICTED and not self._allow_unrestricted:
             raise PolicyViolationError("unrestricted network is not permitted here")
         if not spec.host_workspace.is_dir():
@@ -476,7 +505,7 @@ class FakeContainerRuntime:
             return None
         return ContainerInfo(handle=found.handle, owner=found.owner, running=found.running)
 
-    def run(
+    def run(  # noqa: C901 - older than the size limit
         self,
         handle: ContainerHandle,
         argv: Sequence[str],
@@ -541,9 +570,11 @@ class FakeContainerRuntime:
                 container_id=handle.id,
                 name=handle.name,
             )
-        del self._containers[handle.id]
+        spec = self._containers.pop(handle.id).spec
+        if spec.network is NetworkPolicy.GATEWAY:  # its record is not read yet
+            self.kept_gateways[handle.name] = spec.owner
 
-    def _interpret(
+    def _interpret(  # noqa: C901 - older than the size limit
         self,
         spec: ContainerSpec,
         argv: Sequence[str],
@@ -588,22 +619,30 @@ class FakeContainerRuntime:
         if isinstance(failure := self.close_failures.get(name), Exception):
             raise failure
         container = self._by_name(name)
-        if container is None or container.spec.network is not NetworkPolicy.GATEWAY:
+        if container is None and name in self.kept_gateways:
+            if self.kept_gateways[name] != owner:
+                raise OwnershipConflictError(f"the gateway of {name} is owned by someone else")
+        elif container is None or container.spec.network is not NetworkPolicy.GATEWAY:
             return False
-        if container.spec.owner != owner:
-            raise OwnershipConflictError(f"container {name} is owned by someone else")
-        container.running = False
+        else:
+            if container.spec.owner != owner:
+                raise OwnershipConflictError(f"container {name} is owned by someone else")
+            container.running = False
         self.closed_gateways.add(name)
         return True
 
     def model_spend(self, name: str, *, owner: ResourceOwner) -> ModelSpend:
         self.spend_reads.append(name)
         container = self._by_name(name)
-        if container is None or container.spec.network is not NetworkPolicy.GATEWAY:
+        if container is None and name in self.kept_gateways:
+            found_owner, running = self.kept_gateways[name], False
+        elif container is None or container.spec.network is not NetworkPolicy.GATEWAY:
             raise ProviderError(f"no model gateway of this sandbox to read: {name}")
-        if container.spec.owner != owner:
+        else:
+            found_owner, running = container.spec.owner, container.running
+        if found_owner != owner:
             raise ProviderError("the gateway belongs to another owner")
-        if container.running or name not in self.closed_gateways:
+        if running or name not in self.closed_gateways:
             raise ProviderError("the gateway wrote no final record: it may be incomplete")
         found = self.model_spends.get(name, ModelSpend(requests=0, charged_micros=0))
         if isinstance(found, Exception):
@@ -621,7 +660,12 @@ class FakeContainerRuntime:
     def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:
         found = self._by_name(name)
         if found is None:
-            return False
+            if name not in self.kept_gateways:
+                return False
+            if self.kept_gateways[name] != owner:
+                raise OwnershipConflictError(f"{name} is not owned by the recorded execution")
+            del self.kept_gateways[name]
+            return True
         if found.owner != owner:
             raise OwnershipConflictError(f"{name} is not owned by the recorded execution")
         del self._containers[found.handle.id]
@@ -911,14 +955,14 @@ class FakeSourceControl:
                 target.chmod(0o755 if entry.executable else 0o644)
 
 
-def _read_tree(workspace: Path) -> Tree:
+def _read_tree(workspace: Path) -> Tree:  # noqa: C901 - older than the size limit
     """Read a workspace as plain data: never follow links, never execute anything."""
     tree: Tree = {}
     for directory, subdirs, files in os.walk(workspace, followlinks=False):
         relative_dir = Path(directory).relative_to(workspace)
         if relative_dir == Path("."):
             subdirs[:] = [d for d in subdirs if d != ".git"]
-            files = [f for f in files if f != ".git"]
+            files[:] = [f for f in files if f != ".git"]
         for name in [*subdirs, *files]:
             if name == ".git":
                 raise CandidateRejectedError(f"nested repository at {relative_dir / name}")

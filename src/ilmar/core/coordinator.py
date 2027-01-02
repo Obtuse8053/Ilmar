@@ -54,6 +54,7 @@ from ilmar.core.event_context import (
     new_pass_id,
     require_failure_codes,
 )
+from ilmar.core.gate_review import open_change_requests
 from ilmar.core.journal import Journal
 from ilmar.core.lifetimes import agent_sandbox_lifetime, execution_wall
 from ilmar.core.ownership import ExecutionLeases, Ownership
@@ -75,6 +76,7 @@ from ilmar.domain.errors import (
     FencingError,
     LedgerIntegrityError,
     ProviderError,
+    ProviderUnavailableError,
     SuspendedError,
 )
 from ilmar.domain.events import Event, EventType
@@ -120,6 +122,12 @@ _CODES = {
 }
 
 
+def _unreadable_outcome(error: ProviderError) -> Outcome:
+    """A read the provider cannot answer now makes the pass wait, and the next check
+    asks again; any other failed read still blocks the pass."""
+    return Outcome.WAITING if isinstance(error, ProviderUnavailableError) else Outcome.BLOCKED
+
+
 @dataclass(frozen=True, slots=True)
 class PassReport:
     code: ExitCode
@@ -146,8 +154,12 @@ class Coordinator:
         new_token: Callable[[], str] = lambda: secrets.token_hex(16),
         events: PassEvents | None = None,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
+        max_open_change_requests: int | None = None,
+        wait_for_next_day: bool = False,
     ) -> None:
         self._c = components
+        self._max_open_change_requests = max_open_change_requests
+        self._wait_for_next_day = wait_for_next_day
         self._effects = effects
         self._events = events or effects.events
         self._machine = machine
@@ -189,6 +201,8 @@ class Coordinator:
         new_token: Callable[[], str] | None = None,
         new_pass_id: Callable[[], str] = new_pass_id,
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
+        max_open_change_requests: int | None = None,
+        wait_for_next_day: bool = False,
     ) -> Coordinator:
         """Wire the journal, the fenced Verifier and the effects for ``components``.
 
@@ -204,6 +218,15 @@ class Coordinator:
         ``kill_switch`` reports whether the kill-switch file exists (ADR-0029 §4).
         It is checked before each claim, before each container start and between
         passes; while it is engaged, Ilmar suspends with ``kill-switch``.
+
+        While ``max_open_change_requests`` of its change requests are open, no new
+        task is taken (ADR-0050 §4). Work already begun goes on.
+
+        With ``wait_for_next_day``, a used-up daily allowance is a wait, not a
+        suspension: no new task is taken until the next UTC day, when the
+        allowance is back. The monthly allowance, a store refusal and every other
+        reason still suspend, and a ``budget-daily`` suspension already in force
+        still needs ``ilmar resume``.
         """
         lifetime = agent_sandbox_lifetime(
             execution_wall(agent_timeout_seconds, execution_wall_seconds)
@@ -249,6 +272,8 @@ class Coordinator:
             kill_switch=kill_switch,
             events=events,
             watch_interval_seconds=watch_interval_seconds,
+            max_open_change_requests=max_open_change_requests,
+            wait_for_next_day=wait_for_next_day,
         )
         if new_id is not None:
             coordinator._new_id = new_id
@@ -269,7 +294,47 @@ class Coordinator:
         now = self._clock()
         behind = clock_behind(now, self._store.latest_update())
         suspended = self.suspend_if_exhausted(results, now)
-        task = self._pick(not_now=cleared) if behind is None and suspended is None else None
+        task = self._gate(results, now, behind, suspended, cleared)
+        self._refuse(results, behind, suspended, cleared)
+        if task is not None:
+            execution = self._start(task, now, results)
+            if execution is not None:
+                self._dispatch_admitted(execution, task, results)
+        return self._report(results, released, completed)
+
+    def _gate(
+        self,
+        results: list[WorkerResult],
+        now: datetime,
+        behind: str | None,
+        suspended: Suspension | None,
+        cleared: frozenset[TaskRef],
+    ) -> Task | None:
+        """Decide whether new work may start, and record why it may not.
+
+        Returns the task to start, or None. Retry requests are taken only when
+        work is admitted at all.
+        """
+        stopping = self._worker.process_stop.is_set()  # #238: nothing new starts
+        admitting = behind is None and suspended is None and not stopping
+        full = None
+        if admitting:
+            full = self._waiting_for_review() or self._waiting_for_next_day(now)
+        if full is not None:
+            results.append(WorkerResult("admission", Outcome.WAITING, full))
+        if not admitting or full is not None:  # otherwise the label stays for a later pass
+            return None
+        self.take_retry_requests(results, not_now=cleared)
+        return self._pick(not_now=cleared)
+
+    def _refuse(
+        self,
+        results: list[WorkerResult],
+        behind: str | None,
+        suspended: Suspension | None,
+        cleared: frozenset[TaskRef],
+    ) -> None:
+        """Report why new work is refused while there is work that could start."""
         if suspended is not None:
             # ADR-0029 §3: no new claim and no new container while suspended.
             results.append(WorkerResult("admission", Outcome.SUSPENDED,
@@ -278,36 +343,48 @@ class Coordinator:
         if behind is not None and self._pick(not_now=cleared) is not None:
             # ADR-0028 §3: no new execution while the clock is behind the store.
             results.append(WorkerResult("admission", Outcome.WAITING, behind))
-        if task is not None:
-            execution, transition = self._machine.start(
-                task.ref, execution_id=self._new_id(), now=now
-            )
-            fence = self._effects.fence
-            created, context = (
-                Commit(created=((execution, transition),)),
-                self._events.context(fence),
-            )
-            require_failure_codes(created, context)
-            try:
-                self._store.commit(fence, created, context=context)
-            except ClockBehindError as refused:  # the store's own check: nothing written
-                results.append(WorkerResult("admission", Outcome.WAITING, str(refused)))
-                task = None
-            except SuspendedError as refused:  # suspended since the check above
-                results.append(WorkerResult("admission", Outcome.SUSPENDED, str(refused),
-                                            code=refused.reason))  # fmt: skip
-                task = None
-        if task is not None:
-            result = self._isolated(execution.id, lambda: self.dispatch(execution.id, task))
-            if result is not None:
-                results.append(result)
-                after = self.suspend_if_exhausted([result], self._clock())
-                if after is not None and result.outcome is not Outcome.SUSPENDED:
-                    # Suspended by this attempt's own reservation, or by the provider
-                    # refusing it: the pass still ends with 78 (ADR-0030).
-                    results.append(WorkerResult("admission", Outcome.SUSPENDED,
-                                                f"new work is suspended ({after.reason.value})",
-                                                code=after.reason.value))  # fmt: skip
+
+    def _start(self, task: Task, now: datetime, results: list[WorkerResult]) -> Execution | None:
+        """Record the new execution in the store; None if the store refused it."""
+        execution, transition = self._machine.start(task.ref, execution_id=self._new_id(), now=now)
+        fence = self._effects.fence
+        created, context = (
+            Commit(created=((execution, transition),)),
+            self._events.context(fence),
+        )
+        require_failure_codes(created, context)
+        try:
+            self._store.commit(fence, created, context=context)
+        except ClockBehindError as refused:  # the store's own check: nothing written
+            results.append(WorkerResult("admission", Outcome.WAITING, str(refused)))
+            return None
+        except SuspendedError as refused:  # suspended since the check above
+            results.append(WorkerResult("admission", Outcome.SUSPENDED, str(refused),
+                                        code=refused.reason))  # fmt: skip
+            return None
+        return execution
+
+    def _dispatch_admitted(
+        self, execution: Execution, task: Task, results: list[WorkerResult]
+    ) -> None:
+        result = self._isolated(execution.id, lambda: self.dispatch(execution.id, task))
+        if result is None:
+            return
+        results.append(result)
+        after = self.suspend_if_exhausted([result], self._clock())
+        if after is not None and result.outcome is not Outcome.SUSPENDED:
+            # Suspended by this attempt's own reservation, or by the provider
+            # refusing it: the pass still ends with 78 (ADR-0030).
+            results.append(WorkerResult("admission", Outcome.SUSPENDED,
+                                        f"new work is suspended ({after.reason.value})",
+                                        code=after.reason.value))  # fmt: skip
+
+    def _report(
+        self,
+        results: list[WorkerResult],
+        released: int,
+        completed: tuple[str, ...],
+    ) -> PassReport:
         orphans = f"released {released} orphaned claim(s)" if released else ""
         if not results:
             summary = orphans or "no eligible task"
@@ -315,6 +392,43 @@ class Coordinator:
         code = max(_CODES[r.outcome] for r in results)
         summary = "; ".join([*(r.line() for r in results), *([orphans] if orphans else [])])
         return PassReport(code, summary, tuple(results), completed)
+
+    def _waiting_for_review(self) -> str | None:
+        """ADR-0050 §4: a wait, not a suspension. It ends by itself once a person
+        merges or closes one, which :meth:`follow_up_change_requests` just looked up."""
+        limit = self._max_open_change_requests
+        if limit is None or (waiting := open_change_requests(self._store)) < limit:
+            return None
+        return f"{waiting} change requests wait for a person; no new task until one is decided"
+
+    def _waiting_for_next_day(self, now: datetime) -> str | None:
+        """A wait, not a suspension, when the daily allowance is used up and
+        ``wait_for_next_day`` is on. The allowance is back after midnight UTC, and
+        the next pass that finds it so takes new work."""
+        if not self._wait_for_next_day or self._budget is None:
+            return None
+        totals = self._store.budget_totals(now)
+        reason = exhausted(self._budget, totals, self._budget.reserve_micros)
+        if reason is SuspensionReason.BUDGET_DAILY:
+            return "the daily allowance is used up; new work starts after midnight UTC"
+        return None
+
+    def _budget_reason(self, results: list[WorkerResult], now: datetime) -> SuspensionReason | None:
+        """The budget reason that suspends now, or ``None``. A ``budget-*`` refusal
+        in ``results`` always counts; otherwise the allowances are checked, and a
+        used-up daily one does not count when ``wait_for_next_day`` is on."""
+        reason: SuspensionReason | None = None
+        for result in results:
+            if result.outcome is Outcome.SUSPENDED and result.code in _BUDGET_REASONS:
+                reason = SuspensionReason(result.code)
+        if reason is not None or self._budget is None:
+            return reason
+        reason = exhausted(
+            self._budget, self._store.budget_totals(now), self._budget.reserve_micros
+        )
+        if reason is SuspensionReason.BUDGET_DAILY and self._wait_for_next_day:
+            return None
+        return reason
 
     def suspend_if_exhausted(self, results: list[WorkerResult], now: datetime) -> Suspension | None:
         """The suspension in force after this check (ADR-0029 §2 and §3).
@@ -330,14 +444,7 @@ class Coordinator:
             return self._suspend(
                 Suspension(SuspensionReason.KILL_SWITCH, now, detail="the kill-switch file exists")
             )
-        reason: SuspensionReason | None = None
-        for result in results:
-            if result.outcome is Outcome.SUSPENDED and result.code in _BUDGET_REASONS:
-                reason = SuspensionReason(result.code)
-        if reason is None and self._budget is not None:
-            reason = exhausted(
-                self._budget, self._store.budget_totals(now), self._budget.reserve_micros
-            )
+        reason = self._budget_reason(results, now)
         if reason is None:
             return None
         period = "daily" if reason is SuspensionReason.BUDGET_DAILY else "monthly"
@@ -417,7 +524,7 @@ class Coordinator:
             raise  # this process no longer owns the instance: stop, never skip
         except ConflictError:
             return None  # another worker holds this execution's lease
-        except Exception as error:  # the per-execution boundary
+        except Exception as error:  # noqa: BLE001 - the per-execution boundary
             _LOG.exception("execution %s stopped by an unexpected error", execution_id)
             detail = f"unexpected {type(error).__name__}: {error}"
             return WorkerResult(
@@ -440,6 +547,13 @@ class Coordinator:
         were released; problems are reported, never silenced.
         """
         released = 0
+        for claim in self._orphan_candidates(problems):
+            if self._release_one(claim, problems) is ReleaseResult.RELEASED:
+                released += 1
+        return released
+
+    def _orphan_candidates(self, problems: list[WorkerResult]) -> list[HeldClaim]:
+        """Claims from an interrupted release first, then the held claims nothing backs."""
         pending: list[HeldClaim] = [
             claim_from_intent(o.intent)
             for o in self._store.instance_operations()
@@ -450,36 +564,36 @@ class Coordinator:
             listed = list(self._c.task_provider.held_claims())  # read only
         except ProviderError as error:
             listed = []
-            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+            outcome = _unreadable_outcome(error)
+            problems.append(WorkerResult("claims", outcome,
                                          f"held claims could not be read: {error}",
                                          code="transient-provider-error"))  # fmt: skip
         settled = {self._orphan_key(c) for c in pending}
-        orphans = pending + [
+        return pending + [
             c for c in listed if not self._backed(c.ref) and self._orphan_key(c) not in settled
         ]
-        for claim in orphans:
-            existing = self._store.operation(self._orphan_key(claim))
-            if existing is not None and existing.status.is_final:
-                continue  # released, or changed: never retried as a delete
-            known = {e.id for e in self._executions_of(claim.ref)}
 
-            def revalidate(ref: TaskRef = claim.ref, known: set[str] = known) -> None:
-                now = {e.id for e in self._executions_of(ref)}
-                if now - known or self._backed(ref):
-                    raise LedgerIntegrityError(f"{ref} is backed again; its claim is kept")
+    def _release_one(self, claim: HeldClaim, problems: list[WorkerResult]) -> ReleaseResult | None:
+        """Release one orphaned claim; None when it was skipped or refused."""
+        existing = self._store.operation(self._orphan_key(claim))
+        if existing is not None and existing.status.is_final:
+            return None  # released, or changed: never retried as a delete
+        known = {e.id for e in self._executions_of(claim.ref)}
 
-            try:
-                result = self._effects.release_orphan_claim(claim, revalidate=revalidate)
-            except FencingError:
-                raise
-            except (ClaimChangedError, LedgerIntegrityError, ProviderError) as error:
-                problems.append(WorkerResult("claims", Outcome.BLOCKED,
-                                             f"orphaned claim on {claim.ref}: {error}",
-                                             code=failure_code(error)))  # fmt: skip
-                continue
-            if result is ReleaseResult.RELEASED:
-                released += 1
-        return released
+        def revalidate(ref: TaskRef = claim.ref, known: set[str] = known) -> None:
+            now = {e.id for e in self._executions_of(ref)}
+            if now - known or self._backed(ref):
+                raise LedgerIntegrityError(f"{ref} is backed again; its claim is kept")
+
+        try:
+            return self._effects.release_orphan_claim(claim, revalidate=revalidate)
+        except FencingError:
+            raise
+        except (ClaimChangedError, LedgerIntegrityError, ProviderError) as error:
+            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                         f"orphaned claim on {claim.ref}: {error}",
+                                         code=failure_code(error)))  # fmt: skip
+            return None
 
     # -- stray claim labels (ADR-0027 §1) -----------------------------------------------
 
@@ -491,43 +605,54 @@ class Coordinator:
         cleared: set[TaskRef] = set()
         current = self._events.pass_id
         for operation in self._stray_operations(unfinished=True):
-            intended = self._intent_event(operation.key)
-            if intended is None or intended.pass_id in (None, current):
-                continue  # never in the pass of its own intent
-            ref = TaskRef(*operation.intent["task"].split(":", 1))
-            seq = intended.seq or 0
-
-            def revalidate(ref: TaskRef = ref, seq: int = seq) -> None:
-                if self._backed(ref) or self._created_after(ref, seq):
-                    raise LedgerIntegrityError(f"{ref} is backed; its label is kept")
-
-            try:
-                result = self._effects.clear_stray_label(
-                    ref, n=stray_number(operation.key), revalidate=revalidate
-                )
-            except FencingError:
-                raise
-            except (LedgerIntegrityError, ProviderError) as error:
-                problems.append(WorkerResult("claims", Outcome.BLOCKED,
-                                             f"stray label on {ref}: {error}",
-                                             code=failure_code(error)))  # fmt: skip
-                continue
-            if result is ClearResult.CLEARED:
+            ref = self._resume_stray(operation, current, problems)
+            if ref is not None:
                 cleared.add(ref)
         try:
             listed = list(self._c.task_provider.stray_labels())  # read only
         except ProviderError as error:
-            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+            problems.append(WorkerResult("claims", _unreadable_outcome(error),
                                          f"stray labels could not be read: {error}",
                                          code="transient-provider-error"))  # fmt: skip
             return frozenset(cleared)
         for ref in listed:
-            mine = [o for o in self._stray_operations(unfinished=False)
-                    if o.intent.get("task") == str(ref)]  # fmt: skip
-            if self._backed(ref) or any(not o.status.is_final for o in mine):
-                continue
-            self._effects.intend_stray_label(ref, n=len(mine) + 1)
+            self._intend_stray(ref)
         return frozenset(cleared)
+
+    def _resume_stray(
+        self, operation: Operation, current: str | None, problems: list[WorkerResult]
+    ) -> TaskRef | None:
+        """Resume one stray-label intent from an earlier pass; the task if its label went."""
+        intended = self._intent_event(operation.key)
+        if intended is None or intended.pass_id in (None, current):
+            return None  # never in the pass of its own intent
+        ref = TaskRef(*operation.intent["task"].split(":", 1))
+        seq = intended.seq or 0
+
+        def revalidate(ref: TaskRef = ref, seq: int = seq) -> None:
+            if self._backed(ref) or self._created_after(ref, seq):
+                raise LedgerIntegrityError(f"{ref} is backed; its label is kept")
+
+        try:
+            result = self._effects.clear_stray_label(
+                ref, n=stray_number(operation.key), revalidate=revalidate
+            )
+        except FencingError:
+            raise
+        except (LedgerIntegrityError, ProviderError) as error:
+            problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                         f"stray label on {ref}: {error}",
+                                         code=failure_code(error)))  # fmt: skip
+            return None
+        return ref if result is ClearResult.CLEARED else None
+
+    def _intend_stray(self, ref: TaskRef) -> None:
+        """Record the intent to remove one listed stray label, unless it is backed or pending."""
+        mine = [o for o in self._stray_operations(unfinished=False)
+                if o.intent.get("task") == str(ref)]  # fmt: skip
+        if self._backed(ref) or any(not o.status.is_final for o in mine):
+            return
+        self._effects.intend_stray_label(ref, n=len(mine) + 1)
 
     def _stray_operations(self, *, unfinished: bool) -> list[Operation]:
         return [
@@ -659,6 +784,62 @@ class Coordinator:
 
     # -- choosing work ----------------------------------------------------------------
 
+    def _held_back(self) -> tuple[dict[TaskRef, list[Execution]], set[TaskRef]]:
+        """The tasks not to be picked: those with unreleased failed executions, by
+        task; and those something else holds back. Whether a failed one is blocked
+        is not asked here: that reads its history, and this runs on every pass."""
+        done = self._store.list_in_states({S.SUCCEEDED, S.FAILED})
+        released = blocked.released(self._store, [e for e in done if e.state is S.FAILED])
+        # A FAILED execution a person released no longer finishes its task
+        # (ADR-0031 §3, ADR-0052); every other reason still holds.
+        failed: dict[TaskRef, list[Execution]] = {}
+        otherwise = {e.task for e in done if e.state is S.SUCCEEDED}
+        for execution in done:
+            if execution.state is S.FAILED and execution.id not in released:
+                failed.setdefault(execution.task, []).append(execution)
+        terminal = self._store.list_in_states({s for s in ExecutionState if s.is_terminal})
+        otherwise |= {e.task for e in terminal if needs_attention(self._store, e)}
+        for execution in self._store.list_in_states({S.CANCELLED}):
+            if not cancellation_accepted(self._store, execution.id):
+                continue  # not claimed in the first place: eligible again
+            reason = tracker.accepted_reason(cancel_requests(self._store, execution.id))
+            if reason not in tracker.REPICKABLE:
+                otherwise.add(execution.task)
+        return failed, otherwise
+
+    def take_retry_requests(
+        self, problems: list[WorkerResult], *, not_now: frozenset[TaskRef] = frozenset()
+    ) -> None:
+        """ADR-0052: for a task that only failed executions hold back, take the
+        retry label off the tracker, then record the release it asks for."""
+        failed, otherwise = self._held_back()
+        waiting = failed.keys() - otherwise - not_now
+        if not waiting:
+            return
+        for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
+            ref = task.ref
+            if not task.retry_requested or ref not in waiting:
+                continue
+            if self._store.active_for_task(ref) is not None:
+                continue
+            if any(blocked.failed_for_protected_path(self._store, e) for e in failed[ref]):
+                continue  # only ``blocked release`` decides these
+            execution = max(failed[ref], key=lambda e: (e.created_at, e.id))
+            record = blocked.retry_record(
+                execution, now=self._clock(), instance=self._c.instance_id,
+                epoch=self._effects.fence.epoch,
+            )  # fmt: skip
+            try:
+                with self.leases.acquire(execution.id) as lease:
+                    self._effects.take_retry_label(
+                        execution, lease, step=blocked.retry_step(self._store, execution),
+                        record=record,
+                    )  # fmt: skip
+            except ProviderError as error:
+                problems.append(WorkerResult("claims", Outcome.BLOCKED,
+                                             f"retry label on {ref}: {error}",
+                                             code="transient-provider-error"))  # fmt: skip
+
     def _pick(self, *, not_now: frozenset[TaskRef] = frozenset()) -> Task | None:
         """The first eligible task (by key) Ilmar is not already working on or done with.
 
@@ -677,19 +858,8 @@ class Coordinator:
         lists it as eligible again; but never while an earlier execution of it
         still needs attention, such as an unfinished claim release (ADR-0026 §5).
         """
-        done = self._store.list_in_states({S.SUCCEEDED, S.FAILED})
-        released = blocked.released(self._store, [e for e in done if e.state is S.FAILED])
-        # A FAILED execution a maintainer released, its claim release done, no
-        # longer finishes its task (ADR-0031 §3); every other reason still holds.
-        finished = {e.task for e in done if e.id not in released}
-        terminal = self._store.list_in_states({s for s in ExecutionState if s.is_terminal})
-        finished |= {e.task for e in terminal if needs_attention(self._store, e)}
-        for execution in self._store.list_in_states({S.CANCELLED}):
-            if not cancellation_accepted(self._store, execution.id):
-                continue  # not claimed in the first place: eligible again
-            reason = tracker.accepted_reason(cancel_requests(self._store, execution.id))
-            if reason not in tracker.REPICKABLE:
-                finished.add(execution.task)
+        failed, otherwise = self._held_back()
+        finished = otherwise | failed.keys()
         for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
             if task.ref in not_now:
                 continue  # its stray label went in this pass: never picked in the same one

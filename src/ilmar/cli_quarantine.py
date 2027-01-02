@@ -23,14 +23,16 @@ Exit codes: 0 done; 1 refused (something remains, or it does not match);
 from __future__ import annotations
 
 import argparse
+import sqlite3
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO, cast
 
-from ilmar.adapters.registry import runtime_reader, store_writer
-from ilmar.config import load_config
+from ilmar.adapters.registry import event_reader, runtime_reader, store_writer
+from ilmar.config import IlmarConfig, load_config
+from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import Ownership
 from ilmar.core.quarantine import resolved_keys
 from ilmar.core.safe_fs import directory_identity
@@ -86,6 +88,8 @@ def run(
     """``runtime`` replaces the configured container runtime (tests)."""
     try:
         config = load_config(Path(args.config))
+        if args.quarantine_command == "list":  # reads only: never creates the store
+            return _list(config, out=out, err=err)
         layout, open_store = store_writer(config)
     except ConfigError as exc:
         print(f"error: {exc}", file=err)
@@ -93,64 +97,131 @@ def run(
     config.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     store = cast(ExecutionStore, open_store())
     try:
-        if args.quarantine_command == "list":
-            return _list(store, out)
-        try:
-            actor = Actor(ActorKind.HUMAN, args.actor)
-        except ValueError as exc:
-            print(f"error: --as: {exc}", file=err)
-            return CONFIGURATION
-        # Everything is checked under the instance lock, immediately before the
-        # commit, so nothing can change between the check and the record.
-        try:
-            ownership = Ownership.take(layout=layout, store=store,
-                                       instance_id=config.instance_id, now=now())  # fmt: skip
-        except (FencingError, OSError) as exc:
-            print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
-            return CONFIGURATION
-        with ownership:
-            row = store.resource(args.resource)
-            if row is None or row.status is not ResourceStatus.QUARANTINED:
-                print(f"error: {args.resource} is not a quarantined resource", file=err)
-                return CONFIGURATION
-            if row.execution_id != args.execution:
-                print(f"error: {args.resource} belongs to execution {row.execution_id}", file=err)
-                return CONFIGURATION
-            if row.key in resolved_keys(store, row.execution_id):
-                print(f"already resolved: {row.key}", file=out)
-                return OK
-            try:
-                observed = _verify(row, config, runtime)
-            except ProviderError as exc:
-                print(f"error: cannot check the runtime, so nothing was recorded: {exc}", file=err)
-                return CONFIGURATION
-            if isinstance(observed, list):
-                for line in observed:
-                    print(f"remains: {line}", file=err)
-                print("refused: nothing was recorded", file=err)
-                return REFUSED
-            at = now()
-            try:
-                event = Event.create(
-                    EventType.RESOURCE_RESOLVED, at=at, instance=config.instance_id,
-                    epoch=ownership.fence.epoch, actor=actor, execution=row.execution_id,
-                    attempt=row.attempt, reason="quarantine-resolved",
-                    data={"resource": row.key, "observed": observed, "action": args.action},
-                )  # fmt: skip
-                if event.flags:
-                    raise LedgerIntegrityError("the resource key is not acceptable in the log")
-                context = EventContext(at=at, instance=config.instance_id,
-                                       epoch=ownership.fence.epoch, actor=actor)  # fmt: skip
-                store.commit(ownership.fence, Commit(extra_events=(event,)), context=context)
-            except (LedgerIntegrityError, ValueError) as exc:
-                print(f"error: {exc}", file=err)
-                return CONFIGURATION
-        print(f"resolved: {row.key} ({observed}); it stays quarantined", file=out)
-        return OK
+        return _resolve(args, config, layout, store, out=out, err=err, now=now, runtime=runtime)
     finally:
         close = getattr(store, "close", None)
         if callable(close):
             close()
+
+
+def _resolve(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    layout: WorkspaceLayout,
+    store: ExecutionStore,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+    runtime: Any,
+) -> int:
+    try:
+        actor = Actor(ActorKind.HUMAN, args.actor)
+    except ValueError as exc:
+        print(f"error: --as: {exc}", file=err)
+        return CONFIGURATION
+    # Everything is checked under the instance lock, immediately before the
+    # commit, so nothing can change between the check and the record.
+    try:
+        ownership = Ownership.take(layout=layout, store=store,
+                                   instance_id=config.instance_id, now=now())  # fmt: skip
+    except (FencingError, OSError) as exc:
+        print(f"error: cannot own this instance (is a coordinator running?): {exc}", file=err)
+        return CONFIGURATION
+    with ownership:
+        return _resolve_owned(
+            args, config, store, ownership, actor, out=out, err=err, now=now, runtime=runtime
+        )
+
+
+def _resolve_owned(
+    args: argparse.Namespace,
+    config: IlmarConfig,
+    store: ExecutionStore,
+    ownership: Ownership,
+    actor: Actor,
+    *,
+    out: TextIO,
+    err: TextIO,
+    now: Callable[[], datetime],
+    runtime: Any,
+) -> int:
+    """Checks the resource and records the resolution; the caller holds the lock."""
+    row = _quarantined_row(store, args, err=err)
+    if row is None:
+        return CONFIGURATION
+    if row.key in resolved_keys(store, row.execution_id):
+        print(f"already resolved: {row.key}", file=out)
+        return OK
+    try:
+        observed = _verify(row, config, runtime)
+    except ProviderError as exc:
+        print(f"error: cannot check the runtime, so nothing was recorded: {exc}", file=err)
+        return CONFIGURATION
+    if isinstance(observed, list):
+        for line in observed:
+            print(f"remains: {line}", file=err)
+        print("refused: nothing was recorded", file=err)
+        return REFUSED
+    if not _record(
+        store,
+        ownership,
+        config,
+        row,
+        actor,
+        observed=observed,
+        action=args.action,
+        at=now(),
+        err=err,
+    ):
+        return CONFIGURATION
+    print(f"resolved: {row.key} ({observed}); it stays quarantined", file=out)
+    return OK
+
+
+def _quarantined_row(
+    store: ExecutionStore, args: argparse.Namespace, *, err: TextIO
+) -> Resource | None:
+    """The named resource, when it is quarantined in the named execution."""
+    row = store.resource(args.resource)
+    if row is None or row.status is not ResourceStatus.QUARANTINED:
+        print(f"error: {args.resource} is not a quarantined resource", file=err)
+        return None
+    if row.execution_id != args.execution:
+        print(f"error: {args.resource} belongs to execution {row.execution_id}", file=err)
+        return None
+    return row
+
+
+def _record(
+    store: ExecutionStore,
+    ownership: Ownership,
+    config: IlmarConfig,
+    row: Resource,
+    actor: Actor,
+    *,
+    observed: str,
+    action: str,
+    at: datetime,
+    err: TextIO,
+) -> bool:
+    """Commits the ``resource.resolved`` event; ``False`` when it was refused."""
+    try:
+        event = Event.create(
+            EventType.RESOURCE_RESOLVED, at=at, instance=config.instance_id,
+            epoch=ownership.fence.epoch, actor=actor, execution=row.execution_id,
+            attempt=row.attempt, reason="quarantine-resolved",
+            data={"resource": row.key, "observed": observed, "action": action},
+        )  # fmt: skip
+        if event.flags:
+            raise LedgerIntegrityError("the resource key is not acceptable in the log")
+        context = EventContext(at=at, instance=config.instance_id,
+                               epoch=ownership.fence.epoch, actor=actor)  # fmt: skip
+        store.commit(ownership.fence, Commit(extra_events=(event,)), context=context)
+    except (LedgerIntegrityError, ValueError) as exc:
+        print(f"error: {exc}", file=err)
+        return False
+    return True
 
 
 def _verify(row: Resource, config: Any, runtime: Any) -> str | list[str]:
@@ -178,12 +249,41 @@ def _verify(row: Resource, config: Any, runtime: Any) -> str | list[str]:
     return [f"a {row.kind.value} cannot be checked from here (ADR-0042 §2)"]
 
 
-def _list(store: ExecutionStore, out: TextIO) -> int:
+def _list(config: IlmarConfig, *, out: TextIO, err: TextIO) -> int:
+    try:
+        opener = event_reader(config)
+    except ConfigError as exc:
+        print(f"error: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        store = cast(ExecutionStore, opener())
+    except FileNotFoundError:  # nothing was ever written here: create nothing
+        print("no quarantined resources", file=out)
+        return OK
+    except (OSError, sqlite3.Error) as exc:  # it exists, but cannot be opened: say so
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    try:
+        lines = _listing(store)
+    except (OSError, sqlite3.Error) as exc:
+        print(f"error: the execution store cannot be read: {exc}", file=err)
+        return CONFIGURATION
+    finally:
+        close = getattr(store, "close", None)
+        if callable(close):
+            close()
+    for line in lines:
+        print(line, file=out)
+    return OK
+
+
+def _listing(store: ExecutionStore) -> list[str]:
     rows = store.resources(statuses={ResourceStatus.QUARANTINED})
     if not rows:
-        print("no quarantined resources", file=out)
+        return ["no quarantined resources"]
+    lines = []
     for row in rows:
         done = row.key in resolved_keys(store, row.execution_id)
-        print(f"{row.key} execution={row.execution_id} kind={row.kind.value} "
-              f"{'resolved' if done else 'unresolved'}", file=out)  # fmt: skip
-    return OK
+        lines.append(f"{row.key} execution={row.execution_id} kind={row.kind.value} "
+                     f"{'resolved' if done else 'unresolved'}")  # fmt: skip
+    return lines

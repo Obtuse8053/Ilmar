@@ -52,10 +52,14 @@ from ilmar.domain.gates import (
     GATE1_URL,
     GATED_MODES,
     PULL_URL,
+    REHEARSAL_KIND,
+    REHEARSAL_MAX_RESTARTS,
+    REHEARSAL_SUPERVISORS,
     RUN_URL,
     SHA256,
     TRIAL_MAX_EXECUTIONS,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRevoked,
 )
@@ -129,6 +133,10 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "candidate-secret": "The candidate or its change request contains one of the "
         "deployment's own secrets; nothing is published (ADR-0038).",
         "provider-rate-limited": "The model provider rate-limited the agent; it is retried.",
+        "provider-unavailable": "The model provider was down or could not be reached. The "
+        "attempt is retried; as a suspension: this happened to agent runs in a row (#193).",
+        "attempt-budget-used": "The attempt used up its model budget at the gateway; it is "
+        "not retried (#193).",
         "provider-refused": "The model provider refused: spend limit, billing or authentication.",
         "verification-failed": "A verification run did not pass.",
         "attempts-exhausted": "No attempt is left.",
@@ -148,6 +156,7 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "task-closed": "The task was closed on the tracker.",
         "task-unlabelled": "The task lost its eligible label.",
         "task-excluded": "The task was given an excluded label.",
+        "task-author-unlisted": "The task's author is not in task_authors (ADR-0054).",
         "task-claimed-by-human": "A person claimed the task (an assignee or a human claim label).",
         "task-claimed-by-other-instance": "Another factory instance claimed the task.",
         "task-gone": "The task no longer exists in this repository.",
@@ -171,6 +180,8 @@ REASON_CODES: Mapping[str, str] = MappingProxyType(
         "(ADR-0040).",
         "gate-revoked": "A person revoked a mode's gate record; the mode is off at the "
         "next check (ADR-0040).",
+        "gate-reviewed": "A person reviewed an autonomous gate record, which holds for 90 "
+        "days from then (ADR-0050).",
         "trial-authorized": "A person authorized a bounded, expiring supervised-loop trial "
         "on one disposable repository, for the Gate 1 live run (ADR-0041).",
         "trial-revoked": "A person revoked a trial authorization; the trial loop stops at "
@@ -339,6 +350,8 @@ _ISO_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?\+00:00
 _GATE_VERSION = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,6}$")
 _REF = re.compile(r"^r-[0-9a-f]{24}$")
 _ERROR_CLASS = re.compile(r"^[A-Z][A-Za-z]{0,63}Error$")
+_LABEL_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9:._/-]{0,49}$")
+_TRACKER_ACCOUNT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,38}(\[bot\])?$")
 
 
 def _integer(low: int, high: int = 2**53) -> Check:
@@ -385,6 +398,7 @@ OBSERVATIONS: Mapping[str, str] = MappingProxyType(
         "task-closed": "The task is closed.",
         "task-unlabelled": "The task has lost its eligible label.",
         "task-excluded": "The task has an excluded label.",
+        "task-author-unlisted": "The task's author is not in task_authors.",
         "task-claimed-by-human": "The task has an assignee or a human claim label.",
         "task-claimed-by-other-instance": "Another instance's claim is on the task.",
         "task-gone": "The task is confirmed absent from this repository.",
@@ -460,14 +474,17 @@ class EventType(enum.Enum):
     EXECUTION_CLAIM_LOST = "execution.claim_lost"
     BUDGET_RESERVED = "budget.reserved"
     BUDGET_CHARGED = "budget.charged"
+    BUDGET_SETTLED = "budget.settled"
     INSTANCE_SUSPENDED = "instance.suspended"
     INSTANCE_RESUMED = "instance.resumed"
     RESOURCE_RESOLVED = "resource.resolved"
     INSTANCE_GATE_RECORDED = "instance.gate_recorded"
     INSTANCE_GATE_REVOKED = "instance.gate_revoked"
+    INSTANCE_GATE_REVIEWED = "instance.gate_reviewed"
     INSTANCE_TRIAL_AUTHORIZED = "instance.trial_authorized"
     INSTANCE_TRIAL_REVOKED = "instance.trial_revoked"
     EXECUTION_BLOCK_RESOLVED = "execution.block_resolved"
+    EXECUTION_RETRY_REQUESTED = "execution.retry_requested"
     EXECUTION_MODEL_SPEND = "execution.model_spend"
     EXECUTION_SPEND_REVIEWED = "execution.spend_reviewed"
     INSTANCE_REQUEST_DECLINED = "instance.request_declined"
@@ -573,6 +590,11 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "day": (_pattern(_DAY), True),
             "month": (_pattern(_MONTH), True),
         },
+        EventType.BUDGET_SETTLED: {  # ADR-0029 amendment: an attempt's final cost
+            "amount_micros": (_COUNT, True),
+            "day": (_pattern(_DAY), True),
+            "month": (_pattern(_MONTH), True),
+        },
         EventType.INSTANCE_SUSPENDED: {  # ADR-0029 §3: the reason code is the cause
             "request": (_pattern(_REQUEST_ID), False),  # ADR-0047: a person's request
         },
@@ -590,6 +612,8 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "unsettled_micros": (_integer(0), True),
             "overrun_micros": (_integer(0), True),
             "extra_micros": (_integer(0), True),
+            "from_bill": (_integer(1), False),  # ADR-0051, when any request used a bill
+            "smallest_margin": (_integer(-(2**53)), False),
         },
         EventType.EXECUTION_SPEND_REVIEWED: {  # ADR-0039: which uncertain settlement
             "spend_seq": (_integer(1), True),
@@ -610,6 +634,10 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "mode": (_one_of(GATED_MODES), True),
             "record_seq": (_integer(1), True),
         },
+        EventType.INSTANCE_GATE_REVIEWED: {  # ADR-0050 §3: which record
+            "mode": (_one_of(GATED_MODES), True),
+            "record_seq": (_integer(1), True),
+        },
         EventType.INSTANCE_TRIAL_AUTHORIZED: {  # ADR-0041: the trial's terms
             "repository_id": (_integer(1), True),
             "repository": (_pattern(_GATE_REPOSITORY), True),
@@ -619,6 +647,11 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
             "starts_at": (_pattern(_ISO_TIME), True),
             "expires_at": (_pattern(_ISO_TIME), True),
             "purpose": (_pattern(GATE1_URL), True),
+            # ADR-0046: a Gate 2 rehearsal's further terms; absent from other trials.
+            "kind": (_one_of((REHEARSAL_KIND,)), False),
+            "max_restarts": (_integer(1, REHEARSAL_MAX_RESTARTS), False),
+            "workspace_cap_micros": (_integer(1), False),
+            "supervisor": (_one_of(REHEARSAL_SUPERVISORS), False),
         },
         EventType.INSTANCE_TRIAL_REVOKED: {  # ADR-0041: which trial
             "record_seq": (_integer(1), True),
@@ -630,6 +663,10 @@ DATA_SCHEMAS: Mapping[EventType, Schema] = MappingProxyType(
         },
         EventType.EXECUTION_BLOCK_RESOLVED: {  # ADR-0031 §3: a maintainer's decision
             "decision": (_one_of(BLOCK_DECISIONS), True),
+        },
+        EventType.EXECUTION_RETRY_REQUESTED: {  # ADR-0052: a person's release by label
+            "label": (_pattern(_LABEL_NAME), True),
+            "by": (_pattern(_TRACKER_ACCOUNT), False),
         },
         EventType.EXECUTION_CLAIM_LOST: {  # ADR-0026 §3a
             "state": (_one_of(CLAIM_LOST_STATES), True),
@@ -648,6 +685,7 @@ EXTRA_TYPES = frozenset(
         EventType.EXECUTION_CANCEL_REQUESTED,
         EventType.EXECUTION_CLAIM_LOST,
         EventType.EXECUTION_BLOCK_RESOLVED,
+        EventType.EXECUTION_RETRY_REQUESTED,
         EventType.EXECUTION_MODEL_SPEND,
         EventType.EXECUTION_SPEND_REVIEWED,
         EventType.RESOURCE_RESOLVED,
@@ -724,7 +762,7 @@ class Event:
     flags: frozenset[str] = frozenset()
 
     @classmethod
-    def create(
+    def create(  # noqa: C901 - older than the size limit
         cls,
         kind: EventType,
         *,
@@ -843,7 +881,7 @@ class Event:
         return json.dumps(self.encode(), sort_keys=True, separators=(",", ":"))
 
     @classmethod
-    def from_json(cls, text: str) -> Event:
+    def from_json(cls, text: str) -> Event:  # noqa: C901, PLR0915 - older than the size limit
         """Read a persisted event back, strictly.
 
         The same guarantees as :meth:`create`, checked rather than applied:
@@ -905,7 +943,7 @@ class Event:
         if not isinstance(at, str) or not _AT_FORMAT.match(at):
             bad("at is not an RFC 3339 UTC time with microseconds")
         try:
-            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")
+            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007 - only checked, not kept
         except ValueError:
             bad("at is not a valid time")
         for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
@@ -987,7 +1025,7 @@ _TOP_LEVEL = frozenset(
 _AT_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
 
-def _check_envelope(
+def _check_envelope(  # noqa: C901 - older than the size limit
     kind: EventType,
     *,
     instance: str,
@@ -1147,17 +1185,16 @@ def derive_events(commit: Commit, context: EventContext) -> tuple[Event, ...]:
             data={"from": source.value, "to": transition.to_state.value,
                   "version": execution.version},
         ))  # fmt: skip
-    for operation in commit.operations:
-        events.append(_operation_event(operation, context, new))
-    for resource in commit.resources:
-        events.append(_resource_event(resource, context, new))
+    events += [_operation_event(operation, context, new) for operation in commit.operations]
+    events += [_resource_event(resource, context, new) for resource in commit.resources]
     return tuple(events)
 
 
 def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...]:
-    """The events of a commit's charges and suspension change (ADR-0029 §2 and §3):
-    one per charge, then one for a suspension set or cleared. They pair with
-    those rows by construction and come after the commit's row events."""
+    """The events of a commit's charges, final costs and suspension change (ADR-0029
+    §2 and §3): one per charge, then one per final cost, then one for a suspension
+    set or cleared. They pair with those rows by construction and come after the
+    commit's row events."""
 
     def new(kind: EventType, **values: Any) -> Event:
         return Event.create(kind, at=context.at, instance=context.instance,
@@ -1177,6 +1214,10 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
             data={"amount_micros": charge.amount_micros, "day": charge.day,
                   "month": charge.month},
         ))  # fmt: skip
+    events.extend(new(
+        EventType.BUDGET_SETTLED, execution=final.execution_id, attempt=final.attempt,
+        data={"amount_micros": final.amount_micros, "day": final.day, "month": final.month},
+    ) for final in commit.final_costs)  # fmt: skip
     if commit.suspend is not None:
         requested = {"request": context.request} if context.request is not None else {}
         events.append(new(EventType.INSTANCE_SUSPENDED, reason=commit.suspend.reason.value,
@@ -1184,11 +1225,12 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
     return tuple(events)
 
 
-def gate_events(
+def gate_events(  # noqa: C901 - older than the size limit
     commit: Commit, context: EventContext, *, revoked_seq: int | None
 ) -> tuple[Event, ...]:
-    """The event of a gate record written or revoked (ADR-0040). ``revoked_seq``
-    is the stored record a revocation ends; the store supplies it."""
+    """The event of a gate record written, reviewed or revoked (ADR-0040, ADR-0050).
+    ``revoked_seq`` is the stored record a revocation ends, or a review is about;
+    the store supplies it."""
     gate = commit.gate
     if gate is None:
         return ()
@@ -1205,13 +1247,15 @@ def gate_events(
         terms = json.loads(gate.terms.to_json())
         return (new(EventType.INSTANCE_TRIAL_AUTHORIZED, "trial-authorized", terms),)
     if revoked_seq is None:
-        raise EventEnvelopeError("a revocation names the record it revokes")
+        raise EventEnvelopeError("a revocation or review names its record")
     if isinstance(gate, TrialRevoked):
         trial: dict[str, Any] = {"record_seq": revoked_seq}
         if context.request is not None:  # ADR-0047: applied from a person's request
             trial["request"] = context.request
         return (new(EventType.INSTANCE_TRIAL_REVOKED, "trial-revoked", trial),)
     data = {"mode": gate.mode, "record_seq": revoked_seq}
+    if isinstance(gate, GateReviewed):
+        return (new(EventType.INSTANCE_GATE_REVIEWED, "gate-reviewed", data),)
     return (new(EventType.INSTANCE_GATE_REVOKED, "gate-revoked", data),)
 
 
@@ -1311,13 +1355,17 @@ def baseline_events(
                   "transitions_before": item.transitions_before,
                   "evidence_before": item.evidence_before},
         ))  # fmt: skip
-    for o in operations:
-        events.append(new(
+    events += [
+        new(
             EventType.OPERATION_BASELINE, execution=o.execution_id, attempt=o.attempt,
             operation=o.key,
             data={"kind": o.kind.value, "status": o.status.value, "version": o.version},
-        ))  # fmt: skip
-    for r in resources:
-        events.append(new(EventType.RESOURCE_BASELINE, execution=r.execution_id,
-                          attempt=r.attempt, data=_resource_data(r)))  # fmt: skip
+        )
+        for o in operations
+    ]  # fmt: skip
+    events += [
+        new(EventType.RESOURCE_BASELINE, execution=r.execution_id, attempt=r.attempt,
+            data=_resource_data(r))
+        for r in resources
+    ]  # fmt: skip
     return tuple(events)

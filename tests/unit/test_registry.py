@@ -301,6 +301,7 @@ def test_unknown_options_are_rejected(tmp_path: Path, port: str) -> None:
         ("container_runtime", "cpus", -1, "positive number"),
         ("container_runtime", "proxy_image", "--privileged", "must match"),
         ("agent_runner", "max_turns", 0, "positive integer"),
+        ("agent_runner", "effort", "extreme", "effort must be one of"),
         ("agent_runner", "permission_mode", "plan", "permission_mode"),
         ("agent_runner", "expected_version", "latest", "1.2.3"),
         ("agent_runner", "base_url", "http://llm.local", "https URL"),
@@ -821,6 +822,86 @@ def test_the_gateway_is_refused_outside_manual_mode(tmp_path: Path, tools: dict[
     with pytest.raises(ConfigError) as refused:
         plan(config(raw, tmp_path))
     assert "not available in mode 'supervised'" in str(refused.value), refused.value
+    raw["supervisor"] = {"rehearsal": True}  # ADR-0046 §3: a Gate 2 rehearsal only
+    plan(config(raw, tmp_path))
+
+
+def autonomous_data(tools: dict[str, str], tmp_path: Path, **runtime: Any) -> dict[str, Any]:
+    """Gate 1's own configuration, turned into what ADR-0050 §1 asks for."""
+    gate1 = Path(__file__).resolve().parents[2] / "deploy" / "gate1" / "ilmar.gate1.toml"
+    raw = tomllib.loads(gate1.read_text().replace("repository_id = 0", "repository_id = 7"))
+    raw["autonomy"]["mode"] = "autonomous"
+    raw["supervisor"] = {"enabled": True}
+    raw["secrets"] = {"source": "systemd-credentials"}
+    gateway = gateway_data(tools, tmp_path, **runtime)
+    options(raw, "container_runtime").update(
+        {k: v for k, v in options(gateway, "container_runtime").items() if k.startswith("gateway")}
+    )
+    runner = options(raw, "agent_runner")
+    del runner["api_key_env"]
+    runner["model_route"] = "gateway"
+    return raw
+
+
+def test_autonomous_mode_loads_with_a_network_of_the_gateways_own(
+    tmp_path: Path, tools: dict[str, str]
+) -> None:
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    assert plan(config(raw, tmp_path)).agent_sandbox.network is NetworkPolicy.GATEWAY
+
+
+@pytest.mark.parametrize("network", [None, "podman", "bridge", "host", "Podman"])
+def test_autonomous_mode_refuses_a_shared_network(
+    tmp_path: Path, tools: dict[str, str], network: str | None
+) -> None:
+    given = {} if network is None else {"gateway_egress_network": network}
+    raw = autonomous_data(tools, tmp_path, **given)
+    assert "network of the gateway's own" in plan_error(raw, tmp_path)
+
+
+def test_autonomous_mode_refuses_the_key_in_the_sandbox(
+    tmp_path: Path, tools: dict[str, str]
+) -> None:
+    raw = autonomous_data(tools, tmp_path)
+    runtime = options(raw, "container_runtime")
+    for key in [k for k in runtime if k.startswith("gateway")]:
+        del runtime[key]
+    runner = options(raw, "agent_runner")
+    del runner["model_route"]
+    runner["api_key_env"] = "ANTHROPIC_API_KEY"
+    assert "only through the gateway" in plan_error(raw, tmp_path)
+
+
+@pytest.mark.parametrize("missing", ["route", "network"])
+def test_ilmars_own_repository_needs_the_gateway_in_manual_mode_too(
+    tmp_path: Path, tools: dict[str, str], missing: str
+) -> None:
+    """ADR-0054 §4 (#111): the model key never enters the sandbox there."""
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    raw["autonomy"] = {"mode": "manual", "repository_id": 1441625109}
+    raw["supervisor"] = {"enabled": False}
+    raw["verification"]["self_repository"] = True
+    for port in ("task_provider", "source_control"):
+        options(raw, port)["repository"] = "Obtuse8053/Ilmar"
+    options(raw, "task_provider")["task_authors"] = ["alice"]
+    assert plan(config(raw, tmp_path)).agent_sandbox.network is NetworkPolicy.GATEWAY
+    runtime = options(raw, "container_runtime")
+    if missing == "network":
+        del runtime["gateway_egress_network"]
+        assert "network of the gateway's own" in plan_error(raw, tmp_path)
+        return
+    for key in [k for k in runtime if k.startswith("gateway")]:
+        del runtime[key]
+    runner = options(raw, "agent_runner")
+    del runner["model_route"]
+    runner["api_key_env"] = "ANTHROPIC_API_KEY"
+    assert "only through the gateway" in plan_error(raw, tmp_path)
+
+
+def test_a_malformed_task_author_is_refused(tmp_path: Path, tools: dict[str, str]) -> None:
+    raw = autonomous_data(tools, tmp_path, gateway_egress_network="ilmar-egress")
+    options(raw, "task_provider")["task_authors"] = ["not a login"]
+    assert "task_authors must be GitHub logins" in plan_error(raw, tmp_path)
 
 
 def test_the_gateway_needs_a_budget(tmp_path: Path, tools: dict[str, str]) -> None:

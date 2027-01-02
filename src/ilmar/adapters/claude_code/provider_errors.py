@@ -9,11 +9,20 @@ fail closed:
 * anything that mentions a spend, usage, credit, billing or quota limit is
   ``CAP``, even next to a 429;
 * any authentication, authorization or login failure is ``AUTH``;
-* only an ordinary rate limit or overload is ``RATE_LIMIT``, which is
-  transient.
+* an ordinary rate limit or overload is ``RATE_LIMIT``, and a provider that is
+  down or cannot be reached is ``UNAVAILABLE``: both are transient (#193);
+* the model gateway's own refusals (ADR-0037) all reach Claude Code as a 429
+  ``budget_exceeded``. Only the ones about cost are ``BUDGET``. The others mean
+  that a fault at the provider or the gateway halted the attempt, so they are
+  ``UNAVAILABLE``.
 
-``CAP`` and ``AUTH`` are never retried. #18 turns them into a durable
-suspension; until then the execution fails without a retry.
+The outage texts are what Claude Code 2.1.318 shows, recorded against a stand-in
+provider (``tests/fixtures/provider_errors``). They count only as Claude Code's own
+report, at the start of the text or after ``API Error:``: a task's output that
+mentions a 503 is no outage.
+
+``CAP``, ``AUTH`` and ``BUDGET`` are never retried. The first two also suspend all
+new work (#18).
 """
 
 from __future__ import annotations
@@ -25,7 +34,9 @@ import re
 class ProviderFailure(enum.Enum):
     CAP = "spend or usage limit"
     AUTH = "authentication or authorization"
+    BUDGET = "attempt budget used up"
     RATE_LIMIT = "rate limit"
+    UNAVAILABLE = "unavailable"
 
 
 _CAP = re.compile(
@@ -39,6 +50,18 @@ _AUTH = re.compile(
     re.IGNORECASE,
 )
 _RATE = re.compile(r"rate[ _-]?limit|\b429\b|too many requests|overloaded|\b529\b", re.IGNORECASE)
+_REJECTED = r"API Error:[^\n]{0,80}\(429\)[^\n]{0,10}"
+_BUDGET = re.compile(
+    _REJECTED + r"(?:this attempt's model budget cannot cover"
+    r"|this attempt is stopped: a request cost more than its reservation)"
+)
+_HALTED = re.compile(_REJECTED + r"(?:the attempt is halted|this attempt is stopped)")
+_UNAVAILABLE = re.compile(
+    r"API Error:\s*(?:50[0234]\b|connection\b|request timed out|[^\n]{0,200}"
+    r"\b(?:ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ENOTFOUND|EAI_AGAIN)\b)"
+    r"|\A\s*request timed out",
+    re.IGNORECASE,
+)
 
 
 def classify(text: str) -> ProviderFailure | None:
@@ -47,6 +70,12 @@ def classify(text: str) -> ProviderFailure | None:
         return ProviderFailure.CAP
     if _AUTH.search(text):
         return ProviderFailure.AUTH
+    if _BUDGET.search(text):
+        return ProviderFailure.BUDGET
+    if _HALTED.search(text):
+        return ProviderFailure.UNAVAILABLE
     if _RATE.search(text):
         return ProviderFailure.RATE_LIMIT
+    if _UNAVAILABLE.search(text):
+        return ProviderFailure.UNAVAILABLE
     return None

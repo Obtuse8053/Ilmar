@@ -47,13 +47,18 @@ kind = "github"
 # Ilmar's. That account is read from GET /user; a GitHub App installation token
 # cannot read it, so set bot_login = "<app-slug>[bot]" there. Without either,
 # Ilmar fails closed: it neither releases nor cancels anything.
-options = { repository = "Obtuse8053/Ilmar", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked", "proposal"], token_env = "GITHUB_TOKEN" }
+# ADR-0054: in a public repository, set task_authors = ["<login>", ...]. Then only issues
+# written by these accounts are tasks. An issue's author can change its text after you
+# labelled it. Without the setting, the label alone decides.
+# ADR-0052: retry_label (default "ilmar:retry") on an open, ready issue asks for a
+# failed task to be tried once more. Create the label in the repository.
+options = { repository = "your-account/your-project", eligible_label = "ilmar:ready", claimed_label = "ilmar:claimed", human_claim_labels = ["status:in-progress"], excluded_labels = ["needs:maintainer", "status:blocked", "proposal"], token_env = "GITHUB_TOKEN" }
 
 [adapters.source_control]
 kind = "github"
 # ADR-0016: use a token with contents and pull-request write access and *no*
 # workflow permission, so CI-configuration changes can never be pushed by Ilmar.
-options = { repository = "Obtuse8053/Ilmar", base_branch = "main", token_env = "GITHUB_TOKEN" }
+options = { repository = "your-account/your-project", base_branch = "main", token_env = "GITHUB_TOKEN" }
 
 [adapters.container_runtime]
 kind = "podman"
@@ -67,9 +72,12 @@ kind = "claude-code"
 # ADR-0017: the only secret in the agent sandbox; passed per command, never stored.
 # Build the image from images/claude-code/Containerfile at a pinned version.
 # The agent sandbox reaches only api.anthropic.com (or the host of base_url).
+# Also possible: model = "<model id>", and effort = "low", "medium", "high", "xhigh"
+# or "max". Without them Claude Code chooses, by its version; effort changes the cost.
 options = { image = "localhost/ilmar-claude-code:pinned", api_key_env = "ANTHROPIC_API_KEY" }
 #
-# ADR-0044: the model gateway, OFF by default, and only in manual mode. To use
+# ADR-0044: the model gateway, OFF by default, and only in manual mode or for a
+# Gate 2 rehearsal (ADR-0046: docs/operations/supervisor.md). To use
 # it, replace api_key_env above with model_route = "gateway", and add to
 # [adapters.container_runtime] options:
 #   gateway_image = "docker.io/library/python@sha256:<64 hex>"   # pinned by digest
@@ -92,8 +100,10 @@ memory_mb = 4096
 extra_protected_paths = ["docs/architecture/decisions/"]
 # Safety controls (ADR-0031): a candidate touching one is never pushed and its
 # task stays claimed and blocked for a maintainer. CI configuration,
-# .gitattributes and .gitmodules are always protected. Set self_repository when
-# the target is Ilmar's own repository to protect its safety-control code too.
+# .gitattributes and .gitmodules are always protected. self_repository adds Ilmar's
+# own safety-control code to the protected paths: a change to it becomes a pull request
+# that never merges by rule (ADR-0053). Ilmar's own repository as the target needs it,
+# with task_authors and the model gateway (ADR-0054).
 # Additions only; nothing removes a built-in entry.
 # self_repository = false
 # extra_safety_controls = []
@@ -142,7 +152,8 @@ timeout_seconds = 1200
 # with kill_switch_file, [verification], a pinned expected_version, and a
 # dedicated test repository: never Ilmar's own, bound by its immutable GitHub
 # repository ID (ADR-0040; `gh api repos/OWNER/NAME --jq .id`). The gate record
-# is written by a person with `ilmar gate record`.
+# is written by a person with `ilmar gate record`. "autonomous" (ADR-0050) needs
+# more: docs/operations/supervisor.md.
 # [autonomy]
 # mode = "manual"
 # poll_interval_seconds = 60

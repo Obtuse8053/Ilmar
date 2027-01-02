@@ -1,14 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """The protected safety controls (ADR-0031 §1, #92).
 
-A candidate that touches any of these paths is never pushed: it fails with
-reason code ``protected-path``, its evidence is kept and its task stays
-claimed and blocked for the maintainer.
+A candidate that touches a path of ``EVERY_TARGET``, or one the operator added, is
+never pushed: it fails with reason code ``protected-path``, its evidence is kept and
+its task stays claimed and blocked for the maintainer.
 
-The list is code in the running release. It is never read from a candidate,
+The paths of ``ILMAR_REPOSITORY`` are different: Ilmar may propose a change to them in
+its own repository, and the merge rule never merges it (ADR-0053, amendment of
+2026-12-31).
+
+The lists are code in the running release. They are never read from a candidate,
 a workspace or a target repository. The operator may add patterns
-(``[verification] extra_safety_controls``); nothing removes a built-in entry.
-This module is itself on the list.
+(``[verification] extra_safety_controls`` and ``extra_protected_paths``); nothing
+removes a built-in entry. This module is itself on the second list.
 """
 
 from __future__ import annotations
@@ -24,12 +28,12 @@ EVERY_TARGET: tuple[str, ...] = (
     "**/.gitattributes",  # filters and diff drivers run on checkout
     "**/.gitmodules",  # fetches other repositories
 )
-"""Protected in every target repository."""
+"""Never pushed, in any target repository: the provider or git may act on these files as
+soon as a branch is pushed or checked out, before anyone has looked."""
 
 ILMAR_REPOSITORY: tuple[str, ...] = (
     # Governance, the founding documents, and every instruction file or setting
     # that steers a later agent session, at any depth.
-    ".github/",
     "**/AGENTS.md",
     "**/CLAUDE.md",
     ".claude/",
@@ -53,22 +57,34 @@ ILMAR_REPOSITORY: tuple[str, ...] = (
     "scripts/",
     "images/",
     "deploy/",
-    # All of Ilmar's code (maintainer decision, review of #118, 2026-11-12):
-    # every file under src/ilmar/, at any depth, including __init__.py and any
-    # new top-level module. Every package there can alter agent execution,
-    # credentials, sandbox policy, coordination, verification or publication.
-    # This is the interim policy for Modes 1-2 (ADR-0031, Amendments); before
-    # Mode 3, a reviewed design decides how Ilmar may propose changes to its
-    # own code while safety-critical ones stay human-controlled.
-    "src/ilmar/",
+    # Ilmar's own code, narrowed by ADR-0053 §2 from the whole of src/ilmar/.
+    # Sandbox, gateway and credentials:
+    "src/ilmar/adapters/podman/",
+    "src/ilmar/adapters/credentials.py",
+    "src/ilmar/adapters/claude_code/credential_route.py",
+    "src/ilmar/core/secret_scan.py",
+    # It opens Ilmar's pull requests, and refuses to push a change to CI configuration:
+    "src/ilmar/adapters/github/source_control.py",
+    # Spending, stopping and gates:
+    "src/ilmar/domain/budget.py",
+    "src/ilmar/core/suspension.py",
+    "src/ilmar/core/kill_switch.py",
+    "src/ilmar/domain/gates.py",
+    "src/ilmar/domain/safety_controls.py",
+    # What every agent is told to work by (ADR-0055):
+    "src/ilmar/standards/",
+    "src/ilmar/core/standards.py",
+    # What is checked in every repository (ADR-0056):
+    "src/ilmar/domain/recipes.py",
 )
-"""Also protected when the target is Ilmar's own repository (``self_repository``)."""
+"""In Ilmar's own repository (``self_repository``), a change to these is flagged for review
+and waits for the maintainer. The merge rule must list every one of them
+(tests/architecture/test_safety_controls.py)."""
 
 
-def safety_controls(*, self_repository: bool, extra: Iterable[str] = ()) -> tuple[str, ...]:
-    """The patterns in force: the built-ins, then the operator's additions."""
-    built_in = EVERY_TARGET + (ILMAR_REPOSITORY if self_repository else ())
-    return tuple(dict.fromkeys((*built_in, *extra)))
+def safety_controls(extra: Iterable[str] = ()) -> tuple[str, ...]:
+    """What is never pushed: the built-ins, then the operator's additions."""
+    return tuple(dict.fromkeys((*EVERY_TARGET, *extra)))
 
 
 def touched(

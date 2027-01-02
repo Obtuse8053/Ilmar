@@ -80,7 +80,8 @@ maintainer's decision.
 
 ### C. After Gate 2: the path to self-improvement
 
-11. **The safety-kernel ADR** (`docs/self-improvement-design.md`).
+11. **The safety-kernel ADR** (`docs/self-improvement-design.md`): decided by the
+    smaller ADR-0053 instead.
 12. **#97, releases:** immutable build, human promotion, health gate and
     rollback.
 13. **#28 and #29** (maintainer): branch protection, secret scanning and
@@ -96,11 +97,11 @@ maintainer's decision.
 
 | Step | State |
 | --- | --- |
-| A3 gateway hardening (buffer cap, body timeout, header allow-list, egress network) | to do (#111) |
-| A4 the Mode 2 mode | to do; its evidence needs a rehearsal first (ADR-0046, Proposed) |
-| A6 provider-outage handling | to do; the soak covers refusals and rate limits |
+| A3 gateway hardening (buffer cap, body timeout, header allow-list, egress network) | done (#111; the network is opt-in, `supervisor.md`) |
+| A4 the Mode 2 mode | done (ADR-0050); usable only with a Gate 2 record |
+| A6 provider-outage handling | done (#193); the soak covers outages, refusals and rate limits |
 | B9 the gateway against the real API | needs a paid run and the maintainer's key |
-| B10 the soak run | needs ADR-0046 accepted and built, and an operator-installed supervisor |
+| B10 the soak run | needs a person to authorize the rehearsal (ADR-0046, built) and install the supervisor |
 
 ## Gate 2 acceptance criteria (proposed for #96)
 
@@ -137,7 +138,6 @@ record's form (ADR-0040).
 
 ## Recommended next steps, in order
 
-1. A3, gateway hardening, and A6, provider-outage handling. No live
-   credential or decision is needed.
-2. The maintainer's decision on ADR-0046, then its implementation.
+1. A3, gateway hardening, and A6, provider-outage handling: done.
+2. ADR-0046, the Gate 2 rehearsal: accepted and built; not yet run.
 3. B9, then B10, then the Mode 2 ADR and gate record.

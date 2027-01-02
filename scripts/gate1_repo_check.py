@@ -100,7 +100,7 @@ def mirror_branches(mirror: Path, *, run: Run = _run) -> dict[str, str]:
     return dict(line.split(" ", 1) for line in listing.splitlines() if line)
 
 
-def check_history(
+def check_history(  # noqa: C901 - older than the size limit
     mirror: Path, *, looks_like: Callable[[str], bool], run: Run = _run
 ) -> list[dict[str, str]]:
     """Findings at every path of every commit, and in every blob, reachable from any ref."""

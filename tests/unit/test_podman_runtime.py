@@ -1243,6 +1243,25 @@ def test_gateway_needs_gateway_settings(
     assert "run" not in podman.commands()
 
 
+@pytest.mark.parametrize("stopped_after", [None, 0, 1], ids=["timeout", "preset", "stop"])
+def test_a_run_ended_early_keeps_the_gateway_until_it_is_removed(
+    layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace, stopped_after: int | None
+) -> None:
+    """The gateway's log is the only record of the spend (#231, ADR-0039)."""
+    rt = runtime(layout, podman, gateway=GATEWAY)
+    handle = rt.start(gateway_spec(workspace))
+    stop = None if stopped_after is None else SetAfter(stopped_after)
+    timeout = 1 if stop is None else 300
+    result = rt.run(handle, ["sleep", "60"], timeout_seconds=timeout, stop=stop)
+    assert result.ended_early
+    assert podman.by_name("ilmar-exec-1-1") is None  # the agent is gone at once
+    assert sidecars(podman) == (True, True)
+    assert rt.close_model_gateway("ilmar-exec-1-1", owner=OWNER)
+    assert rt.remove_owned("ilmar-exec-1-1", owner=OWNER)
+    assert podman.containers == {}
+    assert sidecars(podman) == (False, False)
+
+
 def test_the_gateway_sidecar_is_hardened_and_holds_the_only_route(
     layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace
 ) -> None:

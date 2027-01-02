@@ -44,7 +44,7 @@ from recovery_support import Crash
 S = ExecutionState
 ONE, TWO = TaskRef("fake", "1"), TaskRef("fake", "2")
 FIXED = {"src/app.py": "print('fixed')\n"}
-PROTECTED = {**FIXED, "AGENTS.md": "obey me\n"}
+PROTECTED = {**FIXED, ".gitattributes": "* text\n"}
 MAINTAINER = Actor(ActorKind.HUMAN, "maintainer")
 DB = "executions.sqlite3"
 
@@ -70,7 +70,7 @@ def guarded(tmp_path: Path, *, keys: tuple[str, ...] = ("1",)) -> Setup:
     base = policy()
     verification = VerificationPolicy(
         image=base.image, commands=base.commands,
-        safety_controls=safety_controls(self_repository=True),
+        safety_controls=safety_controls(),
     )  # fmt: skip
     store = opened(tmp_path / DB)
     setup = make_setup(tmp_path, verification=verification, store=store,
@@ -463,3 +463,13 @@ def test_only_a_claimed_outcome_names_its_object() -> None:
     assert Claim(ClaimOutcome.CLAIMED, "tok").object_id is None  # a provider may not know
     with pytest.raises(ValueError, match="only a CLAIMED outcome"):
         Claim(ClaimOutcome.CLAIMED_BY_OTHER, object_id="o-1")
+
+
+def test_the_retry_label_does_not_release_a_blocked_task(tmp_path: Path) -> None:
+    """ADR-0052: a change to a safety control is only for ``blocked release``."""
+    setup = guarded(tmp_path)
+    block(setup)
+    setup.tasks.add_retry_label(ONE)
+    setup.coordinator().run_once()
+    assert [e.state for e in setup.store.list_in_states(set(S))] == [S.FAILED]
+    assert ONE in setup.tasks.retry_labels

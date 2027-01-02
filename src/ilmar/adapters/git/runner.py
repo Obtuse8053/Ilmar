@@ -97,6 +97,11 @@ class HardenedGit:
         self._protocols = tuple(allowed_protocols)
         self._timeout = timeout
 
+    @property
+    def executable(self) -> str:
+        """The git executable this runner starts."""
+        return self._git
+
     def environment(self, extra_config: Mapping[str, str] = {}) -> dict[str, str]:
         """The complete environment for one git process."""
         env = {
@@ -128,7 +133,7 @@ class HardenedGit:
     def run(
         self,
         *args: str,
-        input: bytes | None = None,
+        input: bytes | None = None,  # noqa: A002 - named as in subprocess.run
         extra_config: Mapping[str, str] = {},
         check: bool = True,
     ) -> GitResult:

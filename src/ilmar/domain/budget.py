@@ -3,9 +3,9 @@
 
 Amounts are integer micro-dollars (USD). A reservation is accounting, not a
 cost limit: it decides whether new work may *start*. It is charged in the
-same commit that starts an attempt, before any container exists, and in Mode 1
-it is never reduced, released or refunded. The provider's workspace spend
-limit is the hard cost limit.
+same commit that starts an attempt, before any container exists. The
+reservation itself is never changed, and it counts until the attempt has its
+final cost. The provider's workspace spend limit is the hard cost limit.
 
 Days and months are UTC, taken from the time the attempt starts (ADR-0028).
 """
@@ -68,7 +68,7 @@ class BudgetLimits:
 
 class ChargeKind(enum.Enum):
     RESERVATION = "reservation"
-    """Charged when an attempt starts; one per attempt; never reduced."""
+    """Charged when an attempt starts; one per attempt; its row is never changed."""
     EXTRA = "extra"
     """A reported cost above the reservation: it may raise a charge, never lower one."""
 
@@ -109,6 +109,35 @@ class Charge:
 
 
 @dataclass(frozen=True, slots=True)
+class FinalCost:
+    """What an attempt finally counts as, written once, when it ends. From then on
+    it counts instead of the attempt's reservation."""
+
+    execution_id: str
+    attempt: int
+    amount_micros: int
+    at: datetime
+
+    def __post_init__(self) -> None:
+        if not self.execution_id:
+            raise ValueError("a final cost names its execution")
+        if type(self.attempt) is not int or self.attempt < 1:
+            raise ValueError("attempt starts at 1")
+        if type(self.amount_micros) is not int or not 0 <= self.amount_micros <= MAX_MICROS:
+            raise ValueError("a final cost is a whole number of micro-dollars from 0")
+        if self.at.tzinfo is None:
+            raise ValueError("a final cost time is timezone-aware")
+
+    @property
+    def day(self) -> str:
+        return utc_day(self.at)
+
+    @property
+    def month(self) -> str:
+        return utc_month(self.at)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelSpend:
     """What a gateway recorded for one attempt's model requests (P5 part 2b).
 
@@ -123,9 +152,19 @@ class ModelSpend:
     unsettled_micros: int = 0
     overrun_micros: int = 0
     uncertain: str | None = None
+    from_bill: int = 0
+    """Requests whose input was estimated from an earlier bill (ADR-0051)."""
+    smallest_margin: int | None = None
+    """The smallest estimate minus billed input among them, in tokens."""
 
     def __post_init__(self) -> None:
-        for name in ("requests", "charged_micros", "unsettled_micros", "overrun_micros"):
+        for name in (
+            "requests",
+            "charged_micros",
+            "unsettled_micros",
+            "overrun_micros",
+            "from_bill",
+        ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value <= MAX_MICROS:
                 raise ValueError(f"{name} must be a whole number from 0")
@@ -140,10 +179,16 @@ class ModelSpend:
 
 @dataclass(frozen=True, slots=True)
 class BudgetTotals:
-    """What is charged in one UTC day and in its month."""
+    """What is charged in one UTC day and in its month.
+
+    ``day_micros`` and ``month_micros`` are what counts towards the allowances:
+    final amounts plus open reservations. The new fields are the part of them
+    that is final."""
 
     day_micros: int = 0
     month_micros: int = 0
+    day_spent_micros: int = 0
+    month_spent_micros: int = 0
 
 
 def exhausted(limits: BudgetLimits, totals: BudgetTotals, adding: int) -> SuspensionReason | None:
@@ -160,6 +205,9 @@ class SuspensionReason(enum.Enum):
     BUDGET_DAILY = "budget-daily"
     BUDGET_MONTHLY = "budget-monthly"
     PROVIDER_CAP = "provider-cap"
+    PROVIDER_UNAVAILABLE = "provider-unavailable"
+    """Agent runs in a row met a provider outage (ADR-0029 §5, #193). Nothing can
+    show Ilmar that it is over, so the operator decides when to resume."""
     KILL_SWITCH = "kill-switch"
     OPERATOR = "operator-suspended"
     CLOCK_ANOMALY = "clock-anomaly"

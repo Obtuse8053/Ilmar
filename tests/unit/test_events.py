@@ -265,6 +265,7 @@ ADR_CODES = {
 
 
 ADDED_CODES = {
+    "task-author-unlisted",  # ADR-0054
     "no-changes",
     "ci-config-changed",
     "checkout-failed",  # #17 part 3
@@ -291,10 +292,13 @@ ADDED_CODES = {
     "spend-reviewed",  # P5 part 2b: also the suspension reason
     "gate-recorded",  # ADR-0040 (#91)
     "gate-revoked",  # ADR-0040 (#91)
+    "gate-reviewed",  # ADR-0050 (#96)
     "trial-authorized",  # ADR-0041 (#93)
     "trial-revoked",  # ADR-0041 (#93)
     "provider-rate-limited",  # ADR-0029 §5 (#90)
     "provider-refused",  # ADR-0029 §5 (#90)
+    "provider-unavailable",  # ADR-0029 §5 (#193): also the suspension reason
+    "attempt-budget-used",  # ADR-0029 §5 (#193)
     "candidate-secret",  # ADR-0038 (#110)
     "protected-path",  # ADR-0031 (#92)
     "budget-reserved",  # ADR-0029 §2 and §3 (#18)

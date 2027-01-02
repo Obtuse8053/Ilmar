@@ -1,0 +1,76 @@
+{
+  "at": "2026-12-29T23:03:38+00:00",
+  "claude_code_version": "2.1.318",
+  "events": [
+    {
+      "after_result": false,
+      "subtype": "init",
+      "type": "system"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "assistant"
+    },
+    {
+      "after_result": false,
+      "subtype": "task_started",
+      "type": "system"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "tool_progress"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "tool_progress"
+    },
+    {
+      "after_result": false,
+      "subtype": "task_notification",
+      "type": "system"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "user"
+    },
+    {
+      "after_result": false,
+      "subtype": null,
+      "type": "assistant"
+    },
+    {
+      "after_result": false,
+      "subtype": "success",
+      "type": "result"
+    }
+  ],
+  "image": "localhost/ilmar-claude-code:2.1.318",
+  "note": "Recorded from the real Claude Code against the stand-in provider, without a network or a paid request, while one Bash command took 65 seconds (#244). Not gate evidence.",
+  "provenance": "recorded",
+  "samples": [
+    {
+      "elapsed_time_seconds": 30,
+      "heartbeat": true,
+      "parent_tool_use_id": "toolu_stub",
+      "session_id": "redacted",
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_stub-heartbeat-0",
+      "type": "tool_progress",
+      "uuid": "redacted"
+    },
+    {
+      "elapsed_time_seconds": 60,
+      "heartbeat": true,
+      "parent_tool_use_id": "toolu_stub",
+      "session_id": "redacted",
+      "tool_name": "Bash",
+      "tool_use_id": "toolu_stub-heartbeat-1",
+      "type": "tool_progress",
+      "uuid": "redacted"
+    }
+  ]
+}

@@ -57,7 +57,11 @@ class TestFakeTaskProvider(TaskProviderContract):
         assert isinstance(provider, FakeTaskProvider)
         provider.claim_as(task.ref, "someone-else")
 
-    def change(self, provider: TaskProvider, task: Task, what: str) -> None:
+    def add_retry_label(self, provider: TaskProvider, task: Task) -> None:
+        assert isinstance(provider, FakeTaskProvider)
+        provider.add_retry_label(task.ref)
+
+    def change(self, provider: TaskProvider, task: Task, what: str) -> None:  # noqa: C901 - older than the size limit
         assert isinstance(provider, FakeTaskProvider)
         tracked = provider.tracked(task.ref)
         if what == "close":

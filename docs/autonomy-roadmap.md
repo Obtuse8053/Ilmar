@@ -18,7 +18,7 @@ passes.
 | 0. Manual (today) | — | `ilmar run --once`, started by a human | Provider workspace cap | — |
 | 1. Supervised autonomy | M3 | `ilmar run --loop` on approved tasks, operator on call, restarts manual | Provider workspace cap | #93 |
 | 2. Budget-limited autonomy | M4 | Unattended processing and pull requests; supervisor restarts | Ilmar's own model gateway sidecar per attempt (ADR-0037, ADR-0039), plus the provider cap | #96 |
-| 3. Controlled self-hosting | M4 | Ilmar works on itself; humans promote releases; health-gated rollback | As Mode 2 | #98 |
+| 3. Controlled self-hosting | M4 | Ilmar works on itself; its routine changes merge and install by rule, the rest wait for the maintainer (ADR-0053); automatic rollback | As Mode 2 | #98 |
 
 A mode needs all three of: `[autonomy] mode`, a gate record written by the
 human-run `ilmar gate record`, and the `--loop` flag. A higher mode keeps
@@ -28,16 +28,18 @@ exhausted budget always ends in a suspended state.
 ## Rules that hold in every mode
 
 - **Humans merge every pull request and promote every release.** No
-  configuration setting can change this. Automated promotion is out of scope.
+  configuration setting can change this. The one exception is ADR-0053: in
+  Mode 3, routine changes to Ilmar's own repository merge and install by rule.
+  Merging is off until the maintainer turns it on (`operations/merging.md`).
 - **Ilmar never pushes a change to a safety control** (#92, ADR-0031). A
   candidate that touches a protected path is frozen with its evidence and left
   for the maintainer. The protected list and the verification policy come from
   the running release and the operator's configuration, never from a
   candidate.
-  - **Interim, for Modes 1 and 2:** in Ilmar's own repository the whole of
-    `src/ilmar/` is protected (ADR-0031 amendment, 2026-11-12).
-  - **Before Mode 3:** a reviewed design must decide how Ilmar can propose
-    self-improvements while safety-critical changes stay human-controlled.
+  - **In Ilmar's own repository**, ADR-0053 lists more protected parts. Ilmar
+    may propose a change to them as a pull request, which never merges by rule
+    and waits for the maintainer. Ilmar's own repository is a target only
+    under the conditions of ADR-0054.
 - **Reservations are accounting, not cost limits.** In Mode 1 each execution
   is charged a fixed, conservative reservation before it starts, and the
   charge is never reduced. A reservation decides only whether new work may
@@ -78,9 +80,9 @@ What the sidecar does:
 - **Admission.** Each request is checked against strict shapes and a beta
   allow-list, and an estimated reservation is taken before it is forwarded.
 - **Halts.** A complete, trusted usage report is charged in full. Anything
-  else (an untrusted report, a non-200 status, an unreachable provider, or
-  an error in the gateway itself) charges the whole reservation and halts
-  the attempt.
+  else (an untrusted report, a non-200 status, a lost connection, or an
+  error in the gateway itself) charges the whole reservation and halts the
+  attempt. A provider never connected to halts it without a charge.
 - **Settlement.** Settlement into the ledger, crash recovery and the
   human spending review are ADR-0039.
 
@@ -103,10 +105,10 @@ a provable input bound from the provider.
 An operator-installed supervisor (a systemd user unit or a Podman Quadlet)
 owns process restarts and the external kill switch (#95, Mode 2). Restarts
 and version upgrades are separate paths with separate counters. Ilmar never
-restarts itself. Upgrades exist only in Mode 3 (#97): an immutable release,
-built from a human-merged commit whose CI was green on that SHA, is promoted
-by a human and rolled back once, automatically, if its health gate fails.
-Releases with schema migrations never roll back automatically.
+restarts itself. Upgrades exist only in Mode 3 (#97, ADR-0053): a script
+installs the new `main` and puts the previous version back if the start-up
+checks fail. Ilmar then stops until the maintainer resumes it. A change to the
+database format is not installed without the maintainer.
 
 ## Milestones and critical path
 
@@ -122,8 +124,7 @@ safety controls) and #59 (quarantine recovery). #87 (stray labels) is off the
 critical path. #14 and #51 are outside the autonomy path.
 
 Gate 1 runs on a dedicated test repository. MANIFEST §10 places work on
-Ilmar's own repository in M4, so pointing the loop at this repository waits
-for the maintainer's decision after Gate 1.
+Ilmar's own repository in M4; ADR-0054 decides how the loop gets there.
 
 ### Credential containment by gate (maintainer decisions, 2026-11-11)
 

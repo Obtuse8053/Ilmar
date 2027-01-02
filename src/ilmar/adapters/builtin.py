@@ -112,19 +112,23 @@ def github_tasks(options: Options, context: BuildContext) -> Plan:
     repository = options.string("repository")
     eligible = options.string("eligible_label", "ilmar:ready")
     claimed = options.string("claimed_label", "ilmar:claimed")
+    retry = options.string("retry_label", "ilmar:retry")
     excluded = options.strings("excluded_labels")
     human = options.strings("human_claim_labels")
     skip_assigned = options.boolean("skip_assigned", True)
     bot_login = options.optional_string("bot_login")
+    authors = options.strings("task_authors")
     token_env = options.env_name("token_env")
     api_url = options.https_url("api_url", DEFAULT_API_URL)
     check_settings(
         repository=repository,
         eligible_label=eligible,
         claimed_label=claimed,
+        retry_label=retry,
         excluded_labels=excluded,
         human_claim_labels=human,
         bot_login=bot_login,
+        task_authors=authors,
     )
 
     def create(secrets: Secrets) -> GitHubTaskProvider:
@@ -135,10 +139,12 @@ def github_tasks(options: Options, context: BuildContext) -> Plan:
             instance_id=context.instance_id,
             eligible_label=eligible,
             claimed_label=claimed,
+            retry_label=retry,
             excluded_labels=excluded,
             human_claim_labels=human,
             skip_assigned=skip_assigned,
             bot_login=bot_login,
+            task_authors=authors,
         )
 
     return Plan(
@@ -338,7 +344,7 @@ def _read_gateway_policy(path: Path, options: Options) -> str:
 # -- Claude Code -------------------------------------------------------------------------
 
 
-def claude_code_runner(options: Options, context: BuildContext) -> Plan:
+def claude_code_runner(options: Options, context: BuildContext) -> Plan:  # noqa: ARG001 - every factory takes it
     from ilmar.adapters.claude_code.credential_route import SEALED_PATHS
     from ilmar.adapters.claude_code.runner import ClaudeCodeRunner, ClaudeCodeSettings
 
@@ -359,6 +365,7 @@ def claude_code_runner(options: Options, context: BuildContext) -> Plan:
     settings = ClaudeCodeSettings(
         executable=_executable(options, "executable", "claude"),
         model=options.optional_string("model"),
+        effort=options.optional_string("effort"),
         max_turns=options.positive_int("max_turns", 200),
         permission_mode=options.string("permission_mode", "bypassPermissions"),
         expected_version=options.optional_string("expected_version"),
@@ -396,7 +403,7 @@ def sqlite_store(options: Options, context: BuildContext) -> Plan:
     if resolved == workspaces or resolved.is_relative_to(workspaces):
         raise options.error("path", "must not be under the workspaces directory agents write to")
 
-    def create(secrets: Secrets) -> SQLiteExecutionStore:
+    def create(secrets: Secrets) -> SQLiteExecutionStore:  # noqa: ARG001 - every step takes them
         resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         return SQLiteExecutionStore(resolved)
 

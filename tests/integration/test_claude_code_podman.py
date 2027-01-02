@@ -17,6 +17,7 @@ import pytest
 
 from ilmar.adapters.claude_code import ClaudeCodeRunner, ClaudeCodeSettings
 from ilmar.adapters.claude_code.credential_route import SEALED_PATHS
+from ilmar.adapters.git.trees import read_workspace
 from ilmar.adapters.podman import PodmanRuntime
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.domain.agent import AgentOutcome
@@ -30,6 +31,7 @@ from contracts.agent_runner import REQUEST, AgentRunnerContract, AgentScenario
 from integration.podman_support import (
     IMAGE,
     PODMAN,
+    PROXY_IMAGE,
     identity_of,
     make_workspace,
     per_worker,
@@ -188,3 +190,43 @@ def test_another_credential_route_refuses_before_claude_runs_on_real_podman(
     finally:
         runtime.stop(handle, owner=OWNER)
         remove_everything(name)
+
+
+def test_python_the_agent_runs_leaves_no_compiled_files_to_publish(layout: WorkspaceLayout) -> None:
+    """#201: the agent runs a project's tests with real Python. Everything in the
+    workspace is frozen and published, so no bytecode may be left there."""
+    require(("proxy image", PROXY_IMAGE))  # an image with Python
+    name = per_worker("ilmar-it-claude-python")
+    remove_everything(name)
+    workspace = make_workspace(layout, "claude-python")
+    (workspace / "calc.py").write_text("X = 1\n")
+    (workspace / "tests").mkdir()
+    (workspace / "tests" / "__init__.py").touch()
+    (workspace / "tests" / "test_calc.py").write_text(
+        "import unittest\n\nimport calc\n\n\nclass T(unittest.TestCase):\n"
+        "    def test_x(self):\n        self.assertEqual(calc.X, 1)\n"
+    )
+    before = {entry.path for entry in read_workspace(workspace)}
+    fake = workspace / FAKE
+    fake.mkdir()
+    script = fake / "claude"
+    head, rest = shell_script(AgentScenario.COMPLETES, f"/workspace/{FAKE}/record").split("\n", 1)
+    run_tests = (
+        f"python3 -m unittest discover -s tests -t . 2> /workspace/{FAKE}/tests.log || exit 9"
+    )
+    script.write_text(f"{head}\n{run_tests}\n{rest}")
+    script.chmod(0o755)
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=PROXY_IMAGE, host_workspace=workspace, name=name, owner=OWNER,
+                      workspace_identity=identity_of(workspace), sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    try:
+        result = ClaudeCodeRunner(api_key=KEY, settings=settings()).run(runtime, handle, REQUEST)
+        assert result.outcome is AgentOutcome.COMPLETED, result.summary
+        assert "Ran 1 test" in (fake / "tests.log").read_text()  # Python really ran them
+    finally:
+        runtime.stop(handle, owner=OWNER)
+        remove_everything(name)
+    after = {entry.path for entry in read_workspace(workspace)}
+    assert {p for p in after - before if not p.startswith(FAKE.encode())} == set()

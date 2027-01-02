@@ -20,7 +20,9 @@ default permission mode is ``bypassPermissions``, which Claude Code's
 documentation reserves for isolated environments. ``--strict-mcp-config``
 without an MCP config means no MCP servers, hence no extra network
 destinations. ``CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`` turns off
-auto-updates, telemetry and error reporting.
+auto-updates, telemetry and error reporting. ``PYTHONDONTWRITEBYTECODE`` keeps
+the Python the agent runs, such as a project's tests, from leaving compiled
+files in the workspace: everything there is frozen and published (#201).
 
 **Stream (ADR-0035).** Standard output goes, chunk by chunk, to a
 :class:`~ilmar.adapters.claude_code.stream.StreamValidator`; none of it is
@@ -54,6 +56,7 @@ from ilmar.domain.workspace import ContainerHandle, ModelAccess, StopSignal
 from ilmar.ports.container_runtime import ContainerRuntime
 
 _PERMISSION_MODES = frozenset({"bypassPermissions", "acceptEdits", "dontAsk"})
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$")
 _VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 _SUMMARY_LIMIT = 4000
@@ -65,6 +68,8 @@ REDACTED = "[redacted]"
 class ClaudeCodeSettings:
     executable: str = "claude"
     model: str | None = None
+    effort: str | None = None
+    """``None`` leaves it to Claude Code, which chooses by model and version (#219)."""
     max_turns: int | None = 200
     permission_mode: str = "bypassPermissions"
     expected_version: str | None = None
@@ -80,6 +85,9 @@ class ClaudeCodeSettings:
             raise ValueError(f"permission_mode must be one of {sorted(_PERMISSION_MODES)}")
         if self.model is not None and not _MODEL.match(self.model):
             raise ValueError(f"invalid model name: {self.model!r}")
+        if self.effort is not None and self.effort not in _EFFORTS:
+            # Claude Code only warns about an unknown level, then uses its default.
+            raise ValueError(f"effort must be one of {', '.join(_EFFORTS)}")
         if self.max_turns is not None and self.max_turns < 1:
             raise ValueError("max_turns must be positive")
         if self.expected_version is not None and not _VERSION.match(self.expected_version):
@@ -110,7 +118,7 @@ class ClaudeCodeRunner:
     def name(self) -> str:
         return self._name
 
-    def run(
+    def run(  # noqa: C901 - older than the size limit
         self,
         runtime: ContainerRuntime,
         container: ContainerHandle,
@@ -160,10 +168,12 @@ class ClaudeCodeRunner:
                 result.exit_code,
             )
         if result.rejected or validator.rejection is not None:
-            # Only the kind and the line number: never a line of the stream. The
-            # last line of standard error, redacted, says why (ADR-0035 §4, §6).
+            # The kind, the line number and what is wrong with the line, never its
+            # content. The last line of standard error, redacted, may say more
+            # (ADR-0035 §4, §6).
             rejection = validator.rejection
             text = str(rejection) if rejection is not None else "malformed stream"
+            text = self._redact(text, env)
             detail = self._stderr_detail(result.stderr, env)
             summary = f"{text} ({detail})" if detail else text
             if rejection is not None and rejection.kind is Violation.MISSING_RESULT:
@@ -201,6 +211,10 @@ class ClaudeCodeRunner:
             return AgentResult(AgentOutcome.FAILED, summary, exit_code)
         if failure is ProviderFailure.RATE_LIMIT:
             outcome = AgentOutcome.RATE_LIMITED
+        elif failure is ProviderFailure.UNAVAILABLE:
+            outcome = AgentOutcome.PROVIDER_UNAVAILABLE
+        elif failure is ProviderFailure.BUDGET:
+            outcome = AgentOutcome.BUDGET_USED
         else:  # CAP or AUTH: fail closed, never retried
             outcome = AgentOutcome.PROVIDER_REFUSED
         return AgentResult(outcome, f"provider {failure.value}: {summary}", exit_code)
@@ -227,6 +241,8 @@ class ClaudeCodeRunner:
             argv += ["--max-turns", str(settings.max_turns)]
         if settings.model is not None:
             argv += ["--model", settings.model]
+        if settings.effort is not None:
+            argv += ["--effort", settings.effort]
         return argv
 
     def _environment(self, route: ModelAccess | None = None) -> dict[str, str]:
@@ -240,6 +256,7 @@ class ClaudeCodeRunner:
             "DISABLE_AUTOUPDATER": "1",
             "DISABLE_TELEMETRY": "1",
             "DISABLE_ERROR_REPORTING": "1",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         if route is not None:
             env["ANTHROPIC_BASE_URL"] = route.base_url

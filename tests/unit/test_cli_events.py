@@ -393,3 +393,118 @@ def test_a_corrupted_stream_is_an_integrity_failure(covered: Path, name: str) ->
         assert "the event at seq 4 is corrupt" in err
         assert out.splitlines() == stored_lines(covered)[:3]  # everything before it
     assert digest(covered) == before
+
+
+# -- --last -------------------------------------------------------------------------------
+
+
+def test_last_with_fewer_events_than_n_prints_them_all(covered: Path) -> None:
+    every = stored_lines(covered)
+    code, out, _ = ilmar("events", "--db", str(covered), "--last", str(len(every) + 5))
+    assert code == 0
+    assert out.splitlines() == every
+
+
+def test_last_with_more_events_than_n_prints_the_newest_in_order(covered: Path) -> None:
+    every = stored_lines(covered)
+    assert len(every) > 3
+    code, out, _ = ilmar("events", "--db", str(covered), "--last", "3")
+    assert code == 0
+    assert out.splitlines() == every[-3:]
+
+
+def test_last_is_the_same_across_read_batches(
+    covered: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_events, "_BATCH", 2)  # the tail must survive batch boundaries
+    every = stored_lines(covered)
+    for n in (1, 3, len(every) - 1):
+        code, out, _ = ilmar("events", "--db", str(covered), "--last", str(n))
+        assert code == 0
+        assert out.splitlines() == every[-n:]
+
+
+def test_last_counts_only_matching_events(covered: Path) -> None:
+    every = stored_lines(covered)
+    assert len(every) > 5
+    code, out, _ = ilmar("events", "--db", str(covered), "--execution", "q", "--last", "1")
+    matching = ilmar("events", "--db", str(covered), "--execution", "q")[1].splitlines()
+    assert code == 0
+    assert len(matching) == 2
+    assert out.splitlines() == matching[-1:]
+    code, out, _ = ilmar("events", "--db", str(covered), "--type", "operation", "--last", "2")
+    operations = ilmar("events", "--db", str(covered), "--type", "operation")[1].splitlines()
+    assert code == 0
+    assert out.splitlines() == operations[-2:]
+    after = ilmar("events", "--db", str(covered), "--after", "5", "--last", "2")[1]
+    assert after.splitlines() == every[-2:]
+
+
+def test_last_with_text_format_prints_the_newest_readable_lines(covered: Path) -> None:
+    full = ilmar("events", "--db", str(covered), "--format", "text")[1].splitlines()
+    code, out, _ = ilmar("events", "--db", str(covered), "--format", "text", "--last", "2")
+    assert code == 0
+    assert out.splitlines() == full[-2:]
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ("events", "--last", "2", "--limit", "2"),
+        ("events", "--limit", "2", "--last", "2"),
+        ("events", "--last", "0"),
+        ("events", "verify", "--last", "2"),
+        ("events", "verify", "--last", "2", "--format", "json"),
+    ],
+    ids=" ".join,
+)
+def test_last_refused_combinations_are_exit_3(covered: Path, argv: tuple[str, ...]) -> None:
+    code, out, _ = ilmar(*argv, "--db", str(covered))
+    assert code == 3
+    assert out == ""
+
+
+def test_last_refusal_says_why(covered: Path) -> None:
+    code, _, err = ilmar("events", "--db", str(covered), "--last", "2", "--limit", "2")
+    assert code == 3
+    assert err.startswith("error:")
+    assert "--last and --limit cannot be combined" in err
+    code, _, err = ilmar("events", "verify", "--db", str(covered), "--last", "2")
+    assert code == 3
+    assert "--last" in err
+
+
+def test_last_reports_a_corrupt_event_and_prints_only_what_precedes_it(covered: Path) -> None:
+    edit(
+        covered,
+        "DROP TRIGGER events_are_append_only_update",
+        "UPDATE events SET line = substr(line, 2) WHERE seq = 4",
+    )
+    every = stored_lines(covered)
+    code, out, err = ilmar("events", "--db", str(covered), "--last", "10")
+    assert code == 1
+    assert "the event at seq 4 is corrupt" in err
+    assert out.splitlines() == every[:3]  # nothing from seq 4 on
+    code, out, _ = ilmar("events", "--db", str(covered), "--last", "2")
+    assert code == 1
+    assert out.splitlines() == every[1:3]
+
+
+def test_follow_with_last_prints_the_tail_then_the_new_events(covered: Path) -> None:
+    before = stored_lines(covered)
+    start = len(before)
+    polls: list[int] = []
+
+    def sleep(seconds: float) -> None:
+        polls.append(len(polls))
+        if len(polls) == 1:
+            with SQLiteExecutionStore(covered) as store:  # another process writes meanwhile
+                store.claim_instance("inst", now=at(20))
+        elif len(polls) == 2:
+            raise KeyboardInterrupt
+
+    code, out, _ = ilmar("events", "--db", str(covered), "--follow", "--last", "2", sleep=sleep)
+    assert code == 0
+    new = stored_lines(covered)[start:]
+    assert new
+    assert out.splitlines() == before[-2:] + new

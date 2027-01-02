@@ -16,8 +16,15 @@ in micro-dollars, its ledger reservation.
   it adds its own system and tool prompts and message framing, and tokenizes
   in its own way. So the input term is an **estimate**: the body's bytes, plus
   per-message, tool-prompt and (when allowed) per-image allowances, at the
-  dearest input-side rate (input, either cache write or cache read; scaled to
-  the long-context rates above the model's threshold).
+  dearest input-side rate the request can be billed at (input, cache write or
+  cache read; scaled to the long-context rates above the model's threshold).
+  The 1-hour cache write counts only when the request asks for it: the
+  provider writes for 5 minutes unless told otherwise (ADR-0051, #242).
+* *A request that continues an earlier one* starts from what that one was
+  billed (ADR-0051): its input and output tokens, plus the bytes of the
+  messages added since, never above the byte estimate. That rests on two things
+  the provider does not guarantee: the repeated part is billed no more than
+  before, and new content never costs more tokens than it has bytes.
 
 **The rule.** A request is forwarded only if
 
@@ -31,6 +38,9 @@ what the provider reported, in full, never capped at its reservation:
   before ``message_stop``, is charged its whole reservation, even when
   ``message_stop`` arrived, and **halts the attempt**: what the provider will
   bill for it is unknown, so the gateway forwards nothing more for it;
+* a complete error response is charged its whole reservation too, and a provider
+  that could not be connected to nothing (no request was sent); both **halt the
+  attempt**;
 * a report that costs more than the reservation (the estimate was wrong) is
   charged in full, recorded as an *overrun*, and also **halts the attempt**.
 
@@ -65,14 +75,20 @@ micro-dollars, always rounded up.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 MILLION = 1_000_000
+KEPT_BILLS = 32
+"""How many billed requests of one attempt a later one may continue."""
+_SETTINGS = ("model", "tool_choice", "thinking", "output_config", "context_management")
+"""With ``system``, ``tools`` and the beta values: what besides the messages
+decides how many tokens a request is billed for."""
 REPORTED = "reported"
 """The settlement reason of a complete, valid usage report."""
 
@@ -136,6 +152,8 @@ SYSTEM_MESSAGE_BLOCKS = frozenset({"text", "tool_addition", "tool_removal"})
 TOOL_CHANGE_BLOCK_KEYS = frozenset({"type", "tool", "cache_control"})
 TEXT_BLOCK_KEYS = frozenset({"type", "text", "cache_control"})
 CACHE_TTLS = frozenset({"5m", "1h"})
+_FIVE_MINUTES = ({"type": "ephemeral"}, {"type": "ephemeral", "ttl": "5m"})
+"""The markers that ask for a 5-minute cache write, the provider's default."""
 RESPONSE_BLOCKS = frozenset({"text", "thinking", "redacted_thinking", "tool_use"})
 STREAM_EVENTS = frozenset(
     {
@@ -150,9 +168,17 @@ USAGE_KEYS = frozenset(
     {
         "input_tokens", "output_tokens", "cache_creation_input_tokens",
         "cache_read_input_tokens", "cache_creation", "server_tool_use", "service_tier",
+        "inference_geo", "output_tokens_details", "speed", "iterations", "fallback_credit",
     }
 )  # fmt: skip
 """A usage report with any other key is not understood and keeps the reservation."""
+STANDARD_PRICED = {
+    "service_tier": "standard",
+    "inference_geo": "global",  # ``us`` costs 1.1 times every rate
+    "speed": "standard",  # ``fast`` has prices of its own
+    "fallback_credit": None,
+}
+"""The only value, besides null, at which the attested prices hold."""
 CACHE_CREATION_KEYS = frozenset({"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"})
 
 
@@ -194,6 +220,12 @@ class ModelPrice:
         scale = self.long_context_input
         first, second, third, fourth = (-(-r * scale // self.input) for r in rates)
         return first, second, third, fourth
+
+    def dearest_input_rate(self, input_tokens: int, *, hour: bool) -> int:
+        """The most one input token can cost. ``hour``: 1-hour cache writes can
+        be billed."""
+        plain, write_5m, write_1h, read = self.input_rates(input_tokens)
+        return max(plain, write_5m, read, write_1h if hour else 0)
 
     def output_rate(self, input_tokens: int) -> int:
         if not self.long_context(input_tokens) or self.long_context_output is None:
@@ -255,6 +287,8 @@ class Admitted:
     dropped: tuple[str, ...] = ()
     """Values the client sent that are dropped because their feature is unused."""
     streamed: bool = False
+    from_bill: bool = False
+    """``input_estimate`` starts from an earlier request's bill (ADR-0051)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,6 +297,9 @@ class Settled:
     reservation: int
     reason: str
     """``reported``, or why the whole reservation was kept (``incomplete``, a usage problem)."""
+    input_tokens: int = 0
+    """All billed input, cached or not. Only of a trusted report."""
+    output_tokens: int = 0
 
     @property
     def overrun(self) -> int:
@@ -272,6 +309,99 @@ class Settled:
     def trusted(self) -> bool:
         """A complete, valid report: the only settlement that lets the attempt go on."""
         return self.reason == REPORTED
+
+
+@dataclass(frozen=True, slots=True)
+class Shape:
+    """What of a request decides the tokens it is billed for, as digests."""
+
+    settings: str
+    messages: tuple[str, ...]
+
+
+def _digest(value: object) -> str:
+    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _unmarked(block: object) -> object:
+    """A content block without its cache marker, which is not billed. Anything
+    else under that name stays, so it cannot hide content from the digest."""
+    if not isinstance(block, dict):
+        return block
+    kept = dict(block)
+    marker = kept.get("cache_control")
+    if (
+        isinstance(marker, dict)
+        and set(marker) <= {"type", "ttl"}
+        and marker.get("type") == "ephemeral"
+        and marker.get("ttl", "5m") in tuple(CACHE_TTLS)  # any value may be sent
+    ):
+        del kept["cache_control"]
+    if kept.get("type") == "tool_result" and isinstance(kept.get("content"), list):
+        kept["content"] = [_unmarked(inner) for inner in kept["content"]]
+    return kept
+
+
+def _may_write_for_an_hour(request: Mapping[str, Any]) -> bool:
+    """Whether any ``cache_control`` in the request is something else than a plain
+    5-minute marker. It looks everywhere, also where a marker has no meaning, and
+    whatever it does not recognise counts: a mistake only makes the request dearer."""
+    todo: list[object] = [request]
+    while todo:
+        value = todo.pop()
+        if isinstance(value, dict):
+            if "cache_control" in value and value["cache_control"] not in _FIVE_MINUTES:
+                return True
+            todo.extend(value.values())
+        elif isinstance(value, list):
+            todo.extend(value)
+    return False
+
+
+def _blocks_of(content: object) -> object:
+    """Text written as a string and as one text block is the same content."""
+    if isinstance(content, str):
+        return [{"type": "text", "text": content}]
+    if isinstance(content, list):
+        return [_unmarked(block) for block in content]
+    return content
+
+
+def shape_of(request: Mapping[str, Any], betas: tuple[str, ...]) -> Shape | None:
+    """The digests of an admitted request, or ``None`` when no bill may be
+    carried over to or from it, because the provider may remove earlier content
+    before billing."""
+    managed = request.get("context_management")
+    if managed is not None and not all(
+        edit.get("type") == _CLEAR_THINKING and edit.get("keep") == "all"
+        for edit in managed["edits"]
+    ):
+        return None
+    settings = [request.get(name) for name in _SETTINGS]
+    settings += [_blocks_of(request.get("system")), [_unmarked(t) for t in _tools(request)]]
+    settings.append(sorted(betas))
+    return Shape(
+        _digest(settings),
+        tuple(_digest({**m, "content": _blocks_of(m.get("content"))}) for m in request["messages"]),
+    )
+
+
+def _added(messages: list[Any], policy: AdmissionPolicy) -> int | None:
+    """The byte estimate of messages no bill covers, or ``None`` when they can
+    add tokens that their bytes do not show (a tool change, a per-turn setting)."""
+    total = 0
+    for message in messages:
+        content = message.get("content")
+        blocks = content if isinstance(content, list) else []
+        if message.get("role") == "system" and (
+            "output_config" in message or any(b.get("type") != "text" for b in blocks)
+        ):
+            return None
+        text = json.dumps(message, separators=(",", ":"), ensure_ascii=False)
+        total += len(text.encode("utf-8", "surrogatepass"))
+        total += (1 + len(blocks)) * policy.message_overhead_tokens
+    return total
 
 
 @dataclass
@@ -286,6 +416,10 @@ class Budget:
     halt_reason: str | None = None
     """Why the attempt stopped: the first untrusted report, or an overrun."""
     in_flight: dict[int, int] = field(default_factory=dict)
+    _sent: dict[int, Shape] = field(default_factory=dict, repr=False)
+    """The shapes of the requests in flight, by ticket."""
+    _bills: list[tuple[Shape, int]] = field(default_factory=list, repr=False)
+    """Trusted requests: their shape, and their billed input and output tokens."""
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _next: int = 0
 
@@ -297,8 +431,23 @@ class Budget:
         """Check, constrain and reserve; ``(ticket, admitted)``, or ``RequestRefused``."""
         request = parse(body)
         kept, dropped = resolve_betas(betas, request, self.policy)
-        model, price, input_tokens, requested = assess(request, len(body), self.policy, kept)
-        input_cost = _cost(input_tokens, max(price.input_rates(input_tokens)))
+        shape: Shape | None = None
+        from_bill = False
+
+        def billed(byte_estimate: int, images: int) -> int:
+            nonlocal shape, from_bill
+            shape = None if images else shape_of(request, kept)
+            carried = None if shape is None else self._carried(shape, request["messages"])
+            if carried is None or carried >= byte_estimate:  # never above the bytes
+                return byte_estimate
+            from_bill = True
+            return carried
+
+        model, price, input_tokens, requested = assess(
+            request, len(body), self.policy, kept, billed=billed
+        )
+        hour = _may_write_for_an_hour(request)
+        input_cost = _cost(input_tokens, price.dearest_input_rate(input_tokens, hour=hour))
         output_rate = price.output_rate(input_tokens)
         wanted = min(requested, self.policy.max_output_tokens)
         with self._lock:
@@ -322,6 +471,8 @@ class Budget:
             ticket = self._next
             self._next += 1
             self.in_flight[ticket] = reservation
+            if shape is not None:
+                self._sent[ticket] = shape
         if granted != requested:
             request["max_tokens"] = granted
             rewritten = json.dumps(request, separators=(",", ":"), ensure_ascii=False).encode()
@@ -332,8 +483,9 @@ class Budget:
         capped = requested if granted != requested else None
         streamed = request.get("stream") is True
         return ticket, Admitted(
-            body, reservation, model, granted, input_tokens, capped, kept, dropped, streamed
-        )
+            body, reservation, model, granted, input_tokens, capped, kept, dropped, streamed,
+            from_bill,
+        )  # fmt: skip
 
     def check(self, body: bytes, betas: Iterable[str] = ()) -> Admitted:
         """Validate a token-counting request: the same checks, nothing reserved
@@ -353,11 +505,17 @@ class Budget:
         that is missing, incomplete or not trusted, halts the attempt."""
         with self._lock:
             self.in_flight.pop(ticket)
+            shape = self._sent.pop(ticket, None)
+            if shape is not None and settled.trusted and not settled.overrun:
+                self._bills.append((shape, settled.input_tokens + settled.output_tokens))
+                del self._bills[:-KEPT_BILLS]
             self.settled += settled.charged
             if settled.overrun:
                 self.overruns += settled.overrun
             reason = None
-            if not settled.trusted:
+            if settled.reason.startswith(("provider error ", "provider not connected")):
+                reason = f"the provider failed ({settled.reason})"
+            elif not settled.trusted:
                 reason = f"the provider's usage report was not trusted ({settled.reason})"
             elif settled.overrun:
                 reason = "a request cost more than its reservation"
@@ -369,6 +527,24 @@ class Budget:
         """Drop the reservation of a request that was never sent."""
         with self._lock:
             self.in_flight.pop(ticket)
+            self._sent.pop(ticket, None)
+
+    def _carried(self, shape: Shape, messages: list[Any]) -> int | None:
+        """The input estimate from the longest billed request this one continues."""
+        with self._lock:
+            bills = list(self._bills)
+        continued = [
+            (len(earlier.messages), tokens)
+            for earlier, tokens in bills
+            if earlier.settings == shape.settings
+            and shape.messages[: len(earlier.messages)] == earlier.messages
+        ]
+        if not continued:
+            return None
+        covered = max(length for length, _ in continued)
+        tokens = next(t for length, t in reversed(continued) if length == covered)
+        added = _added(messages[covered:], self.policy)
+        return None if added is None else tokens + added
 
     def halt(self, reason: str) -> None:
         """Stop the attempt without a charge: for a request that is not billed
@@ -499,9 +675,17 @@ FEATURE_DETECTORS: Mapping[str, Any] = {
 in the request. Only these can be dropped when not allowed."""
 
 
+def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Refuse a repeated key: the checks and the provider could read different ones."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise _refuse("the body repeats a key")
+    return found
+
+
 def parse(body: bytes) -> dict[str, Any]:
     try:
-        request = json.loads(body)
+        request = json.loads(body, object_pairs_hook=_once)
     except (ValueError, UnicodeDecodeError) as error:
         raise RequestRefused("invalid_request_error", "the body is not JSON") from error
     if not isinstance(request, dict):
@@ -509,13 +693,14 @@ def parse(body: bytes) -> dict[str, Any]:
     return request
 
 
-def assess(
+def assess(  # noqa: C901 - older than the size limit
     request: Mapping[str, Any],
     body_bytes: int,
     policy: AdmissionPolicy,
     betas: tuple[str, ...] = (),
     *,
     counting: bool = False,
+    billed: Callable[[int, int], int] | None = None,
 ) -> tuple[str, ModelPrice, int, int]:
     """Validate; return the model, its price, the input estimate and the requested
     max. ``betas`` are the kept beta values: a shape that needs one is refused
@@ -551,6 +736,8 @@ def assess(
         + images * (policy.image_tokens or 0)
         + (policy.tool_overhead_tokens if tools else 0)
     )
+    if billed is not None:  # only now that the request has passed every check
+        input_tokens = billed(input_tokens, images)
     if price.long_context_threshold is None and input_tokens > 200_000:
         raise RequestRefused("request_too_large", "too large for this model's attested prices", 413)
     return model, price, input_tokens, requested if isinstance(requested, int) else 0
@@ -644,7 +831,7 @@ _CLEAR_TOOL_USES = "clear_tool_uses_20250919"
 _CLEAR_THINKING = "clear_thinking_20251015"
 
 
-def _check_context_management(value: object) -> None:
+def _check_context_management(value: object) -> None:  # noqa: C901 - older than the size limit
     edits = _keys(value, frozenset({"edits"}), "context_management").get("edits")
     if not isinstance(edits, list) or not 1 <= len(edits) <= 2:
         raise _refuse("context_management.edits must list one or two edits")
@@ -677,7 +864,7 @@ def _check_context_management(value: object) -> None:
             raise _refuse(f"context_management edit not allowed: {kind}")
 
 
-def _content(
+def _content(  # noqa: C901 - older than the size limit
     request: Mapping[str, Any], betas: tuple[str, ...] = (), tools: frozenset[str] = frozenset()
 ) -> tuple[int, int]:
     """(image blocks, framing units); refuse anything outside the allow-list.
@@ -715,7 +902,7 @@ def _content(
     return images, units
 
 
-def _system_message(
+def _system_message(  # noqa: C901 - older than the size limit
     message: Mapping[str, Any], betas: tuple[str, ...], tools: frozenset[str]
 ) -> int:
     """A mid-conversation system message: text, tool changes by reference to a
@@ -794,9 +981,11 @@ class UsageMeter:
     content outside ``RESPONSE_BLOCKS``, a stream event outside
     ``STREAM_EVENTS`` or a delta outside ``DELTA_TYPES``, an event after
     ``message_stop``, a stream that does not end on an event boundary
-    (truncated or malformed trailing data), a tier other than ``standard``, cache
-    writes that do not add up, an ``error`` event, an unreadable event or body,
-    or a reason from outside the body (``reject``: a non-200 status).
+    (truncated or malformed trailing data), a value that ``STANDARD_PRICED`` does
+    not name, ``iterations`` other than one message with the same totals,
+    ``output_tokens_details`` that are not a part of ``output_tokens``, cache writes
+    that do not add up, an ``error`` event, an unreadable event or body, or a reason
+    from outside the body (``reject``: a non-200 status).
 
     It never holds more than ``max_bytes`` of a response. A plain body or a
     stream event larger than that is not read any further, and the report is
@@ -922,7 +1111,7 @@ class UsageMeter:
         if kind not in RESPONSE_BLOCKS:
             self._bad(f"response content not understood: {kind}")
 
-    def _event(self, data: bytes, name: bytes | None = None) -> None:
+    def _event(self, data: bytes, name: bytes | None = None) -> None:  # noqa: C901 - older than the size limit
         try:
             event = json.loads(data)
         except ValueError:
@@ -958,13 +1147,13 @@ class UsageMeter:
         elif kind == "error":
             self._bad("error event")
 
-    def _usage(self, usage: object, *, start: bool) -> None:
+    def _usage(self, usage: object, *, start: bool) -> None:  # noqa: C901 - older than the size limit
         if not isinstance(usage, dict):
             self._bad("usage missing")
             return
         unknown = sorted(set(usage) - USAGE_KEYS)
         if unknown:
-            self._bad(f"usage field not understood: {unknown[0]}")
+            self._bad(f"usage field not understood: {', '.join(unknown)}")
             return
         required = ("input_tokens", "output_tokens") if start else ("output_tokens",)
         if not all(_count(usage.get(key)) for key in required):
@@ -975,8 +1164,27 @@ class UsageMeter:
         if not all(usage.get(k) is None or _count(usage.get(k)) for k in counts):
             self._bad("usage counts invalid")
             return
-        if usage.get("service_tier") not in (None, "standard"):
-            self._bad("service tier not standard")
+        for key, standard in STANDARD_PRICED.items():
+            if usage.get(key) not in (None, standard):
+                self._bad(f"{key} not at the standard price")
+        # One ``message`` entry repeats the totals. More entries, or another type
+        # (a compaction, a fallback model), are model calls the totals leave out.
+        iterations = usage.get("iterations")
+        if iterations is not None and not (
+            isinstance(iterations, list)
+            and len(iterations) == 1
+            and isinstance(iterations[0], dict)
+            and iterations[0].get("type") == "message"
+            and all(iterations[0].get(k) in (None, usage.get(k)) for k in counts if k in usage)
+        ):
+            self._bad("iterations are not one message with the reported totals")
+        details = usage.get("output_tokens_details")
+        if details is not None and not (
+            isinstance(details, dict)
+            and set(details) <= {"thinking_tokens"}
+            and all(_count(v) and v <= usage["output_tokens"] for v in details.values())
+        ):
+            self._bad("output_tokens_details invalid")  # a part of output_tokens: never added
         tools = usage.get("server_tool_use")
         if tools is not None and (
             not isinstance(tools, dict) or any(v != 0 for v in tools.values())
@@ -1029,7 +1237,7 @@ def charge(meter: UsageMeter, price: ModelPrice, reservation: int) -> Settled:
     rates = price.input_rates(total_input)
     cost = sum(_cost(t, r) for t, r in zip(tokens, rates, strict=True))
     cost += _cost(meter.output_tokens, price.output_rate(total_input))
-    return Settled(cost, reservation, REPORTED)
+    return Settled(cost, reservation, REPORTED, total_input, meter.output_tokens)
 
 
 def _count(value: object) -> bool:

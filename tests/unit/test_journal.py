@@ -24,6 +24,7 @@ from ilmar.core.journal import Journal, check_candidate, freeze_result
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.ownership import LOCK_NAME, ExecutionLease, ExecutionLeases, Ownership
 from ilmar.core.state_machine import ExecutionStateMachine
+from ilmar.domain.budget import FinalCost
 from ilmar.domain.changes import CandidateRevision
 from ilmar.domain.errors import (
     AmbiguousOperationError,
@@ -171,6 +172,24 @@ def test_the_intent_is_durable_before_the_effect_runs(coordinator: Coordinator) 
     coordinator.perform(K.CLAIM_TASK, effect)
     assert seen[0] is not None
     assert seen[0].status is ST.INTENDED
+
+
+def test_a_final_cost_given_before_the_effect_is_stored_with_the_intent(
+    coordinator: Coordinator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cost = FinalCost("e1", 1, 500, at(2))
+    written: list[Commit] = []
+
+    def stop_after_the_intent(
+        fence: Fence, changes: Commit, *, context: EventContext | None = None
+    ) -> None:
+        written.append(changes)
+        raise Crash("stop after the intent is committed")
+
+    monkeypatch.setattr(coordinator.store, "commit", stop_after_the_intent)
+    with pytest.raises(Crash):
+        coordinator.perform(K.CLAIM_TASK, dict, before=Commit(final_costs=(cost,)))
+    assert written[0].final_costs == (cost,)
 
 
 def test_a_succeeded_step_is_never_performed_twice(coordinator: Coordinator) -> None:
@@ -554,7 +573,7 @@ def test_executions_run_in_parallel_under_one_coordinator(coordinator: Coordinat
                     return {"ok": execution_id}
 
                 coordinator.journal.perform(K.CLAIM_TASK, execution, effect, lease=lease)
-        except BaseException as error:  # reported below
+        except BaseException as error:  # noqa: BLE001 - reported below
             errors.append(error)
 
     threads = [threading.Thread(target=work, args=(i,)) for i in ids]

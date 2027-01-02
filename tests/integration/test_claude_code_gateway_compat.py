@@ -48,6 +48,7 @@ from ilmar.adapters.claude_code.credential_route import SEALED_PATHS
 from ilmar.adapters.podman import GatewaySettings, PodmanRuntime
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.domain.agent import AgentOutcome, AgentRequest
+from ilmar.domain.budget import ModelSpend
 from ilmar.domain.workspace import ContainerSpec, NetworkPolicy, ResourceOwner
 from live_harness import LiveGuardError, Secret, pinned_claude_version, write_report
 
@@ -153,6 +154,10 @@ def test_pinned_claude_code_works_through_a_plain_http_gateway(tmp_path: Path) -
     assert all(r["auth_ok"] for r in requests), "a request without the throwaway token"
     assert result.outcome is AgentOutcome.COMPLETED, result.summary
     assert any(r["path"].split("?")[0] == "/v1/messages" for r in requests)
+    # The gateway reserves at the 5-minute rate unless 1 hour is asked for (#242). A
+    # version that asks still works, but each request then holds more of the budget.
+    markers = {marker for r in requests for marker in r["cache_markers"]}
+    assert markers == {'{"type": "ephemeral"}'}, "the caching asked for has changed"
 
 
 # -- #93: the workspace spend limit, as the pinned Claude Code reports it -----------------
@@ -212,6 +217,110 @@ def test_pinned_claude_code_reports_a_workspace_limit_as_a_provider_refusal(
     assert requests, f"Claude Code sent nothing to the stand-in: {result.summary}"
     assert result.outcome is AgentOutcome.PROVIDER_REFUSED, result.summary
     assert "spend or usage limit" in result.summary, result.summary
+
+
+# -- #244: a command that takes longer than Claude Code's 30-second heartbeat ----------------
+
+SLOW_NAME = "ilmar-it-slow-tool"
+SLOW_COMMAND = 'python3 -c "import time; [time.sleep(1) for _ in range(35)]"'
+"""Not ``sleep 35``: Claude Code refuses to run a long bare sleep."""
+
+
+def test_a_slow_command_does_not_end_the_run(tmp_path: Path) -> None:
+    pinned = version()
+    assert pinned is not None
+    remove_everything(SLOW_NAME)
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "slow")
+    helper = workspace / HERE
+    helper.mkdir()
+    (helper / "stub.py").write_text(STUB.read_text())
+    (helper / "slow-tool").write_text(SLOW_COMMAND)
+    (helper / "claude-via-gateway").write_text(WRAPPER)
+    (helper / "claude-via-gateway").chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwslow", attempt=1, token="tok-gwslow")
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=IMAGE, host_workspace=workspace, name=SLOW_NAME, owner=owner,
+                      workspace_identity=identity_of(workspace), network=NetworkPolicy.NONE,
+                      sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    seen: list[str] = []
+    try:
+        runner = ClaudeCodeRunner(
+            api_key=TOKEN,
+            settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude-via-gateway",
+                                        max_turns=5, expected_version=pinned),
+            event_observer=lambda kind, subtype, after: seen.append(kind),
+        )  # fmt: skip
+        result = runner.run(
+            runtime, handle,
+            AgentRequest(task=task("slow"), instructions="Reply with OK.",
+                         timeout_seconds=180, stall_timeout_seconds=120),
+        )  # fmt: skip
+    finally:
+        runtime.stop(handle, owner=owner)
+        remove_everything(SLOW_NAME)
+    assert "tool_progress" in seen, "the command was too quick to test anything"
+    assert result.outcome is AgentOutcome.COMPLETED, result.summary
+
+
+# -- #193: a provider outage, as the pinned Claude Code reports it -------------------------
+
+OUTAGES = ("500", "502", "503", "504", "529", "html-502", "html-503", "reset", "hang", "refused",
+           "halted")  # fmt: skip
+
+
+@pytest.mark.parametrize("outage", OUTAGES)
+def test_pinned_claude_code_reports_an_outage(tmp_path: Path, outage: str) -> None:
+    """Claude Code's own retries and request timeout are shortened: only its final
+    text counts, and that does not depend on them."""
+    pinned = version()
+    assert pinned is not None
+    name = f"ilmar-it-outage-{outage}"
+    remove_everything(name)
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "outage")
+    helper = workspace / HERE
+    helper.mkdir()
+    (helper / "stub.py").write_text(STUB.read_text())
+    (helper / "outage").write_text(outage)
+    wrapper = WRAPPER.replace(
+        'exec claude "$@"',
+        'export CLAUDE_CODE_MAX_RETRIES=1 API_TIMEOUT_MS=4000\nexec claude "$@"',
+    )
+    if outage == "refused":  # nothing listens there
+        wrapper = wrapper.replace(
+            f"URL=http://127.0.0.1:{PORT}", f"URL=http://127.0.0.1:{PORT + 1}"
+        )
+    (helper / "claude-via-gateway").write_text(wrapper)
+    (helper / "claude-via-gateway").chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwout", attempt=1, token="tok-gwout")
+    runtime = PodmanRuntime(layout=layout)
+    handle = runtime.start(
+        ContainerSpec(image=IMAGE, host_workspace=workspace, name=name, owner=owner,
+                      workspace_identity=identity_of(workspace), network=NetworkPolicy.NONE,
+                      sealed_paths=SEALED_PATHS)
+    )  # fmt: skip
+    try:
+        runner = ClaudeCodeRunner(
+            api_key=TOKEN,
+            settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude-via-gateway",
+                                        max_turns=1, expected_version=pinned),
+        )  # fmt: skip
+        result = runner.run(
+            runtime, handle,
+            AgentRequest(task=task("outage"), instructions="Reply with OK.",
+                         timeout_seconds=180, stall_timeout_seconds=120),
+        )  # fmt: skip
+    finally:
+        runtime.stop(handle, owner=owner)
+        remove_everything(name)
+    print(f"RECORDED {outage} | {result.outcome.value} | {result.exit_code} | {result.summary}")
+    expected = AgentOutcome.RATE_LIMITED if outage == "529" else AgentOutcome.PROVIDER_UNAVAILABLE
+    assert result.outcome is expected, result.summary
 
 
 # -- C1: the same, through a separate gateway sidecar (ADR-0037 §1, P4) ----------------
@@ -287,3 +396,91 @@ def test_pinned_claude_code_works_through_a_separate_gateway_sidecar(tmp_path: P
     assert any(str(r["path"]).split("?")[0] == "/v1/messages" for r in requests)
     assert REAL_KEY not in gateway_log.stdout + gateway_log.stderr
     assert access.token not in gateway_log.stdout + gateway_log.stderr
+
+
+# -- #205: a provider failure through the sidecar, and what it settles as ------------------
+
+FAILURES = {
+    "529": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "503": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "html-502": (AgentOutcome.PROVIDER_UNAVAILABLE, True, True),
+    "reset": (AgentOutcome.PROVIDER_UNAVAILABLE, False, True),
+    "refused": (AgentOutcome.PROVIDER_UNAVAILABLE, True, False),
+    "cut": (AgentOutcome.PROVIDER_UNAVAILABLE, True, False),
+    "401": (AgentOutcome.PROVIDER_REFUSED, True, True),
+    "cap": (AgentOutcome.PROVIDER_REFUSED, True, True),
+}
+"""The outcome, whether its cost is known, and whether it is charged."""
+
+
+@pytest.mark.parametrize("failure", FAILURES)
+def test_a_provider_failure_through_the_sidecar_settles_as_it_should(
+    tmp_path: Path, failure: str
+) -> None:
+    """The stand-in fails every request; ``refused`` has nothing listening, and
+    ``cut`` takes the sidecar's outside network away before the first request, as
+    the Gate 2 outage drill does. Only a request that got no answer is uncertain."""
+    pinned = version()
+    assert pinned is not None
+    host = host_ipv4()
+    if host is None:
+        pytest.fail("the stand-in provider needs a non-loopback host IPv4 address")
+    name = f"ilmar-it-failure-{failure}"
+    remove_everything(name)
+    if failure == "cap":
+        (tmp_path / "refuse-cap").write_text("")
+    elif failure not in ("refused", "cut"):
+        (tmp_path / "outage").write_text(failure)
+    provider = Provider(host, tmp_path / "provider.jsonl", REAL_KEY)
+    if failure == "refused":
+        provider.stop()
+    layout = WorkspaceLayout.under(tmp_path.resolve() / "state")
+    layout.workspaces_root.mkdir(parents=True)
+    workspace = make_workspace(layout, "failure")
+    (workspace / HERE).mkdir()
+    claude = workspace / HERE / "claude"  # fewer retries of its own: only its final text counts
+    claude.write_text('#!/bin/sh\nexport CLAUDE_CODE_MAX_RETRIES=1\nexec claude "$@"\n')
+    claude.chmod(0o755)
+    owner = ResourceOwner(instance_id="it", execution_id="gwf", attempt=1, token="tok-gwf")
+    runtime = PodmanRuntime(
+        layout=layout,
+        gateway=GatewaySettings(
+            image=os.environ.get("ILMAR_TEST_PODMAN_PROXY_IMAGE") or IMAGE,
+            key=REAL_KEY, policy=POLICY,
+            upstream=f"http://{host}:{provider.port}",
+            allow_plain_http_upstream=True,
+        ),
+    )  # fmt: skip
+    try:
+        handle = runtime.start(
+            ContainerSpec(image=IMAGE, host_workspace=workspace, name=name, owner=owner,
+                          workspace_identity=identity_of(workspace),
+                          network=NetworkPolicy.GATEWAY, model_budget_micros=BUDGET,
+                          sealed_paths=SEALED_PATHS, lifetime_seconds=900)
+        )  # fmt: skip
+        try:
+            if failure == "cut":
+                podman("network", "disconnect", "podman", f"{name}-egress")
+            result = ClaudeCodeRunner(
+                api_key=REAL_KEY,
+                settings=ClaudeCodeSettings(executable=f"/workspace/{HERE}/claude",
+                                            max_turns=2, expected_version=pinned),
+            ).run(
+                runtime, handle,
+                AgentRequest(task=task("failure"), instructions="Reply with OK.",
+                             timeout_seconds=240, stall_timeout_seconds=200),
+            )  # fmt: skip
+            assert runtime.close_model_gateway(name, owner=owner)
+            spend: ModelSpend = runtime.model_spend(name, owner=owner)
+        finally:
+            runtime.stop(handle, owner=owner)
+    finally:
+        provider.stop()
+        remove_everything(name)
+    print(f"RECORDED {failure} | {result.outcome.value} | {result.summary[:200]} | {spend}")
+    outcome, known, charged = FAILURES[failure]
+    assert result.outcome is outcome, result.summary
+    assert (spend.uncertain is None) is known, spend
+    assert (spend.charged_micros > 0) is charged, spend
+    assert spend.requests >= 1
+    assert len(provider.requests()) == (1 if charged else 0)  # nothing more was forwarded

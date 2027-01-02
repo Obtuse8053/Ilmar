@@ -299,3 +299,19 @@ This records the implementation of §3; the decision is unchanged.
 - **Still to come in #92:**
   - the per-pass event with the number of blocked tasks;
   - the pre-push workflow inspection (§4).
+
+### 2026-12-29: narrowed by ADR-0053
+
+The entry for the whole of `src/ilmar/` is replaced by the code that ADR-0053 §2 lists.
+The architecture test now requires that list, that it equals the merge rule's, and that
+every entry exists.
+
+### 2026-12-31: Ilmar's own list is proposed, not blocked (ADR-0053)
+
+In Ilmar's own repository, a change to a path that only Ilmar's own list has is pushed as a
+pull request and waits for the maintainer. The merge rule never merges it. This decision
+still blocks what it lists for every target repository, and the operator's
+`extra_safety_controls`: such a change is never pushed.
+
+The condition for this, in "Revisit when", was that workflows of a pull request provably
+get no secrets. §4 already requires that before any push, and workflow files stay blocked.

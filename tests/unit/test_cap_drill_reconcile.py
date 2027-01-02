@@ -307,7 +307,7 @@ def test_inputs(given: dict[str, str], says: str) -> None:
         rec.read_inputs(env("check", CAP_DRILL_DRILL_RUN_ID=RUN))
 
 
-def github_get(
+def github_get(  # noqa: C901 - older than the size limit
     *,
     run: dict[str, Any] | None = None,
     reached: bool = True,

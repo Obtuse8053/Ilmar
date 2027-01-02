@@ -95,7 +95,7 @@ def check_context(env: Mapping[str, str], inputs: Mapping[str, str]) -> list[str
     return problems
 
 
-def check_drill_run(
+def check_drill_run(  # noqa: C901 - older than the size limit
     get: Callable[[str, str], Any], token: str, run_id: str
 ) -> tuple[list[str], str]:
     """The drill run to reconcile: a finished run of the drill on main that spent.
@@ -215,7 +215,7 @@ def presence(env: Mapping[str, str]) -> dict[str, Any]:
                                 "why": "; ".join(problems) if problems else None}}  # fmt: skip
 
 
-def access_check(
+def access_check(  # noqa: C901, PLR0915 - older than the size limit
     admin: cap_drill.Admin,
     model: CountOnly,
     key: str,
@@ -435,7 +435,7 @@ def write(path: Path, data: Mapping[str, Any], secrets: Sequence[str]) -> str:
     return text
 
 
-def main(
+def main(  # noqa: C901, PLR0915 - older than the size limit
     argv: Sequence[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,

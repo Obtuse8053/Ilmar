@@ -34,7 +34,7 @@ def test_task_ref_string_form() -> None:
 
 
 def test_execution_rejects_naive_timestamps() -> None:
-    naive = datetime(2026, 1, 1)
+    naive = datetime(2026, 1, 1)  # noqa: DTZ001 - refused for this
     with pytest.raises(ValueError, match="timezone-aware"):
         Execution(
             id="e1",
@@ -78,8 +78,9 @@ def test_execution_rejects_update_before_creation() -> None:
 
 
 def test_transition_rejects_naive_timestamp() -> None:
+    naive = datetime(2026, 1, 1)  # noqa: DTZ001 - refused for this
     with pytest.raises(ValueError, match="timezone-aware"):
-        Transition("e1", None, ExecutionState.QUEUED, datetime(2026, 1, 1), "x")
+        Transition("e1", None, ExecutionState.QUEUED, naive, "x")
 
 
 def test_terminal_states() -> None:

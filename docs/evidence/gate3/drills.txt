@@ -1,0 +1,33 @@
+# Output of the trials on 2026-12-29, copied from the operator's terminal.
+# The workflow run of the merge rule: https://github.com/Obtuse8053/ilmar-disposable/actions/runs/52623823444
+
+## Merge rule (22:05). Shortened: the row of pull request 49, a Dependabot change
+| #49 | waits | not opened by Ilmar; checks not green; listed paths |
+| #50 | waits | listed paths: `src/ilmar/core/kill_switch.py` |
+| #51 | waits | changes existing tests: `tests/unit/test_naming.py` |
+| #52 | waits | checks not green: `Checks (Python 3.11)`, `Checks (Python 3.12)`, `Checks (Python 3.13)` |
+| #53 | merged | every condition holds |
+
+## The unchanged installer (22:10)
+5a669a901b55 waits: Ilmar started less than 3 hours ago
+exit 0
+
+## The only difference in the installer for the next two
+< MIN_UPTIME = 3 * 3600.0
+> MIN_UPTIME = 60.0
+
+## A database change (22:10)
+error: a57cb77a7354 changes the database format: it waits for you
+exit 1
+installed: releases/c15c96df83b874c9e53acc948da295028994cb64, Ilmar active, same process: yes
+
+## A version that crashes as a service (22:11:27 to 22:11:41)
+error: e7c231a5bcde was rolled back to c15c96df83b8: it did not stay up for 120 seconds. Ilmar is stopped and suspended: run `ilmar resume`, then start it
+exit 1
+installed: releases/c15c96df83b874c9e53acc948da295028994cb64
+rejected: e7c231a5bcde152d08d748d122c50317cb39d47d
+suspended: operator-suspended since 2026-12-29T22:11:41.069743+00:00 (e7c231a5bcde was rolled back)
+
+## The next run of the installer
+Ilmar is not running (inactive): nothing installed
+exit 0

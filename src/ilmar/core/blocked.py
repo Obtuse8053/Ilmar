@@ -28,14 +28,21 @@ complete it.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from ilmar.core.effects import claim_intent
-from ilmar.domain.events import BLOCK_DECISIONS, Actor, Event, EventContext, EventType
+from ilmar.domain.events import (
+    BLOCK_DECISIONS,
+    Actor,
+    ActorKind,
+    Event,
+    EventContext,
+    EventType,
+)
 from ilmar.domain.execution import Execution, ExecutionState
 from ilmar.domain.ledger import Commit, Fence, Operation, OperationKind, OperationStatus
-from ilmar.domain.tasks import ClaimOutcome, HeldClaim
+from ilmar.domain.tasks import ClaimOutcome, HeldClaim, RetryRequest
 from ilmar.ports.execution_store import ExecutionStore
 
 PROTECTED_PATH = "protected-path"
@@ -84,7 +91,7 @@ def blocked(store: ExecutionStore) -> list[Execution]:
     return sorted(found, key=lambda e: (e.task.provider, e.task.key, e.id))
 
 
-def protected_paths(store: ExecutionStore, execution: Execution) -> str:
+def protected_paths(execution: Execution) -> str:
     """What the failure recorded about the paths (its last error)."""
     return execution.last_error or ""
 
@@ -175,9 +182,42 @@ def release_settled(store: ExecutionStore, execution: Execution) -> bool:
     return False
 
 
+def retried(store: ExecutionStore, execution: Execution) -> bool:
+    """Whether a person released this failed execution with the retry label."""
+    kind = EventType.EXECUTION_RETRY_REQUESTED
+    return bool(store.events(execution_id=execution.id, types=(kind,)))
+
+
+def retry_step(store: ExecutionStore, execution: Execution) -> str:
+    """A fresh journal step: each look for a retry label is an operation of its own."""
+    taken = sum(o.kind is OperationKind.TAKE_RETRY_LABEL for o in store.operations(execution.id))
+    return f"retry-{taken + 1}"
+
+
+def retry_record(
+    execution: Execution, *, now: datetime, instance: str, epoch: int
+) -> Callable[[RetryRequest], Commit]:
+    """A person's release of a failed execution by the retry label (ADR-0052), to
+    commit with the label's removal. Its claim is already released."""
+
+    def record(request: RetryRequest) -> Commit:
+        data = {"label": request.label} | ({"by": request.by} if request.by else {})
+        event = Event.create(
+            EventType.EXECUTION_RETRY_REQUESTED, at=now, instance=instance, epoch=epoch,
+            actor=Actor(ActorKind.HUMAN, "tracker-label"), execution=execution.id,
+            attempt=execution.attempt, reason=REASONS["release"], data=data,
+        )  # fmt: skip
+        return Commit(extra_events=(event,))
+
+    return record
+
+
 def released(store: ExecutionStore, executions: Sequence[Execution]) -> set[str]:
-    """Ids of FAILED executions a maintainer released, whose claim release is done:
-    the pick ignores them, so their task may be picked again."""
+    """Ids of FAILED executions a person released: by the retry label, or with
+    ``blocked release`` once its claim release is done. The pick ignores them, so
+    their task may be picked again."""
     return {
-        e.id for e in executions if resolution(store, e) == "release" and release_settled(store, e)
+        e.id
+        for e in executions
+        if retried(store, e) or (resolution(store, e) == "release" and release_settled(store, e))
     }

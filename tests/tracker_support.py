@@ -88,7 +88,7 @@ def backed(store: ExecutionStore, ref: TaskRef) -> bool:
     return False
 
 
-def i13_problems(
+def i13_problems(  # noqa: C901 - older than the size limit
     store: ExecutionStore,
     tasks: FakeTaskProvider,
     *,
@@ -181,7 +181,7 @@ def stray_label_problems(store: ExecutionStore, tasks: FakeTaskProvider) -> list
     return problems
 
 
-def lost_claim_problems(store: ExecutionStore, execution: Execution) -> list[str]:
+def lost_claim_problems(store: ExecutionStore, execution: Execution) -> list[str]:  # noqa: C901 - older than the size limit
     events = sorted(store.events(execution_id=execution.id), key=lambda e: e.seq or 0)
     claim = next((o for o in store.operations(execution.id) if o.kind is K.CLAIM_TASK), None)
     problems = []

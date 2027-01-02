@@ -209,9 +209,49 @@ Run the repository check (3.4) again, then:
 The trial is not a gate record. It authorizes only `ilmar run --loop --trial`,
 on this repository, within these limits, until it expires.
 
+## Before step 7: the loop's start limit
+
+Every `ilmar run --loop` is a start. That includes one that exits at once
+(exit 3, exit 78, or a start that is refused). Ilmar records each start
+before it does anything else, in `<state_dir>/coordinator/starts.log`.
+`ilmar run --once` (step 2) writes no record. The limits are the
+`[supervisor]` defaults, which the Gate 1 configuration does not change
+(`supervisor.md`, "How restarts are bounded"):
+
+- at least 60 seconds between starts;
+- within a chain of restarts, each less than 6 hours after the one before, a
+  gap that doubles from 60 seconds up to one hour. The whole drill is one
+  chain: the 2nd start needs 1 minute after the 1st, the 3rd 2 minutes after
+  the 2nd, then 4, 8, 16 and 32 minutes;
+- at most 6 starts per hour;
+- at most 20 starts per UTC day.
+
+A start that breaks a limit writes a `restart-loop` suspension and exits 78.
+The refused start is still recorded and still counts, so starting again at
+once only makes the wait longer. `ilmar resume` lifts the suspension only once
+a start would be within the limits (`supervisor.md`, "Resuming after a restart
+loop").
+
+Steps 7 and 8 need **three starts**, as counted below. Never start the loop
+again just to see whether it starts. Count every start, and check the waits
+below before each one.
+
+| Step | Starts | Wait before the start |
+| --- | --- | --- |
+| 7. Supervised run | 1 (start 1) | none |
+| 8.1 Kill switch: restart after `ilmar resume` | 1 (start 2) | at least 1 minute after start 1 |
+| 8.2 Revocation | 0: the running loop applies it | none |
+| 8.3 Configuration change: a loop must be running | 1 (start 3), after a new `ilmar gate trial` (step 6), because 8.2 revoked the trial | at least 2 minutes after start 2 |
+
+If you need a fourth start, wait at least 4 minutes after start 3. A fifth
+needs 8 minutes after the fourth. A restart that stops at once with exit 3
+because the trial has no execution left (8.1, #169) is a start too. The chain
+ends only after 6 hours with no start.
+
 ## 7. The supervised run (you, watching)
 
-Add `ilmar:ready` to the three issues. Then, in one terminal:
+This step uses **one start** (start 1 of 3). Add `ilmar:ready` to the three
+issues. Then, in one terminal:
 
     read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
     read -rs ILMAR_GATE1_GITHUB_TOKEN && export ILMAR_GATE1_GITHUB_TOKEN
@@ -242,7 +282,8 @@ second terminal:
        rm /var/tmp/ilmar-gate1-KILL
        ilmar resume --config ~/.config/ilmar/ilmar.gate1.toml --as <you>
 
-   Restart the loop. The interrupted execution is retried only if the trial has
+   Restart the loop. This is **start 2 of 3**. Wait at least 1 minute after
+   start 1 before you make it. The interrupted execution is retried only if the trial has
    an execution to spare: today the restarted loop counts it as used, so with
    `--max-executions 1` it stops at once with exit 3 (#169). Give the trial at
    least one more execution than you plan to run.
@@ -256,9 +297,12 @@ second terminal:
    waits between passes, or right after the current pass.
 
    **Expected:** the loop prints `operator request: end-trial by <you> (q-…):
-   applied (trial #N)` and exits 3.
-3. **Configuration change.** Edit the configuration while the loop waits
-   between passes. **Expected:** exit 3 before another pass.
+   applied (trial #N)` and exits 3. This drill uses **no start**.
+3. **Configuration change.** This drill needs a running loop. If 8.2 ended
+   it, authorize a new trial (step 6), then start the loop again. This is
+   **start 3 of 3**. Wait at least 2 minutes after start 2 before you make it.
+   Edit the configuration while the loop waits between passes. **Expected:**
+   exit 3 before another pass.
 
 ## 9. Evidence and the gate record (you)
 

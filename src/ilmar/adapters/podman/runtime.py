@@ -288,7 +288,7 @@ class _Consumed:
                     self._note(self._consumer.feed(chunk))
             if not self.violation:
                 self._note(self._consumer.close())
-        except BaseException as error:
+        except BaseException as error:  # noqa: BLE001 - kept: reported when the command ends
             self.error = error
             self.violation = True
             with contextlib.suppress(OSError, ValueError):
@@ -329,8 +329,29 @@ def subprocess_executor(
     """
     if idle_timeout is not None and stdout_consumer is None:
         raise ValueError("an idle timeout needs a stdout consumer")
+    process = _spawn(argv, env, stdin, pass_fds)
+    out_reader, err_reader = _start_readers(process, argv, output_limit, stdout_consumer)
+    captures = (out_reader, err_reader)
+    _write_stdin(process, stdin)
+    ended = _wait(process, captures, time.monotonic() + timeout, stop, idle_timeout)
+    if ended == "done" and isinstance(out_reader, _Consumed) and out_reader.violation:
+        ended = "rejected"  # found at the stream's end; the command already exited
+    if ended != "done":
+        _end_group(process, captures)
+    _close_streams(process)
+    out, err = (capture.text() for capture in captures)
+    _raise_if_consumer_failed(argv, out_reader)
+    return _completed_for(ended, out, err, process.returncode)
+
+
+def _spawn(
+    argv: Sequence[str],
+    env: Mapping[str, str],
+    stdin: bytes | None,
+    pass_fds: Sequence[int],
+) -> subprocess.Popen[bytes]:
     try:
-        process = subprocess.Popen(  # noqa: S603 - argv is built by this adapter
+        return subprocess.Popen(  # noqa: S603 - argv is built by this adapter
             list(argv),
             env=dict(env),
             stdin=subprocess.DEVNULL if stdin is None else subprocess.PIPE,
@@ -341,6 +362,15 @@ def subprocess_executor(
         )
     except OSError as error:
         raise ProviderError(f"cannot run {argv[0]}: {error.strerror}") from None
+
+
+def _start_readers(
+    process: subprocess.Popen[bytes],
+    argv: Sequence[str],
+    output_limit: int,
+    stdout_consumer: StreamConsumer | None,
+) -> tuple[_Capture | _Consumed, _Capture]:
+    """Start reading both output streams; the readers run until the streams end."""
     if process.stdout is None or process.stderr is None:  # pragma: no cover - PIPE was requested
         raise ProviderError(f"cannot read the output of {argv[0]}")
     out_reader: _Capture | _Consumed = (
@@ -353,32 +383,48 @@ def subprocess_executor(
         if stdout_consumer is None
         else _Capture(process.stderr, STREAM_HEAD_BYTES, tail=STREAM_TAIL_BYTES)
     )
-    captures = (out_reader, err_reader)
+    return out_reader, err_reader
+
+
+def _write_stdin(process: subprocess.Popen[bytes], stdin: bytes | None) -> None:
     if stdin is not None and process.stdin is not None:
         with contextlib.suppress(BrokenPipeError):  # the command may not read it all
             process.stdin.write(stdin)
         with contextlib.suppress(BrokenPipeError):
             process.stdin.close()
-    ended = _wait(process, captures, time.monotonic() + timeout, stop, idle_timeout)
-    if ended == "done" and isinstance(out_reader, _Consumed) and out_reader.violation:
-        ended = "rejected"  # found at the stream's end; the command already exited
-    if ended != "done":
-        # The process group is this executor's own (start_new_session): its
-        # leader's pid is the group id, so no other process is ever signalled.
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            process.wait(timeout=10)
-        for capture in captures:
-            capture.thread.join(10)
+
+
+def _end_group(
+    process: subprocess.Popen[bytes],
+    captures: tuple[_Capture | _Consumed, _Capture],
+) -> None:
+    """Kill the command's process group and wait for its readers to finish."""
+    # The process group is this executor's own (start_new_session): its
+    # leader's pid is the group id, so no other process is ever signalled.
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL)
+    with contextlib.suppress(subprocess.TimeoutExpired):
+        process.wait(timeout=10)
+    for capture in captures:
+        capture.thread.join(10)
+
+
+def _close_streams(process: subprocess.Popen[bytes]) -> None:
     for stream in (process.stdout, process.stderr):
-        with contextlib.suppress(OSError):
-            stream.close()
-    out, err = (capture.text() for capture in captures)
+        if stream is not None:  # always set: both were requested as pipes
+            with contextlib.suppress(OSError):
+                stream.close()
+
+
+def _raise_if_consumer_failed(argv: Sequence[str], out_reader: _Capture | _Consumed) -> None:
     if isinstance(out_reader, _Consumed) and out_reader.error is not None:
         raise ProviderError(  # the consumer failed: fail closed, never as a result
             f"the output consumer of {argv[0]} failed: {type(out_reader.error).__name__}"
         ) from None
+
+
+def _completed_for(ended: str, out: str, err: str, returncode: int) -> Completed:
+    """Turn the way the command ended into the executor's result."""
     if ended == "stopped":
         return Completed(TIMED_OUT_EXIT_CODE, out, err, cancelled=True)
     if ended == "timed-out":
@@ -387,7 +433,36 @@ def subprocess_executor(
         return Completed(TIMED_OUT_EXIT_CODE, out, err, stalled=True)
     if ended == "rejected":
         return Completed(TIMED_OUT_EXIT_CODE, out, err, rejected=True)
-    return Completed(process.returncode, out, err)
+    return Completed(returncode, out, err)
+
+
+def _check_run_arguments(
+    argv: Sequence[str],
+    timeout_seconds: float,
+    idle_timeout_seconds: float | None,
+    stdout_consumer: StreamConsumer | None,
+) -> None:
+    if not argv:
+        raise ValueError("argv must not be empty")
+    if timeout_seconds <= 0:
+        raise ValueError("timeout_seconds must be positive")
+    if idle_timeout_seconds is not None and (stdout_consumer is None or idle_timeout_seconds <= 0):
+        raise ValueError("idle_timeout_seconds must be positive and needs a stdout consumer")
+
+
+def _check_name_fits_policy(name: str, policy: str) -> None:
+    if len(name) > _MAX_ALLOWLIST_NAME:
+        raise ValueError(f"container name too long for {policy}: {name}")
+
+
+def _streaming_arguments(
+    stdout_consumer: StreamConsumer | None,
+    idle_timeout_seconds: float | None,
+) -> dict[str, Any]:
+    # Only passed when used, so executors that predate ADR-0035 keep working.
+    if stdout_consumer is None:
+        return {}
+    return {"stdout_consumer": stdout_consumer, "idle_timeout": idle_timeout_seconds}
 
 
 def _wait(
@@ -519,11 +594,19 @@ class GatewaySettings:
     extra_hosts: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        self._check_image_key_and_upstream()
+        self._check_network_port_and_limits()
+        gateway_admission.policy_from_json(self.policy)  # refuse a bad policy here
+        object.__setattr__(self, "extra_hosts", self._pinned_extra_hosts())
+
+    def _check_image_key_and_upstream(self) -> None:
         if not _IMAGE.match(self.image):
             raise ValueError(f"invalid gateway image reference: {self.image!r}")
         if not self.key or any(c in self.key for c in "\r\n\0"):
             raise ValueError("the gateway key must be one non-empty line")
         model_gateway.Upstream.parse(self.upstream, allow_plain_http=self.allow_plain_http_upstream)
+
+    def _check_network_port_and_limits(self) -> None:
         if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$", self.egress_network):
             raise ValueError(f"invalid network name: {self.egress_network!r}")
         if not 1024 <= self.port <= 65535:
@@ -532,14 +615,15 @@ class GatewaySettings:
             raise ValueError("gateway limits must be positive")
         if not 0 < self.drain_seconds < self.settle_timeout:
             raise ValueError("drain_seconds must be positive and shorter than settle_timeout")
-        gateway_admission.policy_from_json(self.policy)  # refuse a bad policy here
-        pinned = {}
+
+    def _pinned_extra_hosts(self) -> dict[str, str]:
+        pinned: dict[str, str] = {}
         for host, address in self.extra_hosts.items():
             name = egress_proxy.hostname(host)
             if name is None:
                 raise ValueError(f"extra_hosts: not a hostname: {host!r}")
             pinned[name] = str(ipaddress.ip_address(address))
-        object.__setattr__(self, "extra_hosts", pinned)
+        return pinned
 
 
 def _lifetime_arguments(spec: ContainerSpec) -> list[str]:
@@ -625,12 +709,29 @@ class PodmanRuntime:
         self._require_rootless()
         self._check_network(spec)
         env = self._container_env(spec.env)
+        self._check_image_and_workspace(spec)
+        self._release_quarantine(spec.workspace_identity, spec.name)
+        self._remove_previous_sandbox(spec)
+        network_args = self._network_arguments(spec.network, spec.name)
+        route, proxy_env = self._start_network(spec)
+        env |= proxy_env
+        container_id = self._run_sandbox(spec, env, network_args)
+        try:
+            self._verify_mount(container_id, spec)
+        except BaseException:
+            self._remove_sandbox(container_id, spec.name)
+            raise
+        if route is not None:
+            self._routes[container_id] = route
+        return ContainerHandle(runtime=self._name, id=container_id, name=spec.name)
+
+    def _check_image_and_workspace(self, spec: ContainerSpec) -> None:
         if not _IMAGE.match(spec.image):
             raise ValueError(f"invalid image reference: {spec.image!r}")
         if _UNSAFE_IN_MOUNT.search(str(spec.host_workspace)):
             raise ValueError(f"workspace path not usable in a mount option: {spec.host_workspace}")
 
-        self._release_quarantine(spec.workspace_identity, spec.name)
+    def _remove_previous_sandbox(self, spec: ContainerSpec) -> None:
         existing = self.find(spec.name)
         if existing is not None:
             if existing.owner != spec.owner:
@@ -639,22 +740,26 @@ class PodmanRuntime:
         else:  # leftovers of a crashed start
             self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
 
-        network_args = self._network_arguments(spec.network, spec.name)
-        route: ModelAccess | None = None
+    def _start_network(self, spec: ContainerSpec) -> tuple[ModelAccess | None, dict[str, str]]:
+        """Start the sidecar for the network policy; return its route and proxy variables."""
         if spec.network is NetworkPolicy.ALLOWLIST:
             try:
                 proxy_url = self._start_egress(spec)
             except BaseException:
                 self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
                 raise
-            env |= {"HTTPS_PROXY": proxy_url, "https_proxy": proxy_url}
-        elif spec.network is NetworkPolicy.GATEWAY:
+            return None, {"HTTPS_PROXY": proxy_url, "https_proxy": proxy_url}
+        if spec.network is NetworkPolicy.GATEWAY:
             try:
-                route = self._start_gateway(spec)
+                return self._start_gateway(spec), {}
             except BaseException:
                 self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
                 raise
+        return None, {}
 
+    def _run_sandbox(
+        self, spec: ContainerSpec, env: Mapping[str, str], network_args: list[str]
+    ) -> str:
         try:
             # Immediately before the mount: the actual directory, not just the path.
             authorize_mount(self._layout, spec.host_workspace, spec.workspace_identity)
@@ -671,14 +776,7 @@ class PodmanRuntime:
             self._discharge(spec.workspace_identity, [_Cleanup.egress(spec)], spec.name)
             raise ProviderError("podman run did not report a container ID")
         self._mounted[container_id] = spec.workspace_identity
-        try:
-            self._verify_mount(container_id, spec)
-        except BaseException:
-            self._remove_sandbox(container_id, spec.name)
-            raise
-        if route is not None:
-            self._routes[container_id] = route
-        return ContainerHandle(runtime=self._name, id=container_id, name=spec.name)
+        return container_id
 
     def model_access(self, handle: ContainerHandle) -> ModelAccess | None:
         return self._routes.get(handle.id)
@@ -761,7 +859,8 @@ class PodmanRuntime:
         return ModelSpend(
             requests=found["requests"], charged_micros=found["charged"],
             unsettled_micros=found["unsettled"], overrun_micros=found["overrun"],
-            uncertain=found["uncertain"],
+            uncertain=found["uncertain"], from_bill=found["from_bill"],
+            smallest_margin=found["smallest_margin"],
         )  # fmt: skip
 
     def find(self, name: str) -> ContainerInfo | None:
@@ -807,36 +906,47 @@ class PodmanRuntime:
         stdout_consumer: StreamConsumer | None = None,
     ) -> CommandResult:
         container_id = self._container_id(handle)
-        if not argv:
-            raise ValueError("argv must not be empty")
-        if timeout_seconds <= 0:
-            raise ValueError("timeout_seconds must be positive")
-        if idle_timeout_seconds is not None and (
-            stdout_consumer is None or idle_timeout_seconds <= 0
-        ):
-            raise ValueError("idle_timeout_seconds must be positive and needs a stdout consumer")
+        _check_run_arguments(argv, timeout_seconds, idle_timeout_seconds, stdout_consumer)
         command_env = self._container_env(env or {}, with_home=False)
         if not self._running(container_id):
             raise ProviderError(f"container is not running: {handle.name}")
         if stop is not None and stop.is_set():
             # Stopped before it started: nothing runs, the sandbox goes as on a stop.
-            self._remove_sandbox(container_id, handle.name)
+            self._remove_ended_sandbox(container_id, handle.name)
             return CommandResult(TIMED_OUT_EXIT_CODE, "", "", 0.0, cancelled=True)
 
         began = self._clock()
-        # Only passed when used, so executors that predate ADR-0035 keep working.
-        streaming: dict[str, Any] = (
-            {}
-            if stdout_consumer is None
-            else {"stdout_consumer": stdout_consumer, "idle_timeout": idle_timeout_seconds}
+        done = self._exec_command(
+            container_id,
+            argv,
+            command_env,
+            timeout_seconds,
+            stop,
+            _streaming_arguments(stdout_consumer, idle_timeout_seconds),
         )
+        duration = max(0.0, self._clock() - began)
+        if done.timed_out or done.cancelled or done.stalled or done.rejected:
+            return self._finish_ended_command(handle, container_id, done, duration)
+        if done.returncode == 125 and not self._running(container_id):
+            raise ProviderError(f"container stopped while running a command: {handle.name}")
+        return CommandResult(done.returncode, done.stdout, done.stderr, duration)
+
+    def _exec_command(
+        self,
+        container_id: str,
+        argv: Sequence[str],
+        command_env: Mapping[str, str],
+        timeout_seconds: float,
+        stop: StopSignal | None,
+        streaming: dict[str, Any],
+    ) -> Completed:
         if command_env:
             # Never `podman exec --env`/`--env-file`: Podman records an exec
             # session's environment in its state database on disk (found on real
             # Podman, review of PR #50). The values go through the command's
             # stdin instead, which Podman streams and never records, and a POSIX
             # sh loader exports them before exec-ing the command.
-            done = self._executor(
+            return self._executor(
                 [self._podman, "exec", "--interactive", container_id,
                  "/bin/sh", "-c", ENV_LOADER, "ilmar-env", *argv],
                 self._environ,
@@ -845,35 +955,37 @@ class PodmanRuntime:
                 stop=stop,
                 **streaming,
             )  # fmt: skip
-        else:
-            done = self._executor(
-                [self._podman, "exec", container_id, *argv],
-                self._environ,
-                timeout_seconds,
-                stop=stop,
-                **streaming,
-            )
-        duration = max(0.0, self._clock() - began)
-        if done.timed_out or done.cancelled or done.stalled or done.rejected:
-            # Processes the command started may still run; nothing may keep
-            # writing to the workspace, so the whole container goes (ADR-0014).
-            # A stop, a stall and a rejected stream are handled exactly as a
-            # timeout (ADR-0025 §2, ADR-0035). If removal cannot be confirmed,
-            # ContainmentError propagates.
-            self._remove_sandbox(container_id, handle.name)
-            return CommandResult(
-                TIMED_OUT_EXIT_CODE,
-                done.stdout,
-                done.stderr,
-                duration,
-                timed_out=done.timed_out,
-                cancelled=done.cancelled,
-                stalled=done.stalled,
-                rejected=done.rejected,
-            )
-        if done.returncode == 125 and not self._running(container_id):
-            raise ProviderError(f"container stopped while running a command: {handle.name}")
-        return CommandResult(done.returncode, done.stdout, done.stderr, duration)
+        return self._executor(
+            [self._podman, "exec", container_id, *argv],
+            self._environ,
+            timeout_seconds,
+            stop=stop,
+            **streaming,
+        )
+
+    def _finish_ended_command(
+        self,
+        handle: ContainerHandle,
+        container_id: str,
+        done: Completed,
+        duration: float,
+    ) -> CommandResult:
+        # Processes the command started may still run; nothing may keep
+        # writing to the workspace, so the whole container goes (ADR-0014).
+        # A stop, a stall and a rejected stream are handled exactly as a
+        # timeout (ADR-0025 §2, ADR-0035). If removal cannot be confirmed,
+        # ContainmentError propagates.
+        self._remove_ended_sandbox(container_id, handle.name)
+        return CommandResult(
+            TIMED_OUT_EXIT_CODE,
+            done.stdout,
+            done.stderr,
+            duration,
+            timed_out=done.timed_out,
+            cancelled=done.cancelled,
+            stalled=done.stalled,
+            rejected=done.rejected,
+        )
 
     def is_running(self, handle: ContainerHandle) -> bool:
         return self._running(self._container_id(handle))
@@ -902,6 +1014,23 @@ class PodmanRuntime:
 
     def remove_owned(self, name: str, *, owner: ResourceOwner) -> bool:
         """See the port. Needs no in-memory state: labels identify the owner."""
+        container, proxy = self._find_sandbox_parts(name)
+        network = name + EGRESS_NETWORK_SUFFIX
+        record = self._existing_network(network)
+        # Ownership is checked for everything before anything is removed.
+        self._check_owners(name, owner, container, proxy, record)
+        if container is not None:
+            self._remove(container.handle.id, name)
+            self._mounted.pop(container.handle.id, None)
+            self._routes.pop(container.handle.id, None)
+        if proxy is not None:
+            self._remove(proxy.handle.id, proxy.handle.name)
+        if record is not None:
+            self._remove_network(network, record[1], name, container)
+        self._forget_obligations(name)
+        return container is not None or proxy is not None or record is not None
+
+    def _find_sandbox_parts(self, name: str) -> tuple[ContainerInfo | None, ContainerInfo | None]:
         try:
             container = self.find(name)
             proxy = self.find(name + EGRESS_PROXY_SUFFIX)
@@ -909,44 +1038,54 @@ class PodmanRuntime:
             if "more than one" in str(error):
                 raise OwnershipConflictError(f"{name} is ambiguous: {error}") from None
             raise
-        network = name + EGRESS_NETWORK_SUFFIX
-        network_exists = self._podman_call(["network", "exists", network]).returncode == 0
-        network_owner, network_id = None, ""
-        if network_exists:
-            details = self._network(network)
-            labels = details.get("labels") or {}
-            network_owner = _owner({"Config": {"Labels": labels}})
-            # Removed by the ID read together with its labels, never by name: a
-            # network replaced in between is someone else's and is left alone.
-            network_id = str(details.get("id") or "")
-            if not _CONTAINER_ID.match(network_id):
-                raise OwnershipConflictError(f"{network} has no verifiable ID")
-        # Ownership is checked for everything before anything is removed.
+        return container, proxy
+
+    def _existing_network(self, network: str) -> tuple[ResourceOwner | None, str] | None:
+        """Return the owner and ID of the network, or None when it does not exist."""
+        if self._podman_call(["network", "exists", network]).returncode != 0:
+            return None
+        details = self._network(network)
+        labels = details.get("labels") or {}
+        owner = _owner({"Config": {"Labels": labels}})
+        # Removed by the ID read together with its labels, never by name: a
+        # network replaced in between is someone else's and is left alone.
+        network_id = str(details.get("id") or "")
+        if not _CONTAINER_ID.match(network_id):
+            raise OwnershipConflictError(f"{network} has no verifiable ID")
+        return owner, network_id
+
+    def _check_owners(
+        self,
+        name: str,
+        owner: ResourceOwner,
+        container: ContainerInfo | None,
+        proxy: ContainerInfo | None,
+        record: tuple[ResourceOwner | None, str] | None,
+    ) -> None:
         for found, what in ((container, name), (proxy, name + EGRESS_PROXY_SUFFIX)):
             if found is not None and found.owner != owner:
                 raise OwnershipConflictError(f"{what} is not owned by the recorded execution")
-        if network_exists and network_owner != owner:
+        if record is not None and record[0] != owner:
+            network = name + EGRESS_NETWORK_SUFFIX
             raise OwnershipConflictError(f"{network} is not owned by the recorded execution")
-        if container is not None:
-            self._remove(container.handle.id, name)
-            self._mounted.pop(container.handle.id, None)
-            self._routes.pop(container.handle.id, None)
-        if proxy is not None:
-            self._remove(proxy.handle.id, proxy.handle.name)
-        if network_exists:
-            removed = self._podman_call(["network", "rm", network_id])
-            if self._podman_call(["network", "exists", network_id]).returncode == 0:
-                detail = removed.stderr.strip().splitlines()[-1:] or [f"exit {removed.returncode}"]
-                raise ContainmentError(
-                    f"network {network} could not be confirmed removed: {detail[0][:200]}",
-                    container_id=container.handle.id if container else "",
-                    name=name,
-                )
+
+    def _remove_network(
+        self, network: str, network_id: str, name: str, container: ContainerInfo | None
+    ) -> None:
+        removed = self._podman_call(["network", "rm", network_id])
+        if self._podman_call(["network", "exists", network_id]).returncode == 0:
+            detail = removed.stderr.strip().splitlines()[-1:] or [f"exit {removed.returncode}"]
+            raise ContainmentError(
+                f"network {network} could not be confirmed removed: {detail[0][:200]}",
+                container_id=container.handle.id if container else "",
+                name=name,
+            )
+
+    def _forget_obligations(self, name: str) -> None:
         for workspace, owed in list(self._obligations.items()):  # nothing is owed any more
             owed.difference_update({c for c in owed if c.name == name})
             if not owed:
                 self._obligations.pop(workspace, None)
-        return container is not None or proxy is not None or network_exists
 
     # -- podman arguments --------------------------------------------------
 
@@ -1069,24 +1208,23 @@ class PodmanRuntime:
         if network is NetworkPolicy.ALLOWLIST:
             if self._egress is None:
                 raise ProviderError("ALLOWLIST needs EgressSettings for this runtime")
-            if len(spec.name) > _MAX_ALLOWLIST_NAME:
-                raise ValueError(f"container name too long for ALLOWLIST: {spec.name}")
-            return
-        if network is NetworkPolicy.GATEWAY:
+            _check_name_fits_policy(spec.name, "ALLOWLIST")
+        elif network is NetworkPolicy.GATEWAY:
             if self._gateway is None:
                 raise ProviderError("GATEWAY needs GatewaySettings for this runtime")
-            if len(spec.name) > _MAX_ALLOWLIST_NAME:
-                raise ValueError(f"container name too long for GATEWAY: {spec.name}")
-            return
-        if network is NetworkPolicy.UNRESTRICTED:
-            if not self._allow_unrestricted:
-                raise PolicyViolationError(
-                    "unrestricted network access is not permitted by this deployment "
-                    "(PodmanRuntime(allow_unrestricted_network=True) is a trusted opt-in)"
-                )
-            _LOG.warning("starting a sandbox with UNRESTRICTED network access (ADR-0011)")
+            _check_name_fits_policy(spec.name, "GATEWAY")
+        elif network is NetworkPolicy.UNRESTRICTED:
+            self._check_unrestricted_allowed()
         elif network is not NetworkPolicy.NONE:
             raise ProviderError(f"network policy {network.value} is not supported yet")
+
+    def _check_unrestricted_allowed(self) -> None:
+        if not self._allow_unrestricted:
+            raise PolicyViolationError(
+                "unrestricted network access is not permitted by this deployment "
+                "(PodmanRuntime(allow_unrestricted_network=True) is a trusted opt-in)"
+            )
+        _LOG.warning("starting a sandbox with UNRESTRICTED network access (ADR-0011)")
 
     # -- podman calls ------------------------------------------------------
 
@@ -1143,6 +1281,17 @@ class PodmanRuntime:
             container_id=container_id,
             name=name,
         )
+
+    def _remove_ended_sandbox(self, container_id: str, name: str) -> None:
+        """Remove what a timeout, stop, stall or rejected stream leaves (ADR-0014):
+        nothing may keep running in the sandbox. A ``GATEWAY`` sandbox keeps its
+        gateway and network, because the gateway's log is the only record of its
+        spend. ``remove_owned`` takes them once the spend is settled (ADR-0039)."""
+        if container_id not in self._routes:
+            self._remove_sandbox(container_id, name)
+            return
+        agent = _Cleanup("container", container_id, name)
+        self._discharge(self._mounted.get(container_id), [agent], name)
 
     def _remove_sandbox(self, container_id: str, name: str) -> None:
         """Remove a sandbox and its egress sidecar; quarantine the workspace until all are gone."""
@@ -1287,16 +1436,38 @@ class PodmanRuntime:
         if settings is None:
             raise ProviderError("GATEWAY needs GatewaySettings for this runtime")
         network = spec.name + EGRESS_NETWORK_SUFFIX
-        sidecar = spec.name + EGRESS_PROXY_SUFFIX
-        labels = _owner_labels(spec.owner)
-        subnets = self._create_private_network(network, labels)
+        subnets = self._create_private_network(network, _owner_labels(spec.owner))
+        script, admission = self._gateway_files()
+        token = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        args = self._gateway_run_arguments(spec, settings, subnets, digest, script, admission)
+        sidecar_id = self._run_gateway_sidecar(args, network, settings)
+        self._hand_over_key(sidecar_id, settings)
+        address = self._wait_for_proxy(
+            sidecar_id, network, settings.ready_timeout, marker="ilmar-gateway READY"
+        )
+        return ModelAccess(f"http://{address}:{settings.port}", token)
+
+    def _gateway_files(self) -> tuple[Path, Path]:
         script = Path(model_gateway.__file__).resolve()
         admission = Path(gateway_admission.__file__).resolve()
         for path in (script, admission):
             if _UNSAFE_IN_MOUNT.search(str(path)):
                 raise ProviderError(f"path not usable in a mount option: {path}")
-        token = secrets.token_urlsafe(32)
-        digest = hashlib.sha256(token.encode()).hexdigest()
+        return script, admission
+
+    def _gateway_run_arguments(
+        self,
+        spec: ContainerSpec,
+        settings: GatewaySettings,
+        subnets: list[str],
+        digest: str,
+        script: Path,
+        admission: Path,
+    ) -> list[str]:
+        network = spec.name + EGRESS_NETWORK_SUFFIX
+        sidecar = spec.name + EGRESS_PROXY_SUFFIX
+        labels = _owner_labels(spec.owner)
         args = [
             "run", "--detach", "--name", sidecar, "--pull=never",
             "--user", "65534:65534", "--cap-drop=all",
@@ -1332,6 +1503,9 @@ class PodmanRuntime:
         ]  # fmt: skip
         if settings.allow_plain_http_upstream:
             args.append("--allow-plain-http-upstream")
+        return args
+
+    def _run_gateway_sidecar(self, args: list[str], network: str, settings: GatewaySettings) -> str:
         started = self._podman_call(args)
         self._expect_success(started, "run (model gateway)")
         sidecar_id = started.stdout.strip().splitlines()[-1] if started.stdout.strip() else ""
@@ -1340,6 +1514,9 @@ class PodmanRuntime:
         self._wait_for_proxy(
             sidecar_id, network, settings.ready_timeout, marker=model_gateway.AWAITING_KEY
         )
+        return sidecar_id
+
+    def _hand_over_key(self, sidecar_id: str, settings: GatewaySettings) -> None:
         handed = self._executor(
             [self._podman, "exec", "--interactive", "--user", "65534:65534", sidecar_id,
              "python3", "-I", "-c", _KEY_WRITER, _GATEWAY_KEY_FIFO],
@@ -1347,10 +1524,6 @@ class PodmanRuntime:
         )  # fmt: skip
         if handed.timed_out or handed.returncode != 0:
             raise ProviderError("the model gateway did not take its key")  # no output: no echo
-        address = self._wait_for_proxy(
-            sidecar_id, network, settings.ready_timeout, marker="ilmar-gateway READY"
-        )
-        return ModelAccess(f"http://{address}:{settings.port}", token)
 
     def _wait_for_proxy(
         self, proxy_id: str, network: str, timeout: float, *, marker: str = "ilmar-egress READY"

@@ -97,6 +97,14 @@ def test_documented_non_interactive_invocation(tmp_path: Path) -> None:
     ]  # fmt: skip
 
 
+def test_the_chosen_effort_is_passed_and_nothing_else_changes(tmp_path: Path) -> None:
+    commands = []
+    for effort in (None, "medium"):
+        settings = ClaudeCodeSettings(model="sonnet", effort=effort)
+        commands.append(ClaudeCodeRunner(api_key=KEY, settings=settings).command(request()))
+    assert commands[1] == [*commands[0], "--effort", "medium"]
+
+
 @pytest.mark.parametrize("instructions", ["--dangerously-do-something", "-p evil", "\n--x"])
 def test_the_prompt_can_never_be_read_as_an_option(tmp_path: Path, instructions: str) -> None:
     runtime, handle, script = setup(tmp_path, ok())
@@ -114,6 +122,7 @@ def test_the_credential_travels_only_in_the_commands_environment(tmp_path: Path)
     assert not any(KEY in arg for arg in argv)
     assert env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
     assert env["DISABLE_AUTOUPDATER"] == "1"
+    assert env["PYTHONDONTWRITEBYTECODE"] == "1"  # #201: no compiled files to publish
     assert "ANTHROPIC_BASE_URL" not in env
     # Never in the container's own environment, so other commands do not see it.
     container = runtime._containers[handle.id]
@@ -279,6 +288,8 @@ def test_a_different_version_never_runs(tmp_path: Path, reported: str) -> None:
         ({"permission_mode": "default"}, "permission_mode"),
         ({"permission_mode": "plan"}, "permission_mode"),
         ({"model": "--evil"}, "model"),
+        ({"effort": "extreme"}, "effort must be one of"),
+        ({"effort": ""}, "effort must be one of"),
         ({"max_turns": 0}, "max_turns"),
         ({"expected_version": "latest"}, "1.2.3"),
         ({"base_url": "http://plain.example.com"}, "https"),
@@ -368,7 +379,8 @@ def test_a_rejected_stream_never_quotes_its_lines(tmp_path: Path) -> None:
     runtime, handle, _ = setup(tmp_path, ok(stream(SUCCESS_RESULT, before=(secret_line,))))
     result = ClaudeCodeRunner(api_key=KEY).run(runtime, handle, request())
     assert result.outcome is AgentOutcome.FAILED
-    assert result.summary == "malformed stream: malformed-event at line 1"
+    assert result.summary == "malformed stream: malformed-event at line 1: unknown type unknown"
+    assert KEY not in result.summary
     assert "private" not in result.summary
 
 

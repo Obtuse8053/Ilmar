@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""``ilmar run --loop`` (#91; ADR-0030 §1, §3, ADR-0033, ADR-0040).
+"""``ilmar run --loop`` (#91; ADR-0030 §1, §3, ADR-0033, ADR-0040, ADR-0050).
 
 Order, each step fail closed:
 
-1. Read the configuration. Without ``[autonomy] mode = "supervised"``, exit 3
-   before anything is written.
+1. Read the configuration. Without ``[autonomy] mode`` ``supervised`` or
+   ``autonomous``, exit 3 before anything is written.
 2. **Record this start** in the durable start log, before the store is opened
    or anything is contacted (ADR-0033). An unusable log exits 78; a restart
    loop writes the ``restart-loop`` suspension (when the store opens) and
@@ -16,7 +16,9 @@ Order, each step fail closed:
    reloaded), the active gate record, the live
    repository ID, the kill switch, the suspension and the clock
    (:func:`ilmar.core.loop.loop_blocker`). Any refusal ends the loop with its
-   code.
+   code, except a GitHub that cannot answer now: then no pass runs and the loop
+   waits and checks again. An engaged kill switch is first written down as the ``kill-switch``
+   suspension (ADR-0029 §4), so only ``ilmar resume`` starts work again.
 5. Run one coordinator pass, then wait ``poll_interval_seconds``. SIGTERM or
    SIGINT stop the loop at the next wait (exit 0). The loop never restarts
    itself.
@@ -29,21 +31,29 @@ import os
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from ilmar.adapters.registry import build
-from ilmar.config import IlmarConfig, load_config
+from ilmar.config import LOOP_MODES, IlmarConfig, load_config
 from ilmar.core import kill_switch, operator_requests
 from ilmar.core.components import Components
 from ilmar.core.coordinator import Coordinator, ExitCode
+from ilmar.core.event_context import PassEvents
 from ilmar.core.layout import WorkspaceLayout
-from ilmar.core.loop import LoopFacts, TrialUse, loop_blocker, run_loop
+from ilmar.core.loop import LoopFacts, TrialUse, Unavailable, loop_blocker, run_loop
 from ilmar.core.ownership import Ownership
 from ilmar.core.safe_fs import ensure_directory, require_canonical_root
-from ilmar.core.starts import StartLimits, account_start
+from ilmar.core.starts import (
+    StartLimits,
+    StartRecord,
+    account_start,
+    read_starts,
+    start_log_path,
+    starts_since,
+)
 from ilmar.core.state_machine import RetryBackoff
 from ilmar.core.trial_admission import TrialAdmissionStore
 from ilmar.domain.budget import Suspension, SuspensionReason
@@ -54,11 +64,19 @@ from ilmar.domain.errors import (
     LedgerIntegrityError,
     OwnershipConflictError,
     ProviderError,
+    ProviderUnavailableError,
     StartLogError,
 )
 from ilmar.domain.events import EventType
-from ilmar.domain.gates import TrialCap, trial_in_force
+from ilmar.domain.gates import (
+    AUTONOMOUS,
+    OPEN_CHANGE_REQUESTS,
+    TrialCap,
+    review_notice,
+    trial_in_force,
+)
 from ilmar.domain.ledger import Commit
+from ilmar.domain.workspace import NetworkPolicy
 
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 
@@ -68,6 +86,9 @@ def make_coordinator(
     components: Components,
     ownership: Ownership,
     clock: Callable[[], datetime],
+    *,
+    max_open_change_requests: int | None = None,
+    wait_for_next_day: bool = False,
 ) -> Coordinator:
     """The coordinator ``ilmar run`` drives, once or in a loop."""
     ensure_directory(
@@ -87,10 +108,12 @@ def make_coordinator(
         budget=config.budget.limits if config.budget else None,
         kill_switch=kill_switch.checker(config.budget.kill_switch_file if config.budget else None),
         clock=clock,
+        max_open_change_requests=max_open_change_requests,
+        wait_for_next_day=wait_for_next_day,
     )
 
 
-def run(
+def run(  # noqa: C901, PLR0915 - older than the size limit
     path: Path,
     *,
     trial: bool = False,
@@ -114,9 +137,13 @@ def run(
     if configuration_digest(path) != started_with:  # changed while it was read
         print("error: the configuration changed while it was read", file=err)
         return int(ExitCode.CONFIGURATION)
-    if config.autonomy.mode != "supervised":
-        print(f'error: loop mode needs [autonomy] mode = "supervised" (it is '
+    if config.autonomy.mode not in LOOP_MODES:
+        print('error: loop mode needs [autonomy] mode = "supervised" or "autonomous" (it is '
               f'"{config.autonomy.mode}"); `ilmar run --once` is unchanged', file=err)  # fmt: skip
+        return int(ExitCode.CONFIGURATION)
+    autonomous = config.autonomy.mode == AUTONOMOUS
+    if autonomous and trial:
+        print('error: --trial runs only with [autonomy] mode = "supervised" (ADR-0041)', file=err)
         return int(ExitCode.CONFIGURATION)
     layout = WorkspaceLayout.under(config.state_dir)
     try:
@@ -125,6 +152,7 @@ def run(
             layout.coordinator_root, now=now(), boot_id=(boot_id or _boot_id)(),
             limits=limits or start_limits(config),
         )  # fmt: skip
+        starts = read_starts(start_log_path(layout.coordinator_root)) if trial else ()
     except (StartLogError, OSError) as exc:
         print(f"error: the start log is unusable; nothing started: {exc}", file=err)
         return int(ExitCode.SUSPENDED)
@@ -136,6 +164,11 @@ def run(
               "terminal inherited INVOCATION_ID from systemd: unset it first.",
               file=err)  # fmt: skip
         return int(ExitCode.CONFIGURATION)
+    if config.supervisor.rehearsal and not trial:
+        # ADR-0046 §3: what this setting lifts, it lifts for the trial loop alone.
+        print("error: [supervisor] rehearsal = true runs only with `ilmar run --loop --trial` "
+              "(ADR-0046); nothing started", file=err)  # fmt: skip
+        return int(ExitCode.CONFIGURATION)
     try:
         components = builder(config)
     except ConfigError as exc:
@@ -143,6 +176,17 @@ def run(
         return int(ExitCode.CONFIGURATION)
     stop = stop or _signal_stop()
     with components:
+        gateway = components.agent_sandbox.network is NetworkPolicy.GATEWAY
+        if autonomous and not gateway:
+            print("error: autonomous mode needs the model gateway (model_route = "
+                  '"gateway"): the model key never enters the sandbox (ADR-0050)',
+                  file=err)  # fmt: skip
+            return int(ExitCode.CONFIGURATION)
+        if config.supervisor.rehearsal and not gateway:
+            print("error: a Gate 2 rehearsal needs the model gateway (model_route = "
+                  '"gateway"): it never runs with the model key inside the sandbox (ADR-0046)',
+                  file=err)  # fmt: skip
+            return int(ExitCode.CONFIGURATION)
         try:
             ownership = Ownership.take(layout=components.layout, store=components.execution_store,
                                        instance_id=components.instance_id, now=now())  # fmt: skip
@@ -152,7 +196,7 @@ def run(
         with ownership:
             store = components.execution_store
             if breach is not None:
-                _suspend_restart_loop(store, ownership, breach, now())
+                _suspend(store, ownership, SuspensionReason.RESTART_LOOP, breach, now())
                 print(f"suspended: restart loop ({breach})", file=err)
                 return int(ExitCode.SUSPENDED)
             cap: TrialCap | None = None
@@ -163,7 +207,12 @@ def run(
                 cap = TrialCap.of(in_force) if in_force is not None else None
                 if cap is not None:
                     components.execution_store = TrialAdmissionStore(store, cap)
-            coordinator = make_coordinator(config, components, ownership, now)
+            coordinator = make_coordinator(
+                config, components, ownership, now,
+                max_open_change_requests=OPEN_CHANGE_REQUESTS if autonomous else None,
+                wait_for_next_day=autonomous,
+            )  # fmt: skip
+            announced: list[date] = []
             engaged = kill_switch.checker(config.budget.kill_switch_file if config.budget else None)
             inbox = _operator_inbox(components.layout, err)
 
@@ -195,14 +244,19 @@ def run(
                 if (refused := apply_requests()) is not None:
                     return refused
                 try:
-                    live: RepositoryIdentity | str = components.source_control.repository_identity(
-                        components.target.repository
+                    live: RepositoryIdentity | str | Unavailable = (
+                        components.source_control.repository_identity(components.target.repository)
                     )
+                except ProviderUnavailableError as exc:
+                    live = Unavailable(str(exc)[:200])
                 except ProviderError as exc:
                     live = str(exc)[:200]
+                killed = engaged()
+                if killed and (failed := _suspend_for_kill_switch(store, ownership, now())):
+                    return failed
                 runner = config.adapters.get("agent_runner")
                 version = runner.options.get("expected_version") if runner else None
-                use = trial_use(store, config, now()) if trial else None
+                use = trial_use(store, config, now(), starts=starts) if trial else None
                 if (
                     use is not None
                     and use.record is not None
@@ -213,24 +267,34 @@ def run(
                         "a different trial is in force than the one this loop started "
                         "under; restart the loop",
                     )
-                return loop_blocker(LoopFacts(
+                gates, at = store.gate_records(), now()
+                refused = loop_blocker(LoopFacts(
                     configuration=configuration_digest(path), started_with=started_with,
                     mode=config.autonomy.mode,
                     expected_version=version if isinstance(version, str) else None,
                     repository_id=config.autonomy.repository_id, live_repository=live,
-                    gates=store.gate_records(), kill_switch_engaged=engaged(),
+                    gates=gates, kill_switch_engaged=killed,
                     suspension=store.suspension(),
-                    latest_update=store.latest_update(), now=now(),
-                    trial=use,
+                    latest_update=store.latest_update(), now=at,
+                    trial=use, rehearsal=config.supervisor.rehearsal,
                 ))  # fmt: skip
+                if refused is None and autonomous and at.date() not in announced[-1:]:
+                    notice = review_notice(gates, at)
+                    if notice is not None:  # once a day, from two weeks before
+                        announced.append(at.date())
+                        print(f"notice: {notice}", file=err)
+                return refused
 
             def run_pass() -> int:
                 try:
                     report = coordinator.run_once()
+                except ProviderUnavailableError as exc:
+                    print(f"GitHub cannot answer now; this pass starts nothing: {exc}", file=err)
+                    return 0
                 except (FencingError, OwnershipConflictError) as exc:
                     print(f"error: ownership lost: {exc}", file=err)
                     return int(ExitCode.CONFIGURATION)
-                except Exception as exc:  # the process boundary: never report a false outcome
+                except Exception as exc:  # noqa: BLE001 - the process boundary: no false outcome
                     print(f"error: unexpected {type(exc).__name__}; the journal shows where "
                           "work stopped and a human must look", file=err)  # fmt: skip
                     return int(ExitCode.BLOCKED)
@@ -248,8 +312,11 @@ def run(
                     os.close(inbox)
 
 
-def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
-    """The trial in force and what was used under it (ADR-0041), from the store."""
+def trial_use(
+    store: Any, config: IlmarConfig, at: datetime, *, starts: Sequence[StartRecord] = ()
+) -> TrialUse:
+    """The trial in force and what was used under it (ADR-0041), from the store and,
+    for a rehearsal's starts, the start log as this loop found it when it started."""
     records = store.trial_records()
     record = trial_in_force(records, at)
     executions = spent = 0
@@ -267,7 +334,9 @@ def trial_use(store: Any, config: IlmarConfig, at: datetime) -> TrialUse:
                 spent += int(event.data.get("amount_micros", 0))
     reserve = config.budget.limits.reserve_micros if config.budget else 0
     return TrialUse(record=record, latest=records[-1] if records else None,
-                    executions=executions, spent_micros=spent, reserve_micros=reserve)  # fmt: skip
+                    executions=executions, spent_micros=spent, reserve_micros=reserve,
+                    starts=starts_since(starts, record.terms.starts_at) if record else 0,
+                    )  # fmt: skip
 
 
 def _operator_inbox(layout: WorkspaceLayout, err: Any) -> int | None:
@@ -289,12 +358,40 @@ def configuration_digest(path: Path) -> str:
         return f"unreadable: {exc.strerror or type(exc).__name__}"
 
 
-def _suspend_restart_loop(store: Any, ownership: Ownership, breach: str, at: datetime) -> None:
+def _suspend_for_kill_switch(
+    store: Any, ownership: Ownership, at: datetime
+) -> tuple[int, str] | None:
+    """Record the ``kill-switch`` suspension (ADR-0029 §4). Whatever goes wrong, the
+    loop stops: the refusal to stop with, or ``None`` once a suspension is in force."""
+    try:
+        _suspend(store, ownership, SuspensionReason.KILL_SWITCH,
+                 "the kill switch is engaged or cannot be checked", at)  # fmt: skip
+    except (FencingError, OwnershipConflictError) as exc:
+        return int(ExitCode.CONFIGURATION), (
+            f"the kill switch is engaged, and its suspension could not be recorded: "
+            f"ownership lost: {exc}"
+        )
+    except Exception as exc:  # noqa: BLE001 - the switch must stop the loop even so
+        return int(ExitCode.SUSPENDED), (
+            "the kill switch is engaged, but its suspension could not be recorded "
+            f"({type(exc).__name__}): run `ilmar suspend` before you remove the file"
+        )
+    return None
+
+
+def _suspend(
+    store: Any, ownership: Ownership, reason: SuspensionReason, detail: str, at: datetime
+) -> None:
+    """Write a suspension unless one is already in force. It is written outside every
+    coordinator pass, so its event gets a pass id of its own (ADR-0024)."""
     if store.suspension() is not None:
         return
     try:
-        store.commit(ownership.fence, Commit(suspend=Suspension(
-            SuspensionReason.RESTART_LOOP, at, detail=breach[:200])))  # fmt: skip
+        store.commit(
+            ownership.fence,
+            Commit(suspend=Suspension(reason, at, detail=detail[:200])),
+            context=PassEvents(clock=lambda: at).context(ownership.fence),
+        )
     except LedgerIntegrityError:
         if store.suspension() is None:
             raise

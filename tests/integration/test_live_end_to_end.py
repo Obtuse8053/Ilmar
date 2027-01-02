@@ -265,7 +265,7 @@ def sandboxes_were_contained(session: Session, watcher: h.Watcher) -> dict[str, 
     return {"agent_sandboxes": [s.name for s in agents], "hosts_contacted": sorted(hosts)}
 
 
-def nothing_leaked(session: Session, execution: Execution, request: dict[str, Any]) -> None:
+def nothing_leaked(session: Session, execution: Execution, request: dict[str, Any]) -> None:  # noqa: C901 - older than the size limit
     """The credentials are in no file, log, evidence, candidate or GitHub text.
 
     Every search runs outside the ``assert``: pytest prints the arguments of

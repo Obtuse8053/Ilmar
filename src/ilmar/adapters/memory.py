@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import bisect
 import threading
-from collections.abc import Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from ilmar.domain.budget import BudgetTotals, Charge, Suspension, utc_day, utc_month
+from ilmar.domain.budget import (
+    BudgetTotals,
+    Charge,
+    ChargeKind,
+    FinalCost,
+    Suspension,
+    utc_day,
+    utc_month,
+)
 from ilmar.domain.errors import (
     ConcurrencyConflictError,
     DuplicateExecutionError,
@@ -29,6 +37,7 @@ from ilmar.domain.execution import Execution, ExecutionState, Transition
 from ilmar.domain.gates import (
     GateRecord,
     GateRecorded,
+    GateReviewed,
     TrialAuthorized,
     TrialRecord,
     TrialRevoked,
@@ -45,11 +54,46 @@ from ilmar.ports.execution_store import (
     check_commit,
     check_create,
     check_fence,
+    check_final_costs,
     check_trial,
 )
 
 FROM_SCHEMA_VERSION = 0
 """What the baseline records as the version migrated from: this store has no schema."""
+
+
+def _day_of(charge: Charge) -> str:
+    return charge.day
+
+
+def _month_of(charge: Charge) -> str:
+    return charge.month
+
+
+def _counted(charged: int, final: FinalCost | None) -> int:
+    return charged if final is None else max(charged, final.amount_micros)
+
+
+def _spent_and_open(
+    charges: Sequence[Charge],
+    finals: Mapping[tuple[str, int], FinalCost],
+    period_of: Callable[[Charge], str],
+    period: str,
+) -> tuple[int, int]:
+    """Final costs of the attempts whose reservation is in ``period``, and the charges in
+    ``period`` whose attempt has no final cost yet (ADR-0029 amendment)."""
+    reserved = {(c.execution_id, c.attempt): c for c in charges if c.kind is ChargeKind.RESERVATION}
+    spent = sum(
+        cost.amount_micros
+        for key, cost in finals.items()
+        if key in reserved and period_of(reserved[key]) == period
+    )
+    open_ = sum(
+        c.amount_micros
+        for c in charges
+        if period_of(c) == period and (c.execution_id, c.attempt) not in finals
+    )
+    return spent, open_
 
 
 class InMemoryExecutionStore:
@@ -58,6 +102,7 @@ class InMemoryExecutionStore:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._charges: list[Charge] = []
+        self._final_costs: dict[tuple[str, int], FinalCost] = {}
         self._suspension: Suspension | None = None
         self._gates: list[GateRecord] = []
         self._trials: list[TrialRecord] = []
@@ -170,66 +215,119 @@ class InMemoryExecutionStore:
 
     def commit(self, fence: Fence, changes: Commit, *, context: EventContext | None = None) -> None:
         with self._lock:
-            check_fence(self._owner, fence)
-            check_commit(
-                fence,
-                changes,
-                execution=self._executions.get,
-                operation=self._operations.get,
-                resource=self._resources.get,
-                latest_update=max((e.updated_at for e in self._executions.values()), default=None),
-                suspension=self._suspension,
-                totals=self._totals,
-            )
-            check_trial(
-                changes,
-                trial=lambda seq: next((t for t in self._trials if t.seq == seq), None),
-                created_since=lambda at: sum(
-                    1 for e in self._executions.values() if e.created_at >= at
-                ),
-                charged_since=lambda at: sum(c.amount_micros for c in self._charges if c.at >= at),
-            )
-            events = event_log.commit_events(
-                fence,
-                changes,
-                context,
-                execution=self._executions.get,
-                operation=self._operations.get,
-                resource=self._resources.get,
-                suspended=self._suspension,
-                gated=self._active_gate(changes),
-            )
-            new_tasks = [e.task for e, _ in changes.created if not e.state.is_terminal]
-            if len(new_tasks) != len(set(new_tasks)):
-                raise DuplicateExecutionError("two active executions for one task in one commit")
-            for execution, _ in changes.created:
-                self._check_new(execution)
-            for execution, transition in changes.applied:
-                self._check_update(execution, transition)
-            # Everything is valid: apply it all (nothing above has changed state).
-            for execution, transition in changes.created:
-                self._store_new(execution, transition)
-            for execution, transition in changes.applied:
-                self._executions[execution.id] = execution
-                self._history[execution.id].append(transition)
-            for operation in changes.operations:
-                self._operations[operation.key] = operation
-            for resource in changes.resources:
-                self._resources[resource.key] = resource
-            self._charges.extend(changes.charges)
-            if changes.suspend is not None:
-                self._suspension = changes.suspend
-            if changes.resume is not None:
-                self._suspension = None
-            self._write_gate(changes, context)
-            self._append(events)
+            events = self._validate_commit(fence, changes, context)
+            self._apply_commit(changes, context, events)
+
+    def _validate_commit(
+        self, fence: Fence, changes: Commit, context: EventContext | None
+    ) -> Sequence[Event]:
+        """Run every check for a commit without changing state; return the events it writes."""
+        check_fence(self._owner, fence)
+        self._check_rules(fence, changes)
+        events = event_log.commit_events(
+            fence,
+            changes,
+            context,
+            execution=self._executions.get,
+            operation=self._operations.get,
+            resource=self._resources.get,
+            suspended=self._suspension,
+            gated=self._active_gate(changes),
+        )
+        self._check_executions(changes)
+        return events
+
+    def _check_rules(self, fence: Fence, changes: Commit) -> None:
+        check_commit(
+            fence,
+            changes,
+            execution=self._executions.get,
+            operation=self._operations.get,
+            resource=self._resources.get,
+            latest_update=max((e.updated_at for e in self._executions.values()), default=None),
+            suspension=self._suspension,
+            totals=self._totals,
+        )
+        check_trial(
+            changes,
+            trial=lambda seq: next((t for t in self._trials if t.seq == seq), None),
+            gates=lambda: self._gates,
+            created_since=lambda at: sum(
+                1 for e in self._executions.values() if e.created_at >= at
+            ),
+            charged_since=self._charged_since,
+        )
+        check_final_costs(
+            changes,
+            reserved=self._reserved,
+            final_cost=lambda e, a: self._final_costs.get((e, a)),
+        )
+
+    def _check_executions(self, changes: Commit) -> None:
+        new_tasks = [e.task for e, _ in changes.created if not e.state.is_terminal]
+        if len(new_tasks) != len(set(new_tasks)):
+            raise DuplicateExecutionError("two active executions for one task in one commit")
+        for execution, _ in changes.created:
+            self._check_new(execution)
+        for execution, transition in changes.applied:
+            self._check_update(execution, transition)
+
+    def _apply_commit(
+        self, changes: Commit, context: EventContext | None, events: Sequence[Event]
+    ) -> None:
+        # Everything is valid: apply it all (nothing in the checks has changed state).
+        self._apply_executions(changes)
+        self._apply_records(changes)
+        self._apply_suspension(changes)
+        self._write_gate(changes, context)
+        self._append(events)
+
+    def _apply_executions(self, changes: Commit) -> None:
+        for execution, transition in changes.created:
+            self._store_new(execution, transition)
+        for execution, transition in changes.applied:
+            self._executions[execution.id] = execution
+            self._history[execution.id].append(transition)
+
+    def _apply_records(self, changes: Commit) -> None:
+        for operation in changes.operations:
+            self._operations[operation.key] = operation
+        for resource in changes.resources:
+            self._resources[resource.key] = resource
+        self._charges.extend(changes.charges)
+        for cost in changes.final_costs:
+            self._final_costs[(cost.execution_id, cost.attempt)] = cost
+
+    def _apply_suspension(self, changes: Commit) -> None:
+        if changes.suspend is not None:
+            self._suspension = changes.suspend
+        if changes.resume is not None:
+            self._suspension = None
+
+    def _reserved(self, execution_id: str, attempt: int) -> bool:
+        return any(
+            c.execution_id == execution_id and c.attempt == attempt
+            and c.kind is ChargeKind.RESERVATION
+            for c in self._charges
+        )  # fmt: skip
 
     def _totals(self, at: datetime) -> BudgetTotals:
         day, month = utc_day(at), utc_month(at)
-        return BudgetTotals(
-            sum(c.amount_micros for c in self._charges if c.day == day),
-            sum(c.amount_micros for c in self._charges if c.month == month),
+        day_spent, day_open = _spent_and_open(self._charges, self._final_costs, _day_of, day)
+        month_spent, month_open = _spent_and_open(
+            self._charges, self._final_costs, _month_of, month
         )
+        return BudgetTotals(day_spent + day_open, month_spent + month_open, day_spent, month_spent)
+
+    def _charged_since(self, at: datetime) -> int:
+        """Charges since ``at``, where an attempt that has a final cost counts with the higher
+        of those charges and the final cost (ADR-0029 amendment: the cap stays careful)."""
+        charged: dict[tuple[str, int], int] = {}
+        for c in self._charges:
+            if c.at >= at:
+                key = (c.execution_id, c.attempt)
+                charged[key] = charged.get(key, 0) + c.amount_micros
+        return sum(_counted(amount, self._final_costs.get(key)) for key, amount in charged.items())
 
     def suspension(self) -> Suspension | None:
         with self._lock:
@@ -270,7 +368,9 @@ class InMemoryExecutionStore:
                                           context.actor.ref or ""))  # fmt: skip
             return
         held = active_gate(self._gates, gate.mode)
-        if held is not None:
+        if held is not None and isinstance(gate, GateReviewed):
+            self._gates[held.seq - 1] = replace(held, reviewed_at=gate.at, reviewed_by=who)
+        elif held is not None:
             self._gates[held.seq - 1] = replace(
                 held, revoked_at=gate.at, revoked_by=context.actor.ref or ""
             )
@@ -282,6 +382,10 @@ class InMemoryExecutionStore:
     def charges(self, execution_id: str) -> Sequence[Charge]:
         with self._lock:
             return tuple(c for c in self._charges if c.execution_id == execution_id)
+
+    def final_cost(self, execution_id: str, attempt: int) -> FinalCost | None:
+        with self._lock:
+            return self._final_costs.get((execution_id, attempt))
 
     def events(
         self,

@@ -72,8 +72,12 @@ class SourceControlProvider(Protocol):
         The workspace is plain data: a top-level ``.git`` is ignored and nothing
         in the workspace is ever executed or read as configuration. Symlinks
         are stored as links and never followed. Nested repositories and special
-        files raise ``CandidateRejectedError``. Freezing the same content on the
-        same base with the same message returns the same revision.
+        files raise ``CandidateRejectedError``, also inside an ignored
+        directory. A path that the ``.gitignore`` files of ``base_revision``
+        ignore is left out, unless ``base_revision`` already contains it; a
+        ``.gitignore`` in the workspace never decides what is ignored.
+        Freezing the same content on the same base with the same message
+        returns the same revision.
         """
         ...
 

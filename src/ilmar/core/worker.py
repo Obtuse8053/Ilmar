@@ -32,7 +32,7 @@ from __future__ import annotations
 import enum
 import logging
 import secrets
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NoReturn
@@ -56,19 +56,22 @@ from ilmar.core.effects import (
 from ilmar.core.event_context import failure_code
 from ilmar.core.naming import branch_name, container_name
 from ilmar.core.ownership import ExecutionLease, ExecutionLeases
+from ilmar.core.process_stop import ProcessStop
 from ilmar.core.quarantine import unresolved
 from ilmar.core.safe_fs import directory_identity
+from ilmar.core.standards import standards
 from ilmar.core.state_machine import ExecutionStateMachine, RetryBackoff, attempt_wait_reason
 from ilmar.domain.agent import AgentOutcome, AgentRequest, AgentResult
 from ilmar.domain.budget import (
     BudgetLimits,
     Charge,
     ChargeKind,
+    FinalCost,
     ModelSpend,
     Suspension,
     SuspensionReason,
 )
-from ilmar.domain.changes import ChangeRequestSpec
+from ilmar.domain.changes import CandidateRevision, ChangeRequestSpec
 from ilmar.domain.errors import (
     AmbiguousOperationError,
     BudgetExhaustedError,
@@ -166,6 +169,11 @@ class WorkerResult:
         return f"{self.execution_id}: {self.outcome.value} {code}{self.detail}".strip()
 
 
+OUTAGE_LIMIT = 2
+"""Agent runs in a row that meet a provider outage before new work is suspended
+(#193): fewer than an execution's default attempts, so an outage does not use them up."""
+
+
 class _Deterministic(Exception):  # noqa: N818 - internal control flow, never escapes
     def __init__(self, reason: str, *, code: str) -> None:
         super().__init__(reason)
@@ -189,6 +197,26 @@ class _Waiting(Exception):  # noqa: N818 - internal control flow, never escapes
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+_DRIVE_ERRORS = (
+    TransientError,
+    _Deterministic,
+    DeterministicError,
+    _Blocked,
+    _Waiting,
+    ClockBehindError,
+    BudgetExhaustedError,
+    SuspendedError,
+    *_DETERMINISTIC,
+    ContainmentError,
+    AmbiguousOperationError,
+    LedgerIntegrityError,
+    ConcurrencyConflictError,
+    ProviderError,
+    OSError,
+)
+"""The errors that end one pass of the loop in ``_drive``; any other error is not caught there."""
 
 
 class ExecutionWorker:
@@ -220,6 +248,8 @@ class ExecutionWorker:
         self.stall_timeout = stall_timeout_seconds
         self.budget = budget
         self.kill_switch = kill_switch
+        self.process_stop = ProcessStop()
+        """Heard while an agent runs: a stopped Ilmar leaves no agent behind (#238)."""
         self.new_token = new_token
         self.watch_interval = watch_interval_seconds
         self.cancellations = Cancellations(
@@ -265,19 +295,8 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
         return any(
             r.attempt == execution.attempt and r.kind is ResourceKind.WORKSPACE for r in rows
         )
-    if execution.state is S.FAILED and failed_release(store, execution) is not None:
-        # Only an ordinary failure takes this release, never a blocked one (``finish``),
-        # so its history is not read again on every later pass (#147).
-        return False
-    if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
-        # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
-        return not blocked.release_settled(store, execution)
-    if execution.state is S.FAILED and blocked_for_maintainer(store, execution):
-        # ADR-0031 §3: the claim is kept; only the note remains to be posted.
-        return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
-                                             BLOCKED_STEP)) is None  # fmt: skip
-    if execution.state is S.FAILED:  # its claim must be released
-        return True
+    if execution.state is S.FAILED:
+        return _failed_needs_attention(store, execution)
     if execution.state is S.CANCELLED and cancellation_accepted(store, execution.id):
         # Cancelled on request: a claim it held must be released (ADR-0025 §5).
         return (
@@ -288,6 +307,22 @@ def needs_attention(store: ExecutionStore, execution: Execution) -> bool:
             is None
         )
     return False
+
+
+def _failed_needs_attention(store: ExecutionStore, execution: Execution) -> bool:
+    """Whether a FAILED execution still has its claim to release or its note to post."""
+    if failed_release(store, execution) is not None:
+        # Only an ordinary failure takes this release, never a blocked one (``finish``),
+        # so its history is not read again on every later pass (#147).
+        return False
+    if blocked.failed_for_protected_path(store, execution) and blocked.resolution(store, execution):
+        # A maintainer resolved it (ADR-0031 §3): its claim release must succeed.
+        return not blocked.release_settled(store, execution)
+    if blocked_for_maintainer(store, execution):
+        # ADR-0031 §3: the claim is kept; only the note remains to be posted.
+        return store.operation(operation_key(K.POST_UPDATE, execution.id, execution.attempt,
+                                             BLOCKED_STEP)) is None  # fmt: skip
+    return True  # its claim must be released
 
 
 BLOCKED_STEP = "blocked"
@@ -323,6 +358,28 @@ def recorded_never_transient(operation: Operation | None) -> str | None:
     if operation is None or operation.status not in (ST.FAILED, ST.AMBIGUOUS):
         return None
     return operation.note if operation.note in _NEVER_TRANSIENT_NAMES else None
+
+
+def final_cost_micros(ran: bool, spend: ModelSpend, uncertain: str | None, reserved: int) -> int:
+    """What an attempt finally counts as, once its spend is settled (ADR-0029
+    amendment of 2026-12-31): nothing if its agent never ran; what the gateway
+    charged if the record is complete; otherwise the reservation, or what is
+    charged plus what is unsettled if that is higher."""
+    if not ran:
+        return 0
+    if uncertain is None:
+        return spend.charged_micros
+    return max(reserved, spend.charged_micros + spend.unsettled_micros)
+
+
+def ended_attempt_cost(ran: bool, gateway: bool, reserved: int) -> int | None:
+    """The final cost of an attempt that ends unsettled by any gateway (ADR-0029
+    amendment of 2026-12-31): nothing if its agent never ran; the reservation if
+    there is no gateway; ``None`` behind a gateway, where only the settlement of
+    its spend writes the cost (see :func:`final_cost_micros`)."""
+    if not ran:
+        return 0
+    return None if gateway else reserved
 
 
 class _Run:
@@ -404,6 +461,8 @@ class _Run:
         current = self.current()
         if target is S.PROVISIONING and self.w.kill_switch():
             self.suspend_for_kill_switch()  # ADR-0029 §4: before each container start
+        if target is S.PROVISIONING and self.w.process_stop.is_set():
+            raise _Waiting("Ilmar is stopping")  # nothing written
         # Starting an attempt admits new work: its time is the clock's own, never
         # raised to the execution's last update, so the store can refuse it if the
         # clock stepped back (ADR-0028 §3). Every other move keeps time monotonic.
@@ -429,19 +488,69 @@ class _Run:
             # before any container exists; the store admits it or refuses both.
             charges = (Charge(self.id, updated.attempt, ChargeKind.RESERVATION,
                               self.w.budget.reserve_micros, transition.at),)  # fmt: skip
+        finals = self.final_cost_at_end(current, target, transition.at)
         suspend = None
         if code == "provider-refused" and self.store.suspension() is None:
             # ADR-0029 §5: a spend-limit, billing or authentication refusal
             # suspends all new work, in the same commit as the failure.
             suspend = Suspension(SuspensionReason.PROVIDER_CAP, now, detail="the model provider "
                                  f"refused execution {self.id}")  # fmt: skip
+        elif (
+            target in (S.RETRY_WAIT, S.FAILED)
+            and current.state is S.RUNNING_AGENT
+            and self.outage_continues(current)
+            and self.store.suspension() is None
+        ):
+            suspend = Suspension(
+                SuspensionReason.PROVIDER_UNAVAILABLE, now,
+                detail=f"{OUTAGE_LIMIT} agent runs in a row met a provider outage, the last in "
+                f"execution {self.id}")  # fmt: skip
         return Commit(
             applied=((updated, transition),),
             reasons={self.id: code} if code is not None else {},
             extra_events=cleared,
             charges=charges,
+            final_costs=finals,
             budget=self.w.budget if charges else None,
             suspend=suspend,
+        )
+
+    def final_cost_at_end(
+        self, current: Execution, target: ExecutionState, at: datetime
+    ) -> tuple[FinalCost, ...]:
+        """The final cost of the attempt that ends in this transition, if no gateway
+        settles it. Written in the same commit, once, while its reservation is open."""
+        if target is not S.RETRY_WAIT and not target.is_terminal:
+            return ()
+        reserved = self.open_reservation(current.attempt)
+        if reserved is None:
+            return ()
+        amount = ended_attempt_cost(
+            self.agent_ran(current.attempt), self.gateway_attempt(), reserved
+        )
+        if amount is None:
+            return ()
+        return (FinalCost(self.id, current.attempt, amount, at),)
+
+    def met_outage(self, execution_id: str, attempt: int) -> bool:
+        run = self.store.operation(operation_key(K.RUN_AGENT, execution_id, attempt))
+        return (
+            run is not None
+            and run.status is ST.SUCCEEDED
+            and run.result.get("outcome") == AgentOutcome.PROVIDER_UNAVAILABLE.value
+        )
+
+    def outage_continues(self, current: Execution) -> bool:
+        """Whether this agent run and the ones just before it, of any task, all met a
+        provider outage (ADR-0029 §5, #193). Read from the store, so a restart does
+        not forget it. A resume does not reset it: until a run gets an answer, one
+        more outage suspends again."""
+        if not self.met_outage(self.id, current.attempt):
+            return False
+        ended = last_agent_runs(self.store, self.id, OUTAGE_LIMIT - 1)
+        return len(ended) == OUTAGE_LIMIT - 1 and all(
+            execution is not None and attempt is not None and self.met_outage(execution, attempt)
+            for execution, attempt in ended
         )
 
     def suspension_reason(self) -> str | None:
@@ -497,12 +606,12 @@ class _Run:
         First the sandbox is quiesced (``close-gateway``): its agent is stopped
         and confirmed stopped, the gateway admits nothing more and, after a
         bounded drain, writes its final record. Then the record is read. One
-        commit holds an ``execution.model_spend`` event; an ``extra`` charge for
-        any cost beyond the attempt's reservation; and, when the cost is not
-        known in full, a ``spend-uncertain`` suspension of all new work (unless
-        another suspension is in force: the event alone then keeps ``ilmar
-        resume`` from lifting it without a spend review). The reservation itself
-        is never lowered.
+        commit holds an ``execution.model_spend`` event; the attempt's final cost
+        (see :func:`final_cost_micros`), which counts instead of the reservation
+        from then on; and, when the cost is not known in full, a
+        ``spend-uncertain`` suspension of all new work (unless another suspension
+        is in force: the event alone then keeps ``ilmar resume`` from lifting it
+        without a spend review). The reservation itself is never lowered.
 
         Uncertain: a quiescence that cannot be confirmed, an incomplete,
         inconsistent or unreadable record, an untrusted report, a request never
@@ -530,16 +639,38 @@ class _Run:
                     uncertain = spend.uncertain
             except (ProviderError, ContainmentError, OwnershipConflictError) as error:
                 uncertain = f"{type(error).__name__}: {error}"
-            except Exception as error:
+            except Exception as error:  # noqa: BLE001 - raised again once the spend is recorded
                 uncertain, unexpected = f"an unexpected {type(error).__name__}", error
         self.record_spend(attempt, spend or ModelSpend(requests=0, charged_micros=0), uncertain)
         if unexpected is not None:
             raise unexpected
 
+    def open_reservation(self, attempt: int) -> int | None:
+        """The stored reservation of ``attempt``, or ``None`` if it has none or
+        already has a final cost. The stored amount is read, not the configured one."""
+        if self.store.final_cost(self.id, attempt) is not None:
+            return None
+        for charge in self.store.charges(self.id):
+            if charge.attempt == attempt and charge.kind is ChargeKind.RESERVATION:
+                return charge.amount_micros
+        return None
+
     def record_spend(self, attempt: int, spend: ModelSpend, uncertain: str | None) -> None:
+        """Write the settled spend of ``attempt`` in one commit: its
+        ``execution.model_spend`` event, its final cost while the reservation is
+        open (:func:`final_cost_micros`), and a ``spend-uncertain`` suspension
+        when the spend is uncertain and none is in force."""
         reserved = self.w.budget.reserve_micros if self.w.budget is not None else 0
         now = self.w.clock()
         extra = spend.extra(reserved)  # noqa: S610 - ModelSpend.extra, not Django
+        stored = self.open_reservation(attempt)
+        final: tuple[FinalCost, ...] = ()
+        if stored is not None:
+            amount = final_cost_micros(self.agent_ran(attempt), spend, uncertain, stored)
+            final = (FinalCost(self.id, attempt, amount, now),)
+        estimates: dict[str, int] = {}
+        if spend.from_bill and spend.smallest_margin is not None:
+            estimates = {"from_bill": spend.from_bill, "smallest_margin": spend.smallest_margin}
         event = Event.create(
             EventType.EXECUTION_MODEL_SPEND, at=now, instance=self.w.components.instance_id,
             epoch=self.w.effects.fence.epoch, actor=COORDINATOR,
@@ -547,15 +678,15 @@ class _Run:
             reason=SuspensionReason.SPEND_UNCERTAIN.value if uncertain else "model-spend-settled",
             data={"requests": spend.requests, "charged_micros": spend.charged_micros,
                   "unsettled_micros": spend.unsettled_micros,
-                  "overrun_micros": spend.overrun_micros, "extra_micros": extra},
+                  "overrun_micros": spend.overrun_micros, "extra_micros": extra,
+                  **estimates},
         )  # fmt: skip
-        charges = (Charge(self.id, attempt, ChargeKind.EXTRA, extra, now),) if extra else ()
         suspend = None
         if uncertain is not None and self.store.suspension() is None:
             detail = f"execution {self.id} attempt {attempt}: {uncertain}"[:300]
             suspend = Suspension(SuspensionReason.SPEND_UNCERTAIN, now, detail=detail)
         self.w.effects.journal.record(
-            Commit(extra_events=(event,), charges=charges, suspend=suspend),
+            Commit(extra_events=(event,), final_costs=final, suspend=suspend),
             lease=self.lease, execution_id=self.id,
         )  # fmt: skip
 
@@ -586,53 +717,53 @@ class _Run:
 
     def _drive(self) -> WorkerResult:
         while True:
-            execution = self.current()
-            try:
-                finished = self.advance(execution)
-                if finished is not None:
-                    return finished
-            except TransientError as error:
-                ended = self.retry_or_fail(str(error), code=error.code)
-                if ended is not None:
-                    return ended
-            except (_Deterministic, DeterministicError) as failure:
-                ended = self.fail(str(failure), code=failure.code)
-                if ended is not None:
-                    return ended
-            except _Blocked as blocked:
-                return WorkerResult(self.id, Outcome.BLOCKED, blocked.reason)
-            except _Waiting as waiting:
-                return WorkerResult(self.id, Outcome.WAITING, waiting.reason)
-            except ClockBehindError as behind:  # the store refused the attempt: nothing written
-                return WorkerResult(self.id, Outcome.WAITING, str(behind))
-            except (BudgetExhaustedError, SuspendedError) as refused:  # nothing written
-                return WorkerResult(self.id, Outcome.SUSPENDED, str(refused), code=refused.reason)
-            except _DETERMINISTIC as error:
-                ended = self.fail(f"{type(error).__name__}: {error}", code=reason_for_error(error))
-                if ended is not None:
-                    return ended
-            except ContainmentError as error:
-                if self.cancel_pending():
-                    # The sandbox is quarantined; the ending settles the rest, then
-                    # CANCELLED, and finish keeps the claim (ADR-0025 §3).
-                    ended = self.cancel_instead(f"containment: {error}",
-                                                  code="containment-unconfirmed")  # fmt: skip
-                    if ended is not None:
-                        return ended
-                    continue
-                if not self.current().state.is_terminal:
-                    self.fail(f"containment: {error}", code="containment-unconfirmed")
-                return WorkerResult(self.id, Outcome.BLOCKED, "a sandbox could not be removed",
-                                    code="containment-unconfirmed")  # fmt: skip
-            except (
-                AmbiguousOperationError,
-                LedgerIntegrityError,
-                ConcurrencyConflictError,
-                ProviderError,
-                OSError,
-            ) as error:
-                return WorkerResult(self.id, Outcome.BLOCKED, f"{type(error).__name__}: {error}",
-                                    code=failure_code(error))  # fmt: skip
+            ended = self._turn()
+            if ended is not None:
+                return ended
+
+    def _turn(self) -> WorkerResult | None:
+        """One pass of the loop: None when the run goes on, else the result that ends it."""
+        execution = self.current()
+        try:
+            return self.advance(execution)
+        except _DRIVE_ERRORS as error:
+            return self._after_error(error)
+
+    def _after_error(self, error: BaseException) -> WorkerResult | None:
+        """What an error raised by a step does to the run. The clauses are tried in order,
+        so the first one that names the error decides."""
+        if isinstance(error, TransientError):
+            return self.retry_or_fail(str(error), code=error.code)
+        if isinstance(error, (_Deterministic, DeterministicError)):
+            return self.fail(str(error), code=error.code)
+        if isinstance(error, _Blocked):
+            return WorkerResult(self.id, Outcome.BLOCKED, error.reason)
+        if isinstance(error, _Waiting):
+            return WorkerResult(self.id, Outcome.WAITING, error.reason)
+        return self._after_later_error(error)
+
+    def _after_later_error(self, error: BaseException) -> WorkerResult | None:
+        """The rest of ``_after_error``: the clauses that come after the first four."""
+        if isinstance(error, ClockBehindError):  # the store refused the attempt: nothing written
+            return WorkerResult(self.id, Outcome.WAITING, str(error))
+        if isinstance(error, (BudgetExhaustedError, SuspendedError)):  # nothing written
+            return WorkerResult(self.id, Outcome.SUSPENDED, str(error), code=error.reason)
+        if isinstance(error, _DETERMINISTIC):
+            return self.fail(f"{type(error).__name__}: {error}", code=reason_for_error(error))
+        if isinstance(error, ContainmentError):
+            return self._containment(error)
+        return WorkerResult(self.id, Outcome.BLOCKED, f"{type(error).__name__}: {error}",
+                            code=failure_code(error))  # fmt: skip
+
+    def _containment(self, error: ContainmentError) -> WorkerResult | None:
+        if self.cancel_pending():
+            # The sandbox is quarantined; the ending settles the rest, then
+            # CANCELLED, and finish keeps the claim (ADR-0025 §3).
+            return self.cancel_instead(f"containment: {error}", code="containment-unconfirmed")
+        if not self.current().state.is_terminal:
+            self.fail(f"containment: {error}", code="containment-unconfirmed")
+        return WorkerResult(self.id, Outcome.BLOCKED, "a sandbox could not be removed",
+                            code="containment-unconfirmed")  # fmt: skip
 
     def advance(self, execution: Execution) -> WorkerResult | None:
         """One loop iteration: the safe point, then the step (or the ending)."""
@@ -737,8 +868,7 @@ class _Run:
     # -- RUNNING_AGENT --------------------------------------------------------------
 
     def run_agent(self, execution: Execution) -> None:
-        c, effects = self.w.components, self.w.effects
-        name = container_name(c.instance_id, self.id, execution.attempt)
+        name = container_name(self.w.components.instance_id, self.id, execution.attempt)
         start = self.op(execution, K.START_CONTAINER, name)
         run = self.op(execution, K.RUN_AGENT)
         if self.op(execution, K.FREEZE_CANDIDATE) is None and start is None:
@@ -746,37 +876,70 @@ class _Run:
             self.fresh_agent_run(self.current(), name)
             return
         sandbox = self.row(execution, ResourceKind.CONTAINER, name)
+        self._fail_if_recorded_never(start, run, sandbox)
+        if run is None:
+            self._restart_before_agent(start, sandbox, name)
+        # A restart after the agent ran: the old agent may still be running. The
+        # sandbox is quiesced and its spend settled while the gateway's record
+        # still exists; a record already gone is uncertain (fail closed).
+        self._restart_after_agent(execution, run, sandbox, name)
+        result = self._agent_result(run)
+        self._raise_if_stopped(run, result)
+        self._raise_for_transient_outcome(result)
+        self._raise_for_deterministic_outcome(result)
+        self._raise_unless_freezable(result)
+        self.freeze(self.current(), name)
+
+    def _fail_if_recorded_never(
+        self, start: Operation | None, run: Operation | None, sandbox: Resource | None
+    ) -> None:
         never = recorded_never_transient(start) or recorded_never_transient(run)
         if never:  # recorded before the crash: fail, as the uninterrupted path does
             if sandbox is not None:
                 self.remove_attempt_sandbox(sandbox)
             raise _never("the agent step failed", never)
-        if run is None:
-            # A crash after the sandbox was created and before the agent ran: the
-            # sandbox is never reused (ADR-0022). Remove it and start over.
-            if sandbox is not None:
-                self.remove_attempt_sandbox(sandbox)
-            if start is not None and start.status in _UNFINISHED:
-                effects.settle_start(self.current(), self.lease, name=name)
-            raise TransientError("interrupted before the agent ran", code="interrupted")
-        # A restart after the agent ran: the old agent may still be running. The
-        # sandbox is quiesced and its spend settled while the gateway's record
-        # still exists; a record already gone is uncertain (fail closed).
+
+    def _restart_before_agent(
+        self, start: Operation | None, sandbox: Resource | None, name: str
+    ) -> NoReturn:
+        # A crash after the sandbox was created and before the agent ran: the
+        # sandbox is never reused (ADR-0022). Remove it and start over.
+        if sandbox is not None:
+            self.remove_attempt_sandbox(sandbox)
+        if start is not None and start.status in _UNFINISHED:
+            self.w.effects.settle_start(self.current(), self.lease, name=name)
+        raise TransientError("interrupted before the agent ran", code="interrupted")
+
+    def _restart_after_agent(
+        self, execution: Execution, run: Operation, sandbox: Resource | None, name: str
+    ) -> None:
         self.settle_spend(execution.attempt, name)
         if run.status in _UNFINISHED:
-            effects.abandon_agent_run(self.current(), self.lease)
+            self.w.effects.abandon_agent_run(self.current(), self.lease)
             if sandbox is not None:
                 self.remove_attempt_sandbox(sandbox)
             raise TransientError("interrupted while the agent ran", code="interrupted")
         if sandbox is not None:  # the sandbox must be confirmed gone before freezing
             self.remove_attempt_sandbox(sandbox)
+
+    def _agent_result(self, run: Operation) -> AgentResult:
         if run.status is ST.FAILED:
             raise TransientError("the agent run was interrupted", code="interrupted")
-        result = AgentResult(
+        return AgentResult(
             AgentOutcome(run.result["outcome"]),
             run.result.get("summary", ""),
             int(run.result["exit_code"]) if run.result.get("exit_code") else None,
         )
+
+    def _raise_if_stopped(self, run: Operation, result: AgentResult) -> None:
+        if run.result.get("stopped") and result.outcome in (
+            AgentOutcome.CANCELLED,
+            AgentOutcome.FAILED,  # its command ended by the same signal
+        ):
+            self.cancel_point(tracker=True)  # a person's cancellation still wins
+            raise TransientError("Ilmar was stopped while the agent ran", code="interrupted")
+
+    def _raise_for_transient_outcome(self, result: AgentResult) -> None:
         if result.outcome is AgentOutcome.TIMED_OUT:
             raise TransientError("the agent timed out", code="agent-timed-out")
         if result.outcome is AgentOutcome.STALLED:  # ADR-0035 §3: retried after backoff
@@ -785,6 +948,12 @@ class _Run:
             raise TransientError(
                 "the provider rate-limited the agent", code="provider-rate-limited"
             )
+        if result.outcome is AgentOutcome.PROVIDER_UNAVAILABLE:  # #193: like a rate limit
+            raise TransientError("the model provider was unavailable", code="provider-unavailable")
+
+    def _raise_for_deterministic_outcome(self, result: AgentResult) -> None:
+        if result.outcome is AgentOutcome.BUDGET_USED:
+            raise _Deterministic("the attempt used up its model budget", code="attempt-budget-used")
         if result.outcome is AgentOutcome.PROVIDER_REFUSED:
             # ADR-0029 §5: spend cap, billing or authentication: never retried.
             # #18 makes this a durable suspension of all new work.
@@ -793,6 +962,8 @@ class _Run:
             )
         if result.outcome is AgentOutcome.FAILED:
             raise _Deterministic(f"the agent failed: {result.summary[:200]}", code="agent-failed")
+
+    def _raise_unless_freezable(self, result: AgentResult) -> None:
         self.cancel_point(tracker=True)  # never frozen once a cancellation is accepted
         if result.outcome is AgentOutcome.CANCELLED and (
             # The watcher's check failed: the suspension it wrote is in force, and
@@ -813,7 +984,6 @@ class _Run:
                 f"the agent run ended {result.outcome.value}; nothing is frozen",
                 code="cancel-requested",
             )
-        self.freeze(self.current(), name)
 
     def fresh_agent_run(self, execution: Execution, name: str) -> None:
         """Start the sandbox and run the agent in one step: a crash in between is abandoned."""
@@ -829,27 +999,29 @@ class _Run:
         )
         watcher = Watcher(self.w.cancellations.read, self.id, interval=self.w.watch_interval,
                           suspended=self.suspension_reason)  # fmt: skip
-        try:
-            self.cancel_point()  # a started sandbox is removed; the agent never runs
-            with watcher:  # writes nothing; sets the stop signal for a valid request only
-                effects.run_agent(self.current(), self.lease, handle=handle,
-                                  request=self.request(), stop=watcher.signal)  # fmt: skip
-        finally:
-            sandbox = self.row(execution, ResourceKind.CONTAINER, name)
-            if sandbox is not None:  # ADR-0039: settled (quiesced, then read) first
-                self.remove_attempt_sandbox(sandbox)
-            if watcher.request is not None:  # recorded as validated, right after the run
-                self.apply_inbox(validated=watcher.request)
-            elif watcher.suspended_by == SuspensionReason.KILL_SWITCH.value:
-                self.record_kill_switch()  # durable before the attempt is ended
-            elif watcher.suspended_by == SUSPENSION_CHECK_FAILED:
-                # #122 review: the whole instance is suspended, durably, before the
-                # attempt is ended; it is preserved for a retry after resume.
-                self.watch_failure = type(watcher.check_error).__name__
-                self.record_suspension(
-                    SuspensionReason.SUSPENSION_CHECK_FAILED,
-                    f"the suspension check failed while an agent ran ({self.watch_failure})",
-                )
+        with self.w.process_stop.listening(watcher.signal):
+            try:
+                self.cancel_point()  # a started sandbox is removed; the agent never runs
+                with watcher:  # writes nothing; sets the stop signal for a valid request only
+                    effects.run_agent(self.current(), self.lease, handle=handle,
+                                      request=self.request(), stop=watcher.signal,
+                                      stopped=self.w.process_stop.is_set)  # fmt: skip
+            finally:
+                sandbox = self.row(execution, ResourceKind.CONTAINER, name)
+                if sandbox is not None:  # ADR-0039: settled (quiesced, then read) first
+                    self.remove_attempt_sandbox(sandbox)
+                if watcher.request is not None:  # recorded as validated, right after the run
+                    self.apply_inbox(validated=watcher.request)
+                elif watcher.suspended_by == SuspensionReason.KILL_SWITCH.value:
+                    self.record_kill_switch()  # durable before the attempt is ended
+                elif watcher.suspended_by == SUSPENSION_CHECK_FAILED:
+                    # #122 review: the whole instance is suspended, durably, before the
+                    # attempt is ended; it is preserved for a retry after resume.
+                    self.watch_failure = type(watcher.check_error).__name__
+                    self.record_suspension(
+                        SuspensionReason.SUSPENSION_CHECK_FAILED,
+                        f"the suspension check failed while an agent ran ({self.watch_failure})",
+                    )
 
     def freeze(self, execution: Execution, name: str) -> None:
         sandbox = self.row(execution, ResourceKind.CONTAINER, name)
@@ -907,29 +1079,10 @@ class _Run:
             AgentOutcome(run_op.result["outcome"]), run_op.result.get("summary", ""), None
         )
 
-        def then(r: Mapping[str, str]) -> Commit:
-            verdict = Verdict(r["verdict"])
-            if verdict.publishable:
-                return self.transition_to(S.PUBLISHING, f"verified: {verdict.value}")
-            reason, code = _REJECTIONS.get(verdict, _CHECKS_FAILED)
-            if verdict is Verdict.REJECTED_PROTECTED_PATH:  # the event names the paths
-                reason = f"{reason} ({r.get('safety_controls', 'paths in the evidence')})"
-            return self.transition_to(S.FAILED, reason, code=code, error=reason)
-
-        runs = sorted(self.ops(execution, K.VERIFY), key=lambda o: int(o.key.rsplit("run-", 1)[1]))
-        never = next((n for o in runs if (n := recorded_never_transient(o))), None)
-        for operation in runs:
-            if operation.status in _UNFINISHED:
-                number = int(operation.key.rsplit("run-", 1)[1])
-                if never is None and effects.settle_verify(
-                    self.current(), self.lease, run=number, candidate=candidate, then=then
-                ):
-                    return
-                if never is not None:  # its sandboxes go; its outcome does not count
-                    effects.settle_verify(
-                        self.current(), self.lease, run=number, candidate=candidate,
-                        then=lambda _r: Commit(),
-                    )  # fmt: skip
+        then = self._verdict_commit
+        runs, never = self._verify_runs(execution)
+        if self._settle_interrupted(candidate, runs, never, then):
+            return
         if never is not None:
             raise _never("verification failed", never)
         tried = len(runs)
@@ -952,12 +1105,68 @@ class _Run:
         except TransientError:
             return  # the same frozen candidate is verified again, as the next run
 
+    def _verdict_commit(self, r: Mapping[str, str]) -> Commit:
+        """What a verification verdict does: publish the candidate, or fail the execution."""
+        verdict = Verdict(r["verdict"])
+        if verdict.publishable:
+            return self.transition_to(S.PUBLISHING, f"verified: {verdict.value}")
+        reason, code = _REJECTIONS.get(verdict, _CHECKS_FAILED)
+        if verdict is Verdict.REJECTED_PROTECTED_PATH:  # the event names the paths
+            reason = f"{reason} ({r.get('safety_controls', 'paths in the evidence')})"
+        return self.transition_to(S.FAILED, reason, code=code, error=reason)
+
+    def _verify_runs(self, execution: Execution) -> tuple[list[Operation], str | None]:
+        """The verification runs, oldest first, and the reason of the first one recorded as
+        never transient (None when there is none)."""
+        runs = sorted(self.ops(execution, K.VERIFY), key=lambda o: int(o.key.rsplit("run-", 1)[1]))
+        never = next((n for o in runs if (n := recorded_never_transient(o))), None)
+        return runs, never
+
+    def _settle_interrupted(
+        self,
+        candidate: CandidateRevision,
+        runs: list[Operation],
+        never: str | None,
+        then: Callable[[Mapping[str, str]], Commit],
+    ) -> bool:
+        """Settle the unfinished verification runs, oldest first. True when one of them was
+        settled as the result, so nothing else happens in this call."""
+        effects = self.w.effects
+        for operation in runs:
+            if operation.status in _UNFINISHED:
+                number = int(operation.key.rsplit("run-", 1)[1])
+                if never is None and effects.settle_verify(
+                    self.current(), self.lease, run=number, candidate=candidate, then=then
+                ):
+                    return True
+                if never is not None:  # its sandboxes go; its outcome does not count
+                    effects.settle_verify(
+                        self.current(), self.lease, run=number, candidate=candidate,
+                        then=lambda _r: Commit(),
+                    )  # fmt: skip
+        return False
+
     # -- PUBLISHING -----------------------------------------------------------------
 
     def publish(self, execution: Execution) -> None:
-        c, effects = self.w.components, self.w.effects
-        candidate = effects.load_candidate(execution)
+        candidate = self.w.effects.load_candidate(execution)
         evidence = self.latest_evidence(execution)
+        self._check_publishable(candidate, evidence)
+        branch = execution.branch or branch_name(execution.task)
+        task = self.require_task()
+        description = describe(task, evidence)
+        self._scan_request_text(branch, task, description)
+        expected_head = self._checkout_head(execution)
+        if not self._ensure_pushed(execution, branch, expected_head):
+            return  # pushed again next loop, under a new key
+        self.apply_inbox()  # a publish intent exists: a request now is recorded too-late
+        self._check_branch_head(candidate, branch)
+        self._open_change_request(execution, candidate, evidence, task, branch, description)
+
+    def _check_publishable(self, candidate: CandidateRevision, evidence: EvidenceRecord) -> None:
+        """Everything that must hold before anything leaves: the evidence, the policy and
+        the safety controls. Nothing is pushed while any of it fails."""
+        c = self.w.components
         if (evidence.candidate_revision, evidence.base_revision) != (
             candidate.revision,
             candidate.base_revision,
@@ -980,10 +1189,9 @@ class _Run:
                 f"{_REJECTIONS[Verdict.REJECTED_PROTECTED_PATH][0]} (safety-controls: {shown})",
                 code="protected-path",
             )
-        branch = execution.branch or branch_name(execution.task)
-        task = self.require_task()
-        description = describe(task, evidence)
-        found = c.secret_scanner.scan_text(
+
+    def _scan_request_text(self, branch: str, task: Task, description: str) -> None:
+        found = self.w.components.secret_scanner.scan_text(
             f"{branch}\n{task.title}\n{description}", where="the change request"
         )
         if found:  # before the first push: neither the branch nor the text leaves
@@ -993,10 +1201,17 @@ class _Run:
                 "nothing is published",
                 code="candidate-secret",
             )
+
+    def _checkout_head(self, execution: Execution) -> str | None:
         checkout = self.op(execution, K.CHECKOUT_BASE)
         if checkout is None or checkout.status is not ST.SUCCEEDED:
             raise LedgerIntegrityError(f"{self.id} has no recorded checkout")
-        expected_head = checkout.result["branch_head"] or None
+        return checkout.result["branch_head"] or None
+
+    def _ensure_pushed(self, execution: Execution, branch: str, expected_head: str | None) -> bool:
+        """Settle the earlier pushes, then push if none landed. False: the push failed for
+        now and the loop comes back to it."""
+        effects = self.w.effects
         pushes = self.ops(execution, K.PUBLISH_REVISION)
         pushed = any(o.status is ST.SUCCEEDED for o in pushes)
         for operation in pushes:
@@ -1010,26 +1225,29 @@ class _Run:
                 )
         if not pushes:
             self.cancel_point(tracker=True)  # before the first push; after it, too late
-        if not pushed:
-            failed = sum(
-                1 for o in self.ops(self.current(), K.PUBLISH_REVISION) if o.status is ST.FAILED
+        if pushed:
+            return True
+        failed = sum(
+            1 for o in self.ops(self.current(), K.PUBLISH_REVISION) if o.status is ST.FAILED
+        )
+        if failed >= LATE_TRIES:
+            raise _Blocked(f"the push failed {LATE_TRIES} times; the verified candidate is kept")
+        try:
+            effects.publish(
+                self.current(),
+                self.lease,
+                branch=branch,
+                expected_head=expected_head,
+                step=f"retry-{failed}" if failed else "",
             )
-            if failed >= LATE_TRIES:
-                raise _Blocked(
-                    f"the push failed {LATE_TRIES} times; the verified candidate is kept"
-                )
-            try:
-                effects.publish(
-                    self.current(),
-                    self.lease,
-                    branch=branch,
-                    expected_head=expected_head,
-                    step=f"retry-{failed}" if failed else "",
-                )
-            except TransientError:
-                return  # pushed again next loop, under a new key
-        self.apply_inbox()  # a publish intent exists: a request now is recorded too-late
-        head = c.source_control.branch_head(c.target.repository, branch)  # read only
+        except TransientError:
+            return False
+        return True
+
+    def _check_branch_head(self, candidate: CandidateRevision, branch: str) -> None:
+        head = self.w.components.source_control.branch_head(
+            self.w.components.target.repository, branch
+        )  # read only
         if head != candidate.revision:
             raise _Blocked(
                 f"{branch} moved after the push; a human must decide (never overwritten)"
@@ -1040,6 +1258,17 @@ class _Run:
                 f"{branch} moved while the change request was opened; it does not show the "
                 "verified candidate, so the execution is not complete"
             )
+
+    def _open_change_request(
+        self,
+        execution: Execution,
+        candidate: CandidateRevision,
+        evidence: EvidenceRecord,
+        task: Task,
+        branch: str,
+        description: str,
+    ) -> None:
+        c = self.w.components
         labels = (REVIEW_LABEL,) if evidence.verdict is Verdict.PUBLISH_FOR_REVIEW else ()
         spec = ChangeRequestSpec(
             repository=c.target.repository,
@@ -1058,7 +1287,7 @@ class _Run:
                 S.SUCCEEDED, "change request published", change_request_url=r["url"]
             )
 
-        effects.upsert_change_request(  # repeatable, keyed by branch
+        self.w.effects.upsert_change_request(  # repeatable, keyed by branch
             self.current(),
             self.lease,
             spec=spec,
@@ -1264,43 +1493,63 @@ class _Run:
         execution = self.current()
         if execution.state.is_terminal:
             return
-        c, effects, state = self.w.components, self.w.effects, execution.state
-        if state is S.QUEUED:
-            claim = self.op(execution, K.CLAIM_TASK)
-            if claim is not None and claim.status in _UNFINISHED:  # repeatable: settled first
-                effects.claim(execution, self.lease, then=lambda _r: Commit())
-        elif state is S.PROVISIONING:
-            for kind, path in (
-                (K.CREATE_WORKSPACE, c.layout.attempt_dir(self.id, execution.attempt)),
-                (K.CHECKOUT_BASE, c.layout.agent_workspace(self.id, execution.attempt)),
-            ):
-                operation = self.op(execution, kind)
-                if operation is not None and operation.status in _UNFINISHED:
-                    effects.settle_directory_step(self.current(), self.lease, kind=kind, path=path)
-        elif state is S.VERIFYING:
-            unfinished = [o for o in self.ops(execution, K.VERIFY) if o.status in _UNFINISHED]
-            if unfinished:
-                candidate = effects.load_candidate(execution)
-                for operation in unfinished:  # its sandboxes go; its outcome does not count
-                    effects.settle_verify(
-                        self.current(), self.lease, run=int(operation.key.rsplit("run-", 1)[1]),
-                        candidate=candidate, then=lambda _r: Commit(),
-                    )  # fmt: skip
+        self._settle_state_work(execution)
         self.sweep_sandboxes()  # journaled, ownership-verified removal of every live sandbox
         quarantined = any(  # a resolved one was verified gone by a person (ADR-0042)
             r.kind is ResourceKind.CONTAINER for r in unresolved(self.store, self.id)
         )
-        if state is S.RUNNING_AGENT and not quarantined:
+        if execution.state is S.RUNNING_AGENT and not quarantined:
             # Settling these says the sandbox is gone; with a quarantined one it is
             # not known, so they stay for the human who resolves the quarantine.
-            name = container_name(c.instance_id, self.id, execution.attempt)
-            start = self.op(execution, K.START_CONTAINER, name)
-            if start is not None and start.status in _UNFINISHED:
-                effects.settle_start(self.current(), self.lease, name=name)
-            run = self.op(execution, K.RUN_AGENT)
-            if run is not None and run.status in _UNFINISHED:
-                effects.abandon_agent_run(self.current(), self.lease)
+            self._abandon_agent(execution)
         self.end_cancelled_now()
+
+    def _settle_state_work(self, execution: Execution) -> None:
+        """The unfinished work of the state the execution is in, settled before the sweep."""
+        state = execution.state
+        if state is S.QUEUED:
+            self._settle_queued_claim(execution)
+        elif state is S.PROVISIONING:
+            self._settle_provisioning(execution)
+        elif state is S.VERIFYING:
+            self._settle_verifying(execution)
+
+    def _settle_queued_claim(self, execution: Execution) -> None:
+        claim = self.op(execution, K.CLAIM_TASK)
+        if claim is not None and claim.status in _UNFINISHED:  # repeatable: settled first
+            self.w.effects.claim(execution, self.lease, then=lambda _r: Commit())
+
+    def _settle_provisioning(self, execution: Execution) -> None:
+        c, effects = self.w.components, self.w.effects
+        for kind, path in (
+            (K.CREATE_WORKSPACE, c.layout.attempt_dir(self.id, execution.attempt)),
+            (K.CHECKOUT_BASE, c.layout.agent_workspace(self.id, execution.attempt)),
+        ):
+            operation = self.op(execution, kind)
+            if operation is not None and operation.status in _UNFINISHED:
+                effects.settle_directory_step(self.current(), self.lease, kind=kind, path=path)
+
+    def _settle_verifying(self, execution: Execution) -> None:
+        effects = self.w.effects
+        unfinished = [o for o in self.ops(execution, K.VERIFY) if o.status in _UNFINISHED]
+        if unfinished:
+            candidate = effects.load_candidate(execution)
+            for operation in unfinished:  # its sandboxes go; its outcome does not count
+                effects.settle_verify(
+                    self.current(), self.lease, run=int(operation.key.rsplit("run-", 1)[1]),
+                    candidate=candidate, then=lambda _r: Commit(),
+                )  # fmt: skip
+
+    def _abandon_agent(self, execution: Execution) -> None:
+        """The agent's container start and run are settled; only ever without a quarantine."""
+        effects = self.w.effects
+        name = container_name(self.w.components.instance_id, self.id, execution.attempt)
+        start = self.op(execution, K.START_CONTAINER, name)
+        if start is not None and start.status in _UNFINISHED:
+            effects.settle_start(self.current(), self.lease, name=name)
+        run = self.op(execution, K.RUN_AGENT)
+        if run is not None and run.status in _UNFINISHED:
+            effects.abandon_agent_run(self.current(), self.lease)
 
     def end_cancelled_now(self) -> None:
         """The transition itself, only ever after the ending above; ``finish`` then
@@ -1319,61 +1568,103 @@ class _Run:
         return tracker.accepted_reason(cancel_requests(self.store, self.id)) or "cancel-requested"
 
     def finish(self, execution: Execution) -> WorkerResult:
-        effects = self.w.effects
         self.settle_restores()  # an interrupted label restore is finished, never left open
         execution = self.current()
+        self._settle_unfinished_notes(execution)
+        self.sweep_sandboxes()
+        # ADR-0042: a quarantined resource a person has resolved no longer holds it.
+        quarantined = bool(unresolved(self.store, self.id))
+        if execution.state is S.SUCCEEDED:
+            return self._finish_succeeded(execution, quarantined=quarantined)
+        if execution.state is S.FAILED:
+            return self._finish_failed(execution, quarantined=quarantined)
+        if cancellation_accepted(self.store, self.id):  # cancelled on request (ADR-0025 §3)
+            if quarantined:  # a human must look: the claim stays
+                return self.quarantine_remains()
+            self._release_cancelled(execution)
+        code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.CANCELLED)
+        detail = self.recorded_reason(S.CANCELLED) or execution.last_error or ""
+        return WorkerResult(self.id, Outcome.CANCELLED, detail, code=code)
+
+    def _settle_unfinished_notes(self, execution: Execution) -> None:
+        """Posts and label changes that were interrupted are finished; the rest stay as they are."""
+        effects = self.w.effects
         for operation in self.store.operations(self.id):  # informational notes are not repeated
             if operation.kind is K.POST_UPDATE and operation.status in _UNFINISHED:
                 step = operation.key.split(":", 3)[3]
                 effects.settle_post(execution, self.lease, step=step)
-        self.sweep_sandboxes()
-        # ADR-0042: a quarantined resource a person has resolved no longer holds it.
-        quarantined = unresolved(self.store, self.id)
-        if execution.state is S.SUCCEEDED:
+            if operation.kind is K.TAKE_RETRY_LABEL and operation.status in _UNFINISHED:
+                # Interrupted (ADR-0052 §2): a label still there is taken now.
+                record = blocked.retry_record(
+                    execution, now=self.w.clock(), instance=self.w.components.instance_id,
+                    epoch=effects.fence.epoch,
+                )  # fmt: skip
+                effects.take_retry_label(
+                    execution, self.lease, step=operation.key.split(":", 3)[3], record=record
+                )
+
+    def _finish_succeeded(self, execution: Execution, *, quarantined: bool) -> WorkerResult:
+        self.note(
+            execution,
+            "published",
+            f"Ilmar published a verified change: {execution.change_request_url}",
+        )
+        self.delete_final_workspace(self.current())
+        if quarantined:
+            return self.quarantine_remains()
+        return WorkerResult(self.id, Outcome.PUBLISHED, execution.change_request_url or "")
+
+    def _finish_failed(self, execution: Execution, *, quarantined: bool) -> WorkerResult:
+        if quarantined:  # a human must look: the claim stays
+            return self.quarantine_remains()
+        reason = execution.last_error or "failed"
+        decision = blocked.resolution(self.store, execution)
+        if decision is not None and blocked.failed_for_protected_path(self.store, execution):
+            # A maintainer's release or abandon (ADR-0031 §3): the claim release
+            # its command journaled is performed, or repeated, here.
+            # Pinned to the claim recorded in its intent; a replacement is never touched.
+            self.w.effects.release_pinned(self.current(), self.lease, step=blocked.step(decision))
+            return WorkerResult(self.id, Outcome.FAILED, reason, code=blocked.REASONS[decision])
+        if blocked_for_maintainer(self.store, execution):  # ADR-0031 §3: claim kept
             self.note(
                 execution,
-                "published",
-                f"Ilmar published a verified change: {execution.change_request_url}",
+                BLOCKED_STEP,
+                "Ilmar stopped: the change touches protected safety controls. It was not "
+                "pushed; a maintainer must resolve this task.",
             )
-            self.delete_final_workspace(self.current())
-            if quarantined:
-                return self.quarantine_remains()
-            return WorkerResult(self.id, Outcome.PUBLISHED, execution.change_request_url or "")
-        if execution.state is S.FAILED:
-            if quarantined:  # a human must look: the claim stays
-                return self.quarantine_remains()
-            reason = execution.last_error or "failed"
-            decision = blocked.resolution(self.store, execution)
-            if decision is not None and blocked.failed_for_protected_path(self.store, execution):
-                # A maintainer's release or abandon (ADR-0031 §3): the claim release
-                # its command journaled is performed, or repeated, here.
-                # Pinned to the claim recorded in its intent; a replacement is never touched.
-                effects.release_pinned(self.current(), self.lease, step=blocked.step(decision))
-                return WorkerResult(self.id, Outcome.FAILED, reason, code=blocked.REASONS[decision])
-            if blocked_for_maintainer(self.store, execution):  # ADR-0031 §3: claim kept
-                self.note(
-                    execution,
-                    BLOCKED_STEP,
-                    "Ilmar stopped: the change touches protected safety controls. It was not "
-                    "pushed; a maintainer must resolve this task.",
-                )
-                return WorkerResult(self.id, Outcome.FAILED, reason, code="protected-path")
-            self.note(execution, "failed", f"Ilmar could not complete this: {reason}")
-            effects.release(self.current(), self.lease, step="failed")  # repeatable
-            code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED)
-            return WorkerResult(self.id, Outcome.FAILED, reason, code=code)
-        if cancellation_accepted(self.store, self.id):  # cancelled on request (ADR-0025 §3)
-            if quarantined:  # a human must look: the claim stays
-                return self.quarantine_remains()
-            if held_claim(self.store, self.id):  # never claimed: nothing to tell or release
-                why = self.cancel_reason()
-                if why != "task-gone":  # nothing to post on a task that no longer exists
-                    message = f"Ilmar stopped working on this task: {tracker.EXPLANATIONS[why]}."
-                    self.note(execution, CANCEL_STEP, message)
-                effects.release(self.current(), self.lease, step=CANCEL_STEP)  # repeatable
-        code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.CANCELLED)
-        detail = self.recorded_reason(S.CANCELLED) or execution.last_error or ""
-        return WorkerResult(self.id, Outcome.CANCELLED, detail, code=code)
+            return WorkerResult(self.id, Outcome.FAILED, reason, code="protected-path")
+        label = self.w.components.task_provider.retry_label
+        self.note(
+            execution,
+            "failed",
+            f"Ilmar could not complete this: {reason}\n\n{self.why_nothing_changed(execution)}"
+            f"To have it tried again, add the label `{label}`.",
+        )
+        self.w.effects.release(self.current(), self.lease, step="failed")  # repeatable
+        code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED)
+        return WorkerResult(self.id, Outcome.FAILED, reason, code=code)
+
+    def _release_cancelled(self, execution: Execution) -> None:
+        """A cancelled execution that was claimed tells the task and releases the claim;
+        one that was never claimed has nothing to tell or release."""
+        if held_claim(self.store, self.id):
+            why = self.cancel_reason()
+            if why != "task-gone":  # nothing to post on a task that no longer exists
+                message = f"Ilmar stopped working on this task: {tracker.EXPLANATIONS[why]}."
+                self.note(execution, CANCEL_STEP, message)
+            self.w.effects.release(self.current(), self.lease, step=CANCEL_STEP)  # repeatable
+
+    def why_nothing_changed(self, execution: Execution) -> str:
+        """The agent's own words when it left no change (#251): it may have stopped
+        because the task needs a file that is held back, and nothing else shows that."""
+        if self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED) != "no-changes":
+            return ""
+        run = self.op(execution, K.RUN_AGENT)
+        summary = "" if run is None else run.result.get("summary", "").strip()
+        if not summary:
+            return ""
+        quoted = "\n".join(f"> {line}" for line in summary.splitlines())
+        return f"Reported by the agent (not verified):\n\n{quoted}\n\n"
 
     def quarantine_remains(self) -> WorkerResult:
         code = self.recorded_code(EventType.RESOURCE_QUARANTINED)
@@ -1423,9 +1714,14 @@ class _Run:
 
     def request(self) -> AgentRequest:
         task = self.require_task()
+        policy = self.w.components.verification
         return AgentRequest(
             task=task,
-            instructions=instructions(task),
+            instructions=instructions(
+                task,
+                (*policy.safety_controls, *policy.ci_config_paths),
+                standards(policy.commands),
+            ),
             timeout_seconds=self.w.agent_timeout,
             stall_timeout_seconds=self.w.stall_timeout,
         )
@@ -1436,10 +1732,36 @@ def _never(what: str, name: str) -> _Deterministic:
     return _Deterministic(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
 
 
-def instructions(task: Task) -> str:
+def instructions(task: Task, held_back: Iterable[str] = (), standard: str = "") -> str:
+    """What the agent is told. ``standard`` is the text of ADR-0055. It stands after
+    the rules and before the task. ``held_back`` are the patterns that stop a change
+    (#246). Naming them only spares the agent a wasted run: the checks decide. They
+    compare paths, not meaning, so the agent is also told not to work around them
+    (#251); that is a request, and review is what catches it."""
+    listed = ", ".join(f"`{pattern}`" for pattern in dict.fromkeys(held_back))
+    files = (
+        "- Leave these files as they are: do not add, change, move or delete any of them. "
+        "One such change, however small, and none of your work is used. If the task needs "
+        "one changed, do the rest and say in your summary which file needs what. Do not get "
+        "the same effect another way, such as in another file, a copy or an override. If "
+        "the task cannot be done without changing one, stop and say so. In this "
+        "list, a name ending in `/` means everything in that directory, `*` any part of a "
+        f"name, and `**/` any directory or none: {listed}\n"
+        if listed
+        else ""
+    )
+    separator = "\n\n" if standard else ""
     return (
         "Make the change the following task asks for, in this repository. "
         "Do not change CI configuration. Your work will be verified independently.\n\n"
+        "- Do not commit, push or open a pull request: Ilmar does that with the files "
+        "you leave.\n"
+        "- Change only what the task needs.\n"
+        f"{files}"
+        "- A test you add must fail if the behaviour it covers breaks.\n"
+        "- Claim only what you ran or checked, and say what you did not.\n"
+        "- End with a summary of the change, in at most 1,500 characters.\n\n"
+        f"{standard}{separator}"
         f"Task: {task.title}\n\n{task.description}"
     )
 
@@ -1475,7 +1797,29 @@ def describe(task: Task, evidence: EvidenceRecord) -> str:
     ]
     if evidence.requires_human_review:
         lines.append(f"- Needs human review: {'; '.join(evidence.review_reasons)}")
-    lines += ["", "Reported by the agent (not verified):", "", evidence.agent_report.summary[:1000]]
+    lines += ["", "Reported by the agent (not verified):", "", evidence.agent_report.summary]
     if task.url:
         lines += ["", f"Task: {task.url}"]
     return "\n".join(lines)
+
+
+def last_agent_runs(
+    store: ExecutionStore, execution_id: str, count: int, *, span: int = 256
+) -> list[tuple[str | None, int | None]]:
+    """``(execution, attempt)`` of the last ``count`` agent runs that ended, of any
+    task, oldest first. ``execution_id`` is a recent execution: its last transition
+    is where the search starts. It goes back in growing steps of ``span`` events, so
+    its cost does not grow with the history (ADR-0045)."""
+    moves = (EventType.EXECUTION_TRANSITIONED,)
+    own = store.events(execution_id=execution_id, types=moves)
+    newest = (own[-1].seq or 0) if own else 0
+    while True:
+        after = max(0, newest - span)
+        ended = [
+            (e.execution, e.attempt)
+            for e in store.events(after_seq=after, types=moves)
+            if e.data["from"] == S.RUNNING_AGENT.value
+        ]
+        if len(ended) >= count or after == 0:
+            return ended[-count:]
+        span *= 4

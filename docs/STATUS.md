@@ -9,10 +9,10 @@ GitHub is right; fix this file in your next PR. See `docs/workflow.md`,
 
 ## Current milestone
 
-**M4: Gate 2, unattended operation** (`autonomy-roadmap.md`,
-`gate2-plan.md`). Gate 1 was recorded on 2026-12-25 (#93), which ends M3's
-autonomy work. Some M3 issues are still open on GitHub, although their code is
-on `main`; closing them is the maintainer's decision.
+**M4: self-hosting** (`autonomy-roadmap.md`). Gate 1 was recorded on 2026-12-25 (#93) and
+Gate 2 on 2026-12-27 (#96). The maintainer accepted Gate 3 on 2026-12-31 (#98, #19;
+evidence in `evidence/gate3/`). Some M3 issues are still open on GitHub, although their
+code is on `main`; closing them is the maintainer's decision.
 
 ## Live state (query, don't copy)
 
@@ -25,34 +25,166 @@ on `main`; closing them is the maintainer's decision.
 
 ## Planned order (M4)
 
-`gate2-plan.md` owns the order and says what each step needs. In short:
+Gates 1 to 3 are behind us. What follows is ADR-0054:
 
-1. Without credentials: gateway hardening (#111), provider outages (#193).
-2. The maintainer's decision on the Gate 2 rehearsal (ADR-0046, Proposed),
-   then building it.
-3. With credentials: the gateway against the real API, then the unattended
-   soak run on the disposable repository.
-4. The Mode 2 ADR and its gate record (#96).
+1. Set it up: a new instance with its own token, for Ilmar's own repository
+   (`operations/own-repository.md`).
+2. Five tasks there, with the maintainer deciding on each pull request.
+3. Then merging and installing by rule (ADR-0053).
 
-Then the path to self-improvement (`self-improvement-design.md`): the
-safety-kernel ADR, releases (#97), repository protection (#28) and self-hosting
-on a disposable copy of Ilmar (#19, Gate 3 #98).
+Beside it: the functions above the size limits (#256).
 
 ## Recommended next task
 
-The maintainer's decisions: ADR-0046, and the handling of provider outages
-(#193). Everything in step 2 and after waits on the first.
+Step 1. The first runs on Ilmar's own repository cost money and wait for the maintainer's word.
 
 What stays in force:
-- Ilmar runs supervised only. Unattended operation, `[supervisor] enabled` and
-  the gateway outside manual mode are refused until Gate 2 is recorded.
-- #111 (the model gateway) comes before Mode 2, untrusted repositories or
-  self-hosting.
+- Ilmar runs unattended only where its gates are recorded: today, the disposable test
+  repository. Its own repository is a target only under ADR-0054's conditions, and no
+  gate is recorded for it yet.
+- Merging without a person is off in Ilmar's own repository (`operations/merging.md`).
+- The model gateway (#111) is required for unattended operation, untrusted repositories
+  and self-hosting.
 - `tests/integration/test_claude_code_pinned.py` passes on the pinned image.
 - The candidate secret scan (#110) stays on.
 
 ## Change log
 
+- 2026-12-31 (#262): only the maintainer changes the shared standards; Ilmar does not
+  (ADR-0053, amended).
+- 2026-12-31 (#262): the agent gets the same standards with every task, in every
+  repository (`src/ilmar/standards/`). First step of ADR-0055.
+- 2026-12-31 (#262): ADR-0055 is accepted: the standards Ilmar has for itself, in code and
+  documentation, also apply to every repository it builds.
+- 2027-01-01 (#262): ADR-0056 is accepted: one folder of rules for each language, used by Ilmar itself and,
+  from the running release, by every repository it builds.
+- 2027-01-02 (#262, ADR-0056): the checks of each language are in a file of their own,
+  `src/ilmar/domain/recipes.py`. A change to it waits for the maintainer.
+- 2026-12-31 (#98, ADR-0053): Ilmar may propose changes to its own protected files. The
+  merge rule never merges them. CI and git configuration are still never pushed.
+- 2026-12-30 (#98, ADR-0053): stricter ruff rules: small functions (complexity 8, 50
+  statements), no unexplained catch-all handlers, no unused parameters, and more. The 130
+  functions that were already larger are marked. The merge rule holds a change that
+  silences a check.
+- 2026-12-30 (#251): the agent is also told not to get the effect of a change to
+  such a file another way, and to stop when a task needs one. This enforces
+  nothing: review stays the protection against it. If it leaves no change, its
+  summary is quoted on the task. HTML comments in notes on a task are defused.
+- 2026-12-31 (#256): ten older functions in six files are within the size limits. Ilmar
+  split them on its test copy; their behaviour is the same.
+- 2026-12-30 (#98): changes that Ilmar made on its test copy: a broken database is
+  reported, `ilmar events --last N`, clearer `blocked list`, `config validate` and
+  `gate show`, exit 3 for a mistyped option, and the start limit in the Gate 1 runbook.
+- 2026-12-31 (#98, ADR-0053): `adapters/github/source_control.py` is a listed path, so a
+  change to the code that pushes Ilmar's branches waits for the maintainer.
+- 2026-12-31 (#98, #19): the evidence for Gate 3 is in `docs/evidence/gate3/`. The
+  maintainer accepted the gate the same day. ADR-0054 decides the next step.
+- 2026-12-31 (#98, ADR-0054): `task_authors` limits tasks to issues written by the
+  accounts on the list. Ilmar's own repository is a possible target, in `manual` and
+  `autonomous` mode, only with this list, `self_repository = true` and the model gateway.
+  Trials, `supervised` mode and forks of Ilmar stay refused.
+- 2026-12-30 (#246): the agent is told which files stop a change (the protected
+  paths and CI configuration in force), and to name one that needs a change in its
+  summary instead. The checks are unchanged.
+- 2026-12-29 (#244): a command that takes longer than 30 seconds no longer ends
+  the run. Claude Code's `tool_progress` heartbeat is now accepted, and does not
+  count as progress (amends ADR-0035).
+- 2026-12-30: **Changes merge without waiting (#98, ADR-0053):** the merge rule runs
+  each time CI finishes, and brings a change that is only behind `main` up to date.
+- 2026-12-29 (#242): the model gateway reserves input at the 1-hour cache-write
+  rate only for a request that asks for 1-hour caching. The pinned Claude Code
+  does not, so each reservation is smaller (amends ADR-0051). Budgets and charges
+  are unchanged.
+- 2026-12-29 (#238): stopping `ilmar run --once` (SIGTERM, SIGINT, SIGHUP) now
+  stops the running agent, settles its spend and records the attempt as
+  interrupted. Before, the agent went on working and paying. The loop still
+  finishes its pass first.
+- 2026-12-29: **The merge rule can merge, and is off (#98, ADR-0053):** it merges
+  only while the repository variable `ILMAR_MERGE` is `on`
+  (`docs/operations/merging.md`). Ilmar may now propose changes to its own code,
+  except the listed parts, and a copy of Ilmar may run unattended with
+  `self_repository = true`. Ilmar's own repository is still refused.
+- 2026-12-29: **An install script with rollback (#97, ADR-0053):**
+  `deploy/ilmar_install.py` installs the new `main` on a running Ilmar and puts
+  the previous version back if it does not start. Off until the maintainer
+  enables its timer (`docs/operations/install.md`). ADR-0034 is not needed.
+- 2026-12-29: **The merge rule reports what it would merge (#98, ADR-0053):**
+  `.github/merge_rule.py`, run every hour by `merge-rule.yml` with read-only
+  permissions. It merges nothing. Turning merging on is a separate change.
+- 2026-12-29: **A rejected agent stream says why (#232):** not JSON, not an
+  object, no type, or the unknown type's name (amends ADR-0035).
+- 2026-12-29: **A run ended early keeps its spend record (#231):** a timeout,
+  stop, stall or rejected stream removed the model gateway with the agent, so
+  the spend could not be read and new work was suspended. The gateway now stays
+  until the spend is settled (amends ADR-0039).
+- 2026-12-27: **Gate 2 evidence collected (#96):** `docs/evidence/gate2/`, from
+  four rehearsals and the long soak, with its gaps listed. The maintainer
+  approved the gate the same day; `ilmar gate record` follows this entry's merge.
+- 2026-12-27: **A pass no longer reads every failed task's history (#225):** the
+  retry label made each pass do that, so its cost grew with history. The long
+  soak (`ILMAR_SOAK_LONG=200`) showed it; the short one CI runs did not.
+- 2026-12-27: **A retry label for failed tasks (#225, ADR-0052):** `ilmar:retry`
+  on an open, ready issue whose last execution failed gives one new execution.
+  Ilmar removes the label first (journaled as `take-retry-label`) and records the
+  release with who added it. The note on a failed task names the label. Blocked,
+  cancelled and published tasks are not touched. An older Ilmar cannot read a
+  store in which a retry was recorded.
+- 2026-12-27: **The input estimate starts from the last bill (#223, ADR-0051):** a
+  request that continues an earlier one reserves what that one was billed plus
+  what was added, never more than the byte estimate. The attempt's spend record
+  says how many requests did so and the smallest margin. A request body that
+  repeats a key is refused. Still one request at a time: ADR-0051 §4 was
+  amended. Not yet tried against the paid API.
+- 2026-12-27: **Accepted: a retry label for failed tasks (#225, ADR-0052):** accepted
+  by the maintainer, not yet built.
+- 2026-12-27: **Accepted: estimate a request's input from the last bill (#223,
+  ADR-0051):** accepted by the maintainer, not yet built. The byte estimate stopped a real run
+  well below its budget.
+- 2026-12-26: **Clearer agent instructions (#221):** the agent is told that Ilmar
+  commits and opens the pull request, to keep the change small, to test what can
+  break, to claim only what it checked and to summarise briefly. The pull request
+  shows the whole recorded summary (2,000 characters; a cut one ends in an
+  ellipsis) instead of the first 1,000.
+- 2026-12-26: **The agent's effort level (#219):** `effort` in the agent runner's
+  options is passed to Claude Code. Without it, a model newer than the pinned
+  version silently got that version's fallback level.
+- 2026-12-26: **Autonomous mode (#96, ADR-0050 part 2):** `[autonomy] mode =
+  "autonomous"` loads, and `ilmar run --loop` runs in it only with both gate
+  records in force, the gateway on its own network, systemd credentials and
+  supervision. No new task while three pull requests wait. No Gate 2 record
+  exists, so nothing can run in it yet.
+- 2026-12-26: **The autonomous gate record (#96, ADR-0050 part 1):** `ilmar gate
+  record --mode autonomous` needs Gate 1 for the same repository and agent, and a
+  rehearsal of that repository or five attended executions. It holds for 90 days;
+  `ilmar gate review` shows what happened and extends it. The mode itself is
+  still refused by the configuration: part 2.
+- 2026-12-26: **Autonomous mode (#96, ADR-0050, accepted):** what a passed Gate 2
+  would allow, for which repositories and for how long. Design only.
+- 2026-12-26: **The gateway's own network (#111, point 5):** documented and tested on
+  real Podman. With `gateway_egress_network` naming an `isolate=strict` network,
+  other containers cannot connect to the gateway. It stays opt-in. CI's older
+  netavark does not know `strict`, so that test runs on the maintainer's host only.
+- 2026-12-26: **Outages read only recent history (#213):** the outage check from
+  #193 read every stored state change, so an outage cost more the longer Ilmar had
+  run. The soak now bounds every lifetime by a fixed number and has work until its
+  end; before, 200 lifetimes were mostly idle after about 30.
+- 2026-12-26: **Preparing for a new repository (#211, ADR-0049, proposed):**
+  `ilmar project prepare|show|approve|discard` builds and tries what a repository
+  needs and asks a person for one approval of an exact proposal. Rust is the first
+  toolchain. No model, no credential; always manual mode.
+  Guide: `docs/operations/project-setup.md`.
+- 2026-12-26: **Kill switch between passes (#209):** the loop now records the
+  `kill-switch` suspension there too, as ADR-0029 §4 requires. Before, an idle
+  loop stopped (exit 78) without it, so removing the file was enough to start
+  again. Found in the practice for the third Gate 2 rehearsal.
+- 2026-12-25: **Provider outages (#193, ADR-0029 amendment):** an outage is
+  retried instead of failing the task, and two agent runs in a row that meet one
+  suspend Ilmar. The texts were recorded from the pinned Claude Code against a
+  stand-in provider, not from a real outage.
+- 2026-12-25: **ADR-0046 accepted and built**: `ilmar gate rehearsal`, a bounded,
+  expiring authorization to run the trial loop under systemd and through the
+  gateway, on the disposable repository only. Tested with fakes; no rehearsal has
+  been run, and neither real systemd nor the paid API has been used with it.
 - 2026-12-25: **Gate 1 recorded** (#93, closed): supervised mode, gate record
   #1, with the evidence and its deviations in the sign-off on #93.
   - Merged for Gate 2: the gateway configuration (#146, ADR-0044; manual mode
@@ -244,7 +376,8 @@ What stays in force:
   - **Provider failures:** a spend, usage, credit or billing limit, or an
     authentication failure, ends the execution without a retry
     (`provider-refused`). An ordinary rate limit or overload is transient
-    (`provider-rate-limited`).
+    (`provider-rate-limited`), and so is an outage (`provider-unavailable`); two
+    outages in a row suspend (#193).
   - **Review fixes (ADR-0036, Proposed):**
     - The probe is strictly fail-closed: a missing tool, an unreadable file or
       any unfinished step means Claude Code does not start.
@@ -701,3 +834,5 @@ What stays in force:
   documented, and a live check is proposed (#35).
 - 2026-11-01: M1 merged (#1). Backlog approved and opened as issues #2–#31
   with milestones and labels. Started #2.
+- 2027-01-01: #318: when GitHub cannot answer (no answer, 5xx, 429, a rate-limit 403), `ProviderUnavailableError` is raised; the loop runs no pass, waits 60 s doubling to 15 min (never below `poll_interval`) and checks again, and a failed claim or label read reports WAITING. Other refusals are unchanged (ADR-0041 unchanged).
+- 2027-01-01: #319: `GitHubClient` remembers GET answers that have an `ETag` (at most 100, least recently used out, in memory, one client) and sends `If-None-Match`; a `304` returns the remembered answer, so GitHub is still asked every time and the answer does not count against the rate limit (ADR-0026 §2 allows ETags; no ADR changed).

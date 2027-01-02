@@ -67,10 +67,10 @@ def estimate(data: bytes, *, units: int = 1, images: int = 0, tools: bool = True
             + (policy.tool_overhead_tokens if tools else 0))  # fmt: skip
 
 
-def reservation(data: bytes, max_tokens: int, **kwargs: Any) -> int:
-    return ga._cost(estimate(data, **kwargs), PRICE.cache_write_1h) + ga._cost(
-        max_tokens, PRICE.output
-    )
+def reservation(
+    data: bytes, max_tokens: int, rate: int = PRICE.cache_write_5m, **kwargs: Any
+) -> int:
+    return ga._cost(estimate(data, **kwargs), rate) + ga._cost(max_tokens, PRICE.output)
 
 
 # -- what is constrained --------------------------------------------------------------
@@ -119,6 +119,99 @@ def test_in_flight_reservations_count_against_the_budget() -> None:
         budget.admit(data)
     budget.settle(first, Settled(0, one, "reported"))
     budget.admit(data)
+
+
+# -- the input rate: 1-hour cache writes only when asked for (#242) ----------------------
+
+PLAIN = {"type": "ephemeral"}
+HOUR = {"type": "ephemeral", "ttl": "1h"}
+
+
+def marked(place: str, marker: object) -> bytes:
+    """A request with ``marker`` as the ``cache_control`` of one place that can carry it."""
+    text = {"type": "text", "text": "a", "cache_control": marker}
+    if place == "tool":
+        return body(tools=[{"name": "Bash", "input_schema": {}, "cache_control": marker}])
+    if place == "system":
+        return body(system=[text])
+    if place == "message":
+        return body(messages=[{"role": "user", "content": [text]}])
+    if place == "after plain ones":
+        plain = {**text, "cache_control": PLAIN}
+        return body(system=[plain], messages=[{"role": "user", "content": [plain, text]}])
+    result = {"type": "tool_result", "tool_use_id": "t", "content": "a"}
+    if place == "tool result":
+        block = {**result, "cache_control": marker}
+    else:  # inside one
+        block = {**result, "content": [text]}
+    return body(messages=[{"role": "user", "content": [block]}])
+
+
+PLACES = ("tool", "system", "message", "after plain ones", "tool result", "in a tool result")
+
+
+def input_rate(data: bytes) -> int:
+    """The input rate a request was reserved at, in micro-dollars per million tokens."""
+    _, admitted = Budget(limit=50 * DOLLAR, policy=POLICY).admit(data)
+    cost = admitted.reservation - ga._cost(admitted.max_tokens, PRICE.output)
+    rates = [r for r in (PRICE.cache_write_5m, PRICE.cache_write_1h)
+             if ga._cost(admitted.input_estimate, r) == cost]  # fmt: skip
+    assert len(rates) == 1, "reserved at neither cache-write rate"
+    return rates[0]
+
+
+@pytest.mark.parametrize("place", PLACES)
+def test_a_request_for_one_hour_caching_is_reserved_at_that_rate(place: str) -> None:
+    assert input_rate(marked(place, HOUR)) == PRICE.cache_write_1h
+
+
+@pytest.mark.parametrize("marker", [PLAIN, {"type": "ephemeral", "ttl": "5m"}])
+@pytest.mark.parametrize("place", PLACES)
+def test_five_minute_caching_is_reserved_at_the_next_dearest_rate(
+    place: str, marker: object
+) -> None:
+    assert input_rate(marked(place, marker)) == PRICE.cache_write_5m
+
+
+def test_a_request_without_caching_is_reserved_at_the_five_minute_rate() -> None:
+    assert input_rate(body()) == PRICE.cache_write_5m
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [None, "1h", [], {}, {"type": "ephemeral", "ttl": None}, {"type": "ephemeral", "ttl": "2h"},
+     {"type": "ephemeral", "ttl": ["5m"]}, {"type": "ephemeral", "scope": "x"}, [PLAIN]],
+)  # fmt: skip
+def test_a_marker_not_recognised_counts_as_one_hour(marker: object) -> None:
+    assert input_rate(marked("message", marker)) == PRICE.cache_write_1h
+
+
+def test_an_escaped_lifetime_is_read_as_the_provider_reads_it() -> None:
+    data = marked("message", HOUR).replace(b'"1h"', b'"\\u0031\\u0068"')
+    assert b'"1h"' not in data
+    assert input_rate(data) == PRICE.cache_write_1h
+
+
+def test_one_hour_writes_nobody_asked_for_are_charged_in_full_and_halt() -> None:
+    data = marked("message", PLAIN)
+    budget = Budget(limit=50 * DOLLAR, policy=POLICY)
+    ticket, admitted = budget.admit(data)
+    meter = UsageMeter(streamed=True, cache_write_1h=admitted.input_estimate,
+                       output_tokens=admitted.max_tokens, started=True, delta=True,
+                       stopped=True)  # fmt: skip
+    settled = budget.settle(ticket, ga.charge(meter, PRICE, admitted.reservation))
+    assert settled.charged == reservation(data, 32_000, PRICE.cache_write_1h, units=2)
+    assert settled.overrun > 0
+    assert budget.halted
+
+
+def test_the_other_input_rates_still_bound_the_reservation() -> None:
+    """Whatever the attested prices are, the dearest rate that can be billed counts."""
+    odd = ModelPrice(input=7, output=9, cache_write_5m=3, cache_write_1h=8, cache_read=2)
+    assert odd.dearest_input_rate(1, hour=False) == 7
+    assert odd.dearest_input_rate(1, hour=True) == 8
+    assert LONG.dearest_input_rate(200_001, hour=False) == 2 * PRICE.cache_write_5m
+    assert LONG.dearest_input_rate(200_001, hour=True) == 2 * PRICE.cache_write_1h
 
 
 def test_framing_is_estimated_per_message_and_block() -> None:
@@ -209,7 +302,7 @@ def test_an_input_above_the_standard_window_needs_long_context_prices() -> None:
     assert refused.value.kind == "request_too_large"
     long = AdmissionPolicy(prices={MODEL: LONG})
     _, admitted = Budget(limit=50 * DOLLAR, policy=long).admit(huge)
-    scaled = PRICE.cache_write_1h * 10_000_000 // PRICE.input  # the dearest input, scaled
+    scaled = PRICE.cache_write_5m * 10_000_000 // PRICE.input  # the dearest input, scaled
     assert admitted.reservation == ga._cost(estimate(huge, policy=long), scaled) + ga._cost(
         32_000, 37_500_000
     )
@@ -262,7 +355,98 @@ def test_a_complete_stream_is_charged_its_reported_usage() -> None:
     settled = ga.charge(metered(sse(start(), delta(), STOP)), PRICE, reservation=10 * DOLLAR)
     expected = (ga._cost(1_000, PRICE.input) + ga._cost(20_000, PRICE.cache_read)
                 + ga._cost(300, PRICE.cache_write_5m) + ga._cost(700, PRICE.output))  # fmt: skip
-    assert settled == Settled(expected, 10 * DOLLAR, "reported")
+    assert settled == Settled(expected, 10 * DOLLAR, "reported", 21_300, 700)
+
+
+@pytest.mark.parametrize("geo", ["global", None])
+@pytest.mark.parametrize("streamed", [True, False])
+def test_real_usage_fields_do_not_change_the_charge(geo: str | None, streamed: bool) -> None:
+    """What the real API adds (#198): where it ran, and how much was thinking.
+    Thinking is already in ``output_tokens``, so it is never charged again."""
+    details = {"thinking_tokens": 700}  # all of the output
+
+    def report(**extra: Any) -> bytes:
+        if streamed:
+            geo_only = {k: v for k, v in extra.items() if k == "inference_geo"}
+            return sse(start(**geo_only), delta(**extra), STOP)
+        usage = start(**extra)["message"]["usage"] | {"output_tokens": 700}
+        return json.dumps({"type": "message", "stop_reason": "end_turn", "usage": usage,
+                           "content": [{"type": "text", "text": "ok"}]}).encode()  # fmt: skip
+
+    plain = ga.charge(metered(report(), streamed=streamed), PRICE, 10 * DOLLAR)
+    real = ga.charge(
+        metered(report(inference_geo=geo, output_tokens_details=details), streamed=streamed),
+        PRICE, 10 * DOLLAR,
+    )  # fmt: skip
+    assert real == plain
+    assert real.reason == "reported"
+
+
+def full(**usage: Any) -> dict[str, Any]:
+    """A final report in the shape real Claude Code sessions record (#198)."""
+    totals = {"input_tokens": 1_000, "cache_read_input_tokens": 20_000,
+              "cache_creation_input_tokens": 300, "output_tokens": 700,
+              "cache_creation": {"ephemeral_5m_input_tokens": 300,
+                                 "ephemeral_1h_input_tokens": 0}}  # fmt: skip
+    return {
+        **totals,
+        "server_tool_use": {"web_search_requests": 0, "web_fetch_requests": 0},
+        "service_tier": "standard", "inference_geo": "global", "speed": "standard",
+        "fallback_credit": None, "output_tokens_details": {"thinking_tokens": 163},
+        "iterations": [{"type": "message", **totals}],
+    } | usage  # fmt: skip
+
+
+def settle_full(streamed: bool, **usage: Any) -> Settled:
+    report = full(**usage)
+    if streamed:
+        data = sse(start(), {"type": "message_delta", "usage": report}, STOP)
+    else:
+        data = json.dumps({"type": "message", "stop_reason": "end_turn", "usage": report,
+                           "content": [{"type": "text", "text": "ok"}]}).encode()  # fmt: skip
+    return ga.charge(metered(data, streamed=streamed), PRICE, 10 * DOLLAR)
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+def test_a_full_real_report_is_charged_once(streamed: bool) -> None:
+    plain = ga.charge(metered(sse(start(), delta(), STOP)), PRICE, 10 * DOLLAR)
+    assert settle_full(streamed) == plain
+    nulls = dict.fromkeys(("service_tier", "inference_geo", "speed", "iterations",
+                           "output_tokens_details"))  # fmt: skip
+    assert settle_full(streamed, **nulls) == plain
+
+
+MESSAGE_ENTRY = {"type": "message", "input_tokens": 1_000, "output_tokens": 700}
+
+
+@pytest.mark.parametrize("streamed", [True, False])
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("speed", "fast"),
+        ("service_tier", "priority"),
+        ("inference_geo", "us"),
+        ("fallback_credit", {"input_tokens": 1}),
+        ("iterations", []),
+        ("iterations", "message"),
+        ("iterations", ["message"]),
+        ("iterations", [MESSAGE_ENTRY, MESSAGE_ENTRY]),
+        ("iterations", [MESSAGE_ENTRY | {"type": "compaction"}]),
+        ("iterations", [MESSAGE_ENTRY | {"output_tokens": 701}]),
+        ("iterations", [MESSAGE_ENTRY | {"input_tokens": 999}]),
+    ],
+)
+def test_usage_the_prices_do_not_cover_keeps_the_reservation(
+    streamed: bool, key: str, value: Any
+) -> None:
+    settled = settle_full(streamed, **{key: value})
+    assert settled.charged == 10 * DOLLAR
+    assert settled.reason.startswith(key)
+
+
+def test_every_unknown_usage_field_is_named() -> None:
+    settled = ga.charge(metered(sse(start(zeta=1, alpha=1), delta(), STOP)), PRICE, 123)
+    assert settled == Settled(123, 123, "usage field not understood: alpha, zeta")
 
 
 def strip(event: dict[str, Any], key: str) -> dict[str, Any]:
@@ -289,6 +473,15 @@ UNTRUSTED = [
         sse(start(web_fetch_requests=1), delta(), STOP),  # a usage key not understood
         sse(start(server_tool_use={"web_search_requests": 1}), delta(), STOP),
         sse(start(service_tier="priority"), delta(), STOP),
+        sse(start(inference_geo="us"), delta(), STOP),  # costs more than the attested price
+        sse(start(), delta(inference_geo="us"), STOP),
+        sse(start(inference_geo="elsewhere"), delta(), STOP),
+        sse(start(inference_geo=["global"]), delta(), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": 701}), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": -1}), STOP),
+        sse(start(), delta(output_tokens_details={"thinking_tokens": "1"}), STOP),
+        sse(start(), delta(output_tokens_details={"other_tokens": 1}), STOP),
+        sse(start(), delta(output_tokens_details=5), STOP),
         sse(start(cache_creation_input_tokens=999), delta(), STOP),  # does not add up
         sse(start(cache_creation={"ephemeral_5m_input_tokens": 300, "other": 1}), delta(),
             STOP),
@@ -464,8 +657,11 @@ def test_any_usage_within_the_estimate_and_max_tokens_fits_its_reservation() -> 
         policy = AdmissionPolicy(prices={MODEL: price})
         for _ in range(300):
             size = rng.choice([10, 1_000, 50_000, 190_000, 260_000])
+            hour = rng.random() < 0.5  # only then can the provider bill 1-hour writes
+            marker = {"type": "ephemeral", "ttl": "1h" if hour else "5m"}
+            text = {"type": "text", "text": "y" * size, "cache_control": marker}
             data = body(max_tokens=rng.randint(1_024, 200_000),
-                        messages=[{"role": "user", "content": "y" * size}])  # fmt: skip
+                        messages=[{"role": "user", "content": [text]}])  # fmt: skip
             try:
                 _, admitted = Budget(limit=500 * DOLLAR, policy=policy).admit(data)
             except RequestRefused:
@@ -474,6 +670,8 @@ def test_any_usage_within_the_estimate_and_max_tokens_fits_its_reservation() -> 
             bound = admitted.input_estimate
             cuts = sorted(rng.randint(0, bound) for _ in range(3))
             parts = [cuts[0], cuts[1] - cuts[0], cuts[2] - cuts[1], bound - cuts[2]]
+            if not hour:
+                parts[1], parts[2] = parts[1] + parts[2], 0
             meter = UsageMeter(streamed=True, input_tokens=parts[0], cache_write_5m=parts[1],
                                cache_write_1h=parts[2], cache_read=parts[3],
                                output_tokens=admitted.max_tokens, started=True, delta=True,

@@ -45,11 +45,11 @@ version = { attr = "ilmar.__version__" }
 where = ["src"]
 
 [tool.setuptools.package-data]
-ilmar = ["py.typed"]
+ilmar = ["py.typed", "standards/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src", "tests", "scripts"]
+pythonpath = ["src", "tests", "scripts", ".github", "deploy"]
 addopts = ["--strict-markers", "--strict-config", "-ra", "-m", "not integration"]
 markers = [
     "integration: needs real external services or credentials; opt in with `pytest -m integration`",
@@ -60,20 +60,29 @@ filterwarnings = ["error"]
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "scripts"]
+src = ["src", "tests", "scripts", ".github", "deploy"]
 
 [tool.ruff.lint]
 select = [
     "E", "W", "F", "I", "B", "UP", "SIM", "RUF", "PT", "N", "S", "C4", "PIE", "RET", "TID",
+    "A", "ARG", "BLE", "DTZ", "ERA", "FURB", "PERF", "PGH", "PLE", "PLW", "RSE", "SLF", "T10",
+    "C901", "PLR0915",  # small functions; the limits are below
 ]
 ignore = []
 
+[tool.ruff.lint.mccabe]
+max-complexity = 8
+
+[tool.ruff.lint.pylint]
+max-statements = 50
+
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "S105", "S106", "S108"]  # asserts; fake credentials; container paths
+# Asserts, fake credentials, container paths; fakes keep a real signature; private parts are tested.
+"tests/**" = ["S101", "S105", "S106", "S108", "ARG", "SLF", "PERF"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["ilmar"]
-known-local-folder = ["claude_code_support", "contracts", "fake_github", "fake_podman", "fakes", "git_support", "helpers", "integration", "license_inventory"]
+known-local-folder = ["claude_code_support", "contracts", "fake_github", "fake_podman", "fakes", "git_support", "helpers", "ilmar_install", "integration", "license_inventory", "merge_rule"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
@@ -81,8 +90,8 @@ ban-relative-imports = "all"
 [tool.mypy]
 python_version = "3.11"
 strict = true
-mypy_path = ["src", "tests", "scripts"]
-files = ["src", "tests", "scripts"]
+mypy_path = ["src", "tests", "scripts", ".github", "deploy"]
+files = ["src", "tests", "scripts", ".github/merge_rule.py", "deploy/ilmar_install.py"]
 warn_unreachable = true
 explicit_package_bases = true
 

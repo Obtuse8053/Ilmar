@@ -50,9 +50,17 @@ A changed decision gets a new ADR, and the old one is marked superseded.
 | [0043](0043-restart-backoff-and-cooldown.md) | Exponential restart backoff, a cooldown and configurable, stricter-only limits | Proposed |
 | [0044](0044-gateway-configuration.md) | Configuring the model gateway: opt-in, manual mode only, key outside the sandbox | Proposed |
 | [0045](0045-narrow-event-reads.md) | Narrow event reads, filtered before decoding | Proposed |
-| [0046](0046-gate2-rehearsal-authorization.md) | A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts | Proposed |
+| [0046](0046-gate2-rehearsal-authorization.md) | A Gate 2 rehearsal: an expiring, explicit authorization for supervised restarts | Accepted |
 | [0047](0047-operator-requests-to-a-running-loop.md) | Revoking a trial or suspending while a loop runs, through a request the owner applies | Accepted |
 | [0048](0048-correction-attempts.md) | Correction attempts: let the agent fix a change whose checks failed | Proposed |
+| [0049](0049-project-setup.md) | Ilmar prepares itself for a new repository, and a person approves one exact proposal | Proposed |
+| [0050](0050-autonomous-mode.md) | Autonomous mode: supervised restarts without a person present, behind Gate 2 | Accepted |
+| [0051](0051-billed-input-estimate.md) | Estimate a request's input from the last billed request, not only its bytes | Accepted |
+| [0052](0052-retry-label.md) | A label on the issue asks Ilmar to try a failed task again | Accepted |
+| [0053](0053-self-improvement-without-routine-review.md) | Ilmar's routine changes to itself merge without review | Accepted |
+| [0054](0054-ilmar-works-on-its-own-repository.md) | Ilmar works on its own repository | Accepted |
+| [0055](0055-shared-standards.md) | Ilmar applies its own standards to every repository it builds | Accepted |
+| [0056](0056-rules-per-language.md) | The rules of each language live in Ilmar and reach every repository with its release | Accepted |
 
 Status values: Proposed, Accepted, Superseded by ADR-NNNN, Rejected. An ADR
 is Proposed while its PR is open. It becomes Accepted when the maintainer

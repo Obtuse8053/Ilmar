@@ -18,6 +18,7 @@ import multiprocessing
 import os
 import stat
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -316,9 +317,16 @@ def test_no_request_is_lost_while_submitters_race_the_applier(world: World) -> N
     thread = threading.Thread(target=submitter)
     thread.start()
     cancellations = world.cancellations()
+    deadline = time.monotonic() + 30
+    passes = 0
     try:
-        for _ in range(200):
+        # On a loaded machine 200 passes can end before the second submission: go on
+        # until there were two, or the submitter died, or the time is up.
+        while passes < 200 or (
+            len(published) < 2 and thread.is_alive() and time.monotonic() < deadline
+        ):
             cancellations.apply(world.execution(), world.lease)
+            passes += 1
     finally:
         stop.set()
         thread.join()
@@ -330,7 +338,7 @@ def test_no_request_is_lost_while_submitters_race_the_applier(world: World) -> N
     for request_id in published:
         assert request_id in recorded or any(request_id in text for text in on_disk), request_id
     assert len(published) > 1
-    assert all("kept changing" in failure for failure in failures)  # never anything else
+    assert [f for f in failures if "kept changing" not in f] == []  # never anything else
     assert [n for n in world.names() if n != fs.REJECTED] == []
     world.check_i11()
 
@@ -602,7 +610,7 @@ def test_every_window_and_concurrent_change(
     world.check_i11()
 
 
-def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Path) -> None:
+def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Path) -> None:  # noqa: C901, PLR0915 - older than the size limit
     """A writer creates entries of every kind at the final name as fast as it can
     while the worker applies and cleans up. Every entry is accounted for: valid
     requests recorded once (and only then deleted), everything else preserved;
@@ -650,6 +658,11 @@ def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Pat
     try:
         for _ in range(300):
             cancellations.apply(world.execution(), world.lease)
+        # A slow machine may give the writer too little time in 300 rounds:
+        # keep going until it has made enough entries, for 60 seconds at most.
+        deadline = time.monotonic() + 60
+        while len(created) <= 20 and time.monotonic() < deadline:
+            cancellations.apply(world.execution(), world.lease)
     finally:
         stop.set()
         thread.join()
@@ -657,7 +670,7 @@ def test_a_tight_loop_of_mixed_entries_loses_nothing(world: World, tmp_path: Pat
     recorded = [str(e.data["request"]) for e in world.requests()]
     assert len(recorded) == len(set(recorded))  # never twice
     assert set(recorded) <= set(valid_ids)  # nothing unvalidated
-    assert len(created) > 20
+    assert len(created) > 20, f"only {len(created)} entries after 60 seconds"
     rejected = world.box / fs.REJECTED
     kept = sorted(os.listdir(rejected)) if rejected.exists() else []
     fifos = sum(1 for n in kept if stat.S_ISFIFO((rejected / n).lstat().st_mode))

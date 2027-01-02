@@ -403,12 +403,16 @@ def test_an_unreachable_provider_is_a_local_502() -> None:
         status, _, data = client.post()
         assert status == 502
         assert json.loads(data)["error"]["type"] == "api_error"
-        # It may have reached the provider: the whole reservation is charged and
-        # the attempt halts (fail closed on unknown billing).
-        assert "reason=provider_unreachable" in log.getvalue()
+        # Nothing was sent: no charge and nothing to review, but the attempt halts.
+        (line,) = charges(log)
+        assert "charged=0 " in line
+        assert "reason=provider_not_connected" in line
         assert gateway.budget.halted
         status, _, data = client.post()
         assert (status, json.loads(data)["error"]["type"]) == (429, "budget_exceeded")
+        gateway.close(1.0)
+        spend = mg.parse_spend(log.getvalue().splitlines())
+        assert (spend["closed"], spend["charged"], spend["uncertain"]) == (True, 0, None)
     finally:
         gateway.shutdown()
 
@@ -627,30 +631,105 @@ PLAIN_GOOD = json.dumps({"type": "message", "stop_reason": "end_turn",
 
 
 @pytest.mark.parametrize(
-    ("payload", "status"),
+    ("payload", "status", "known"),
     [
-        (GOOD, 500),  # a well-formed report under an error status
-        (GOOD, 529),
-        (GOOD, 201),  # any status but 200
-        (PLAIN_GOOD, 400),
-        (b"<html>bad gateway</html>", 502),
-        (b"", 503),
-        (b"not json at all", 429),
+        (GOOD, 500, False),  # a well-formed report under an error status
+        (GOOD, 529, False),
+        (GOOD, 201, False),  # any status but 200
+        (b"", 302, False),
+        (PLAIN_GOOD, 400, False),
+        (b" " * (mg.MAX_ERROR_BYTES + 1), 500, False),
+        (b"<html>bad gateway</html>", 502, True),
+        (b"", 503, True),
+        (b"not json at all", 429, True),
+        (b'{"type": "error", "error": {"message": "bad request"}}', 400, True),
     ],
 )
-def test_every_non_200_response_halts_whatever_its_body(payload: bytes, status: int) -> None:
+def test_every_non_200_response_halts_whatever_its_body(
+    payload: bytes, status: int, known: bool
+) -> None:
+    """All are charged in full. Only a plain, complete error needs no spend review."""
     provider = Provider(payload=payload, status=status)
     for running in start(provider):
         assert running.post()[0] == status
         (line,) = charges(running.log)
         reservation = line.split("reservation=")[1].split(" ")[0]
         assert f"charged={reservation} " in line  # the whole reservation is kept
-        assert f"reason=provider_status_{status}" in line
+        assert f"reason=provider_{'error' if known else 'status'}_{status} " in line
         assert "halted=true" in line
+        running.gateway.close(1.0)
+        assert (record(running)["uncertain"] is None) is known
+
+
+LIMIT = b'{"type": "error", "error": {"message": "workspace API usage limits"}}'
+
+
+@pytest.mark.parametrize(("path", "body"), [("/v1/messages", BODY),
+                                            ("/v1/messages/count_tokens", None)])  # fmt: skip
+@pytest.mark.parametrize(("status", "limit"), [(400, True), (429, True), (500, False)])
+def test_a_limit_is_named_in_the_record_and_in_every_later_refusal(
+    path: str, body: bytes | None, status: int, limit: bool
+) -> None:
+    """The agent may ask again after the refusal: what it is told then must not
+    look like an outage (#205)."""
+    for running in start(Provider(payload=LIMIT, status=status)):
+        assert running.post(path, body=body or COUNT)[0] == status
+        message = json.loads(running.post()[2])["error"]["message"]
+        assert ("usage limit" in message) is limit
+        running.gateway.close(1.0)
+        assert ("_usage_limit" in running.log.getvalue()) is limit
+        assert record(running)["uncertain"] is None
+
+
+def test_nothing_more_is_forwarded_after_a_provider_error() -> None:
+    provider = Provider(payload=b'{"type": "error"}', status=529)
+    for running in start(provider):
+        assert running.post()[0] == 529
         for _ in range(2):
             code, _, data = running.post()
             assert (code, json.loads(data)["error"]["type"]) == (429, "budget_exceeded")
         assert len(provider.seen) == 1  # nothing more reached the provider
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        b"",  # closed without an answer
+        b"HTTP/1.1 529 Overloaded\r\ncontent-length: 50\r\n\r\n{",  # cut off
+        b"HTTP/1.1 529 Overloaded\r\ntransfer-encoding: chunked\r\n\r\n5\r\n{",
+        b"HTTP/1.1 529 Overloaded\r\n\r\n{}",  # no length: its end cannot be known
+    ],
+)
+def test_a_connection_lost_after_the_request_was_sent_is_uncertain(answer: bytes) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as server:
+
+        def serve() -> None:
+            connection, _ = server.accept()
+            with connection:
+                seen = b""
+                while b"\r\n\r\n" not in seen or not seen.endswith(BODY[-20:]):
+                    seen += connection.recv(65536)
+                connection.sendall(answer)
+
+        threading.Thread(target=serve, daemon=True).start()
+        config = mg.GatewayConfig(
+            token_sha256=hashlib.sha256(TOKEN.encode()).hexdigest(), key=KEY,
+            upstream=mg.Upstream("http", "127.0.0.1", server.getsockname()[1]),
+            clients=LOOPBACK, policy=POLICY, budget=BUDGET,
+        )  # fmt: skip
+        log = io.StringIO()
+        gateway = mg.Gateway(("127.0.0.1", 0), config, log=log)
+        threading.Thread(target=gateway.serve_forever, daemon=True).start()
+        try:
+            with contextlib.suppress(http.client.HTTPException, OSError):
+                Running(gateway, Provider(), log).post()
+            gateway.close(5.0)
+        finally:
+            gateway.shutdown()
+    spend = mg.parse_spend(log.getvalue().splitlines())
+    assert spend["uncertain"] is not None
+    assert spend["charged"] > 0
+    assert gateway.budget.halted
 
 
 @pytest.mark.parametrize(
@@ -713,7 +792,7 @@ def test_an_unreachable_provider_on_counting_halts_without_a_charge() -> None:
         assert client.post("/v1/messages/count_tokens", body=COUNT)[0] == 502
         assert charges(log) == []
         assert gateway.budget.spent() == 0
-        assert "reason=provider_unreachable" in halts(log)[0]
+        assert "reason=provider_not_connected" in halts(log)[0]
         code, _, data = client.post()
         assert (code, json.loads(data)["error"]["type"]) == (429, "budget_exceeded")
     finally:
@@ -795,6 +874,20 @@ R = "ilmar-gateway READY"
 A = "ADMIT ticket=1 reservation=500"
 C = ("CHARGE ticket=1 charged=100 reservation=500 overrun=0 reason=reported "
      "spent=100 halted=false")  # fmt: skip
+PROVIDER_ERROR = ("CHARGE ticket=1 charged=500 reservation=500 overrun=0 reason=provider_error_529 "
+         "spent=500 halted=true")  # fmt: skip
+NOT_CONNECTED = ("CHARGE ticket=1 charged=0 reservation=500 overrun=0 "
+                 "reason=provider_not_connected spent=0 halted=true")  # fmt: skip
+
+
+@pytest.mark.parametrize("reason", ["provider_error_200", "provider_error_400_usage",
+                                    "provider_error_5290",
+                                    "provider_status_529", "provider_unreachable",
+                                    "gateway_error", "provider_error_529x"])  # fmt: skip
+def test_any_other_failure_is_uncertain(reason: str) -> None:
+    line = PROVIDER_ERROR.replace("provider_error_529", reason)
+    assert mg.parse_spend([R, A, line])["uncertain"] is not None
+    assert mg.parse_spend([R, A, PROVIDER_ERROR])["uncertain"] is None
 
 
 @pytest.mark.parametrize(
@@ -816,6 +909,11 @@ C = ("CHARGE ticket=1 charged=100 reservation=500 overrun=0 reason=reported "
         [R, A, C.replace("overrun=0", "overrun=5")],  # an overrun that is not there
         [R, "ADMIT ticket=1 reservation=50", C.replace("reservation=500", "reservation=50")
          .replace("overrun=0", "overrun=0")],  # charged 100 over 50: overrun must be 50
+        # A provider error is the whole reservation, no connection is nothing, both halt.
+        [R, A, PROVIDER_ERROR.replace("charged=500", "charged=100")],
+        [R, A, PROVIDER_ERROR.replace("halted=true", "halted=false")],
+        [R, A, PROVIDER_ERROR.replace("error_529", "not_connected")],
+        [R, A, NOT_CONNECTED.replace("halted=true", "halted=false")],
     ],
 )  # fmt: skip
 def test_an_inconsistent_record_is_not_trusted(lines: list[str]) -> None:

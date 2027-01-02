@@ -33,6 +33,7 @@ from ilmar.adapters.git.runner import HardenedGit
 from ilmar.adapters.git.trees import (
     Identity,
     commit_tree,
+    drop_ignored,
     materialise,
     read_workspace,
     tree_entries,
@@ -65,6 +66,7 @@ DEFAULT_IDENTITY = Identity("Ilmar", "ilmar@users.noreply.github.com")
 _SLUG = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _BRANCH = re.compile(r"^(?!-)(?!.*\.\.)(?!.*//)(?!.*@\{)[A-Za-z0-9._/-]+(?<![./])(?<!\.lock)$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
+_ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
 _PASSED = {"success", "neutral", "skipped"}
 
@@ -161,7 +163,7 @@ class GitHubSourceControl:
             self._fetch_all(git, url)
             if not git.has_commit(base_revision):
                 raise ProviderError(f"unknown base revision {base_revision[:12]}")
-        entries = read_workspace(workspace)
+        entries = drop_ignored(git, read_workspace(workspace), base_revision)
         timestamp = int(git.run("show", "-s", "--format=%ct", base_revision).text().strip())
         revision = commit_tree(
             git,
@@ -243,15 +245,32 @@ class GitHubSourceControl:
             raise LeaseConflictError(
                 f"{branch} is at {_short(current)}, expected {_short(expected_head)}"
             )
-        if current is not None:
-            fetched = self._fetch_branch(git, url, branch)
-            if fetched != current:
-                raise LeaseConflictError(f"{branch} moved while publishing")
-            ancestor = git.run("merge-base", "--is-ancestor", current, revision, check=False)
-            if ancestor.returncode != 0:
-                raise NonFastForwardError(f"{revision[:12]} does not descend from {branch}")
+        self._check_can_advance(git, url, branch, current, revision)
         self._refuse_ci_changes(git, url, revision, current)
+        self._push_revision(repository, git, url, branch, current, revision)
 
+    def _check_can_advance(
+        self, git: HardenedGit, url: str, branch: str, current: str | None, revision: str
+    ) -> None:
+        """Fetch the branch again and refuse a move or a non-fast-forward update."""
+        if current is None:
+            return
+        fetched = self._fetch_branch(git, url, branch)
+        if fetched != current:
+            raise LeaseConflictError(f"{branch} moved while publishing")
+        ancestor = git.run("merge-base", "--is-ancestor", current, revision, check=False)
+        if ancestor.returncode != 0:
+            raise NonFastForwardError(f"{revision[:12]} does not descend from {branch}")
+
+    def _push_revision(
+        self,
+        repository: RepositoryRef,
+        git: HardenedGit,
+        url: str,
+        branch: str,
+        current: str | None,
+        revision: str,
+    ) -> None:
         pushed = git.run(
             "push", "--porcelain", "--no-verify", "--no-recurse-submodules", url,
             f"{revision}:refs/heads/{branch}",
@@ -270,7 +289,8 @@ class GitHubSourceControl:
         slug = self._slug(spec.repository)
         owner = slug.split("/")[0]
         source, target = _branch(spec.source_branch), _branch(spec.target_branch)
-        body = f"{spec.description}\n\n---\nTask: `{spec.task.key}`\n\n{MARKER}\n"
+        closes = self._closes(spec, slug)
+        body = f"{spec.description}\n\n---\nTask: `{spec.task.key}`\n{closes}\n{MARKER}\n"
         open_pulls = list(
             self._client.paginate(
                 f"/repos/{slug}/pulls",
@@ -363,6 +383,19 @@ class GitHubSourceControl:
         return items, complete
 
     # -- helpers -------------------------------------------------------------------
+
+    def _closes(self, spec: ChangeRequestSpec, slug: str) -> str:
+        """``Closes #<n>`` and a line break when the task is an issue of ``slug``, else ``""``.
+
+        GitHub closes that issue when the pull request is merged. A task of
+        another provider or another repository gets no such line.
+        """
+        if spec.task.provider != self._name:
+            return ""
+        repository, _, number = spec.task.key.rpartition("#")
+        if repository.casefold() != slug.casefold() or not _ISSUE_NUMBER.fullmatch(number):
+            return ""
+        return f"Closes #{number}\n"
 
     def _slug(self, repository: RepositoryRef) -> str:
         if repository.provider != self._name or not _SLUG.match(repository.slug):

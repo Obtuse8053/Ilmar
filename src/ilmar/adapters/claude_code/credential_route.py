@@ -147,7 +147,7 @@ class ProbeReport:
     nonempty: tuple[str, ...] = ()
 
 
-def parse_probe(stdout: str) -> ProbeReport | None:
+def parse_probe(stdout: str) -> ProbeReport | None:  # noqa: C901 - older than the size limit
     """``None`` unless every step of the probe finished and reported."""
     variables: set[str] = set()
     files: list[str] = []

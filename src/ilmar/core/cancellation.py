@@ -77,7 +77,7 @@ class Cancellations:
         layout: WorkspaceLayout,
         uid: int | None = None,
         new_token: Callable[[], str] = inbox_fs.new_token,
-        window: Callable[[str], None] = lambda name: None,
+        window: Callable[[str], None] = lambda _name: None,
     ) -> None:
         self._store = store
         self._journal = journal

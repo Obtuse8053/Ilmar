@@ -1,0 +1,6 @@
+{
+  "prices": {
+    "claude-opus-5-5": {"input": 4000000, "output": 20000000, "cache_write_5m": 5000000, "cache_write_1h": 8000000, "cache_read": 200000}
+  },
+  "allowed_betas": ["claude-code-20250219", "context-management-2025-06-27", "effort-2025-11-24", "interleaved-thinking-2025-05-14", "mid-conversation-tool-changes-2026-07-01", "per-turn-control-2026-07-01", "thinking-display-updates-2026-08-18", "thinking-token-count-2026-05-13"]
+}

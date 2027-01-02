@@ -986,7 +986,7 @@ class Died(BaseException):
 
 @pytest.mark.parametrize("point", ["intent", "effect", "after-effect", "outcome"])
 @pytest.mark.parametrize("second", [False, True])
-def test_an_orphan_release_survives_crashes_and_never_touches_a_newer_claim(
+def test_an_orphan_release_survives_crashes_and_never_touches_a_newer_claim(  # noqa: C901, PLR0915 - older than the size limit
     tmp_path: Path, point: str, second: bool, sqlite: Callable[[Path], SQLiteExecutionStore]
 ) -> None:
     db = tmp_path / "executions.sqlite3"
@@ -1096,7 +1096,7 @@ ORPHAN_CHANGES: dict[str, Callable[[Setup], object]] = {
     "human": lambda s: setattr(s.tasks.tracked(REF), "human", True),
     "edit-token": lambda s: _edit(s, "token", "t" + "d" * 31),
     "edit-instance": lambda s: _edit(s, "instance", "someone-else"),
-    "delete": lambda s: drop_own_claim(s),
+    "delete": drop_own_claim,
     "forged-copy": lambda s: s.tasks.forge(REF, token=s.tasks.own_claims(REF)[0].token
                                            if s.tasks.own_claims(REF) else None),
     "close": lambda s: setattr(s.tasks.tracked(REF), "open", False),
@@ -1106,7 +1106,7 @@ ORPHAN_CHANGES: dict[str, Callable[[Setup], object]] = {
 
 @pytest.mark.parametrize("window", ORPHAN_WINDOWS)
 @pytest.mark.parametrize("change_", sorted(ORPHAN_CHANGES))
-def test_an_orphan_release_acts_only_on_the_observed_object_in_every_window(
+def test_an_orphan_release_acts_only_on_the_observed_object_in_every_window(  # noqa: C901 - older than the size limit
     setup: Setup, window: str, change_: str
 ) -> None:
     """ADR-0026 §5, the mandatory adversarial test at the coordinator: a concurrent

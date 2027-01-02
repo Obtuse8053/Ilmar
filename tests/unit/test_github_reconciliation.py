@@ -342,7 +342,7 @@ EDITS = {"edit-token", "edit-marker", "edit-instance"}
 
 @pytest.mark.parametrize("window", range(len(WINDOWS)))
 @pytest.mark.parametrize("adversary", sorted(ADVERSARIES))
-def test_an_orphan_release_deletes_only_the_observed_object(
+def test_an_orphan_release_deletes_only_the_observed_object(  # noqa: C901 - older than the size limit
     api: FakeGitHub, window: int, adversary: str
 ) -> None:
     claim = held(api)
@@ -493,7 +493,7 @@ def _transfer(api: FakeGitHub) -> None:
     ["get", "claim", "release", "standing", "held_claims", "stray_labels", "clear_label",
      "release_claim", "restore_label"],
 )  # fmt: skip
-def test_no_read_follows_a_transfer(api: FakeGitHub, call: str) -> None:
+def test_no_read_follows_a_transfer(api: FakeGitHub, call: str) -> None:  # noqa: C901 - older than the size limit
     """ADR-0027 §3: the fake fails the test if any request follows the redirect."""
     claim = held(api)
     _transfer(api)
