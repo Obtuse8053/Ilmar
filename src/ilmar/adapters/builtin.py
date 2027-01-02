@@ -344,7 +344,7 @@ def _read_gateway_policy(path: Path, options: Options) -> str:
 # -- Claude Code -------------------------------------------------------------------------
 
 
-def claude_code_runner(options: Options, context: BuildContext) -> Plan:  # noqa: ARG001 - every factory takes it
+def claude_code_runner(options: Options, _context: BuildContext) -> Plan:
     from ilmar.adapters.claude_code.credential_route import SEALED_PATHS
     from ilmar.adapters.claude_code.runner import ClaudeCodeRunner, ClaudeCodeSettings
 
@@ -403,7 +403,7 @@ def sqlite_store(options: Options, context: BuildContext) -> Plan:
     if resolved == workspaces or resolved.is_relative_to(workspaces):
         raise options.error("path", "must not be under the workspaces directory agents write to")
 
-    def create(secrets: Secrets) -> SQLiteExecutionStore:  # noqa: ARG001 - every step takes them
+    def create(_secrets: Secrets) -> SQLiteExecutionStore:
         resolved.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         return SQLiteExecutionStore(resolved)
 

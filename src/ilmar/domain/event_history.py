@@ -12,8 +12,9 @@ which is which (ADR-0022).
 from __future__ import annotations
 
 import enum
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TypeVar
 
 from ilmar.domain.events import CorruptEventError, Event, EventType, resource_ref
 from ilmar.domain.execution import Execution
@@ -130,7 +131,7 @@ _BLOCK_ORDER = (
 )
 
 
-def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:  # noqa: C901 - older than the size limit
+def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:
     """The marker's counts are exact, and the baseline is one block right after it.
 
     ``events.coverage_started`` at seq 1 states how many executions,
@@ -144,21 +145,11 @@ def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:  # noqa
     if marker is None:
         return
     counts = {name: int(marker.data[name]) for name, _ in _BLOCK_ORDER}
-    found = {name: sum(1 for e in events if e.type is kind) for name, kind in _BLOCK_ORDER}
-    for name, kind in _BLOCK_ORDER:
-        if found[name] != counts[name]:
-            fold.fail("baseline-count-mismatch", "store",
-                      f"the marker baselines {counts[name]} {name}, found {found[name]} "
-                      f"{kind.value} events")  # fmt: skip
+    _check_baseline_counts(fold, events, counts)
     expected = [kind for name, kind in _BLOCK_ORDER for _ in range(counts[name])]
     after_marker = [e for e in events if e.seq is not None and e.seq > (marker.seq or 1)]
     block = after_marker[: len(expected)]
-    for position, (event, kind) in enumerate(zip(block, expected, strict=False)):
-        if event.type is not kind:
-            fold.fail("baseline-out-of-order", "store",
-                      f"seq {event.seq}: {event.type.value} where baseline {position + 1} of "
-                      f"{len(expected)} ({kind.value}) belongs")  # fmt: skip
-            break
+    _check_baseline_order(fold, block, expected)
     if len(block) < len(expected):
         fold.fail(
             "baseline-count-mismatch",
@@ -169,6 +160,28 @@ def _check_baseline_block(fold: _Fold, events: Sequence[Event]) -> None:  # noqa
         if event.type in _BASELINES:
             fold.fail("baseline-outside-block", "store",
                       f"seq {event.seq}: {event.type.value} after the baseline block")  # fmt: skip
+
+
+def _check_baseline_counts(fold: _Fold, events: Sequence[Event], counts: Mapping[str, int]) -> None:
+    """Each kind of baseline event occurs exactly as often as the marker states."""
+    found = {name: sum(1 for e in events if e.type is kind) for name, kind in _BLOCK_ORDER}
+    for name, kind in _BLOCK_ORDER:
+        if found[name] != counts[name]:
+            fold.fail("baseline-count-mismatch", "store",
+                      f"the marker baselines {counts[name]} {name}, found {found[name]} "
+                      f"{kind.value} events")  # fmt: skip
+
+
+def _check_baseline_order(
+    fold: _Fold, block: Sequence[Event], expected: Sequence[EventType]
+) -> None:
+    """The events at the start of the block are the baseline, in the stated order."""
+    for position, (event, kind) in enumerate(zip(block, expected, strict=False)):
+        if event.type is not kind:
+            fold.fail("baseline-out-of-order", "store",
+                      f"seq {event.seq}: {event.type.value} where baseline {position + 1} of "
+                      f"{len(expected)} ({kind.value}) belongs")  # fmt: skip
+            break
 
 
 def _fold(events: Iterable[Event]) -> tuple[_Fold, bool]:
@@ -194,58 +207,69 @@ def _fold(events: Iterable[Event]) -> tuple[_Fold, bool]:
     return fold, marker_seen
 
 
-def _apply(fold: _Fold, event: Event) -> None:  # noqa: C901 - older than the size limit
-    data = event.data
+def _apply(fold: _Fold, event: Event) -> None:
     if event.type in (EventType.EXECUTION_CREATED, EventType.EXECUTION_BASELINE):
-        subject = f"execution:{event.execution}"
-        if event.execution in fold.executions:
-            fold.fail("baseline-after-covered" if event.type in _BASELINES else "created-twice",
-                      subject, f"seq {event.seq}")  # fmt: skip
-            return
-        baselined = event.type is EventType.EXECUTION_BASELINE
-        fold.executions[str(event.execution)] = _Execution(
-            state=str(data["state"]), version=int(data["version"]), attempt=event.attempt,
-            baselined=baselined,
-            transitions_before=int(data.get("transitions_before", 0)),
-            evidence_before=int(data.get("evidence_before", 0)),
-            transitions_seen=0 if baselined else 1,  # the creation row
-        )  # fmt: skip
-        return
-    if event.type is EventType.EXECUTION_TRANSITIONED:
-        state = fold.executions.get(str(event.execution))
-        subject = f"execution:{event.execution}"
-        if state is None:
-            fold.fail("event-before-creation", subject, f"seq {event.seq}")
-            return
-        if data["from"] != state.state or data["version"] != state.version + 1:
-            fold.fail("fold-mismatch", subject,
-                      f"seq {event.seq}: {data['from']}@v{data['version']} after "
-                      f"{state.state}@v{state.version}")  # fmt: skip
-        state.state, state.version = str(data["to"]), int(data["version"])
-        state.attempt = event.attempt
-        state.transitions_seen += 1
-        return
-    if event.type is EventType.EVIDENCE_RECORDED:
-        state = fold.executions.get(str(event.execution))
-        if state is None:
-            fold.fail("event-before-creation", f"execution:{event.execution}", f"seq {event.seq}")
-            return
-        state.evidence_seen += 1
-        return
-    if event.type in (EventType.EXECUTION_CANCEL_REQUESTED, EventType.EXECUTION_CLAIM_LOST):
-        # Changes no row (ADR-0025), but must be about an execution the log knows.
-        if str(event.execution) not in fold.executions:
-            fold.fail("event-before-creation", f"execution:{event.execution}", f"seq {event.seq}")
-        return
-    if event.type in _OPERATION_CHANGES or event.type is EventType.OPERATION_BASELINE:
+        _apply_execution_start(fold, event)
+    elif event.type is EventType.EXECUTION_TRANSITIONED:
+        _apply_transition(fold, event)
+    elif event.type is EventType.EVIDENCE_RECORDED:
+        _apply_evidence(fold, event)
+    elif event.type in (EventType.EXECUTION_CANCEL_REQUESTED, EventType.EXECUTION_CLAIM_LOST):
+        _check_execution_known(fold, event)
+    elif event.type in _OPERATION_CHANGES or event.type is EventType.OPERATION_BASELINE:
         _apply_row(fold, fold.operations, f"operation:{event.operation}", str(event.operation),
                    event)  # fmt: skip
-        return
-    if event.type in _RESOURCE_CHANGES or event.type is EventType.RESOURCE_BASELINE:
-        ref = str(data["ref"])
+    elif event.type in _RESOURCE_CHANGES or event.type is EventType.RESOURCE_BASELINE:
+        ref = str(event.data["ref"])
         _apply_row(fold, fold.resources, f"resource:{ref}", ref, event)
-        return
     # ownership and other execution-independent events change no row.
+
+
+def _apply_execution_start(fold: _Fold, event: Event) -> None:
+    data = event.data
+    subject = f"execution:{event.execution}"
+    if event.execution in fold.executions:
+        fold.fail("baseline-after-covered" if event.type in _BASELINES else "created-twice",
+                  subject, f"seq {event.seq}")  # fmt: skip
+        return
+    baselined = event.type is EventType.EXECUTION_BASELINE
+    fold.executions[str(event.execution)] = _Execution(
+        state=str(data["state"]), version=int(data["version"]), attempt=event.attempt,
+        baselined=baselined,
+        transitions_before=int(data.get("transitions_before", 0)),
+        evidence_before=int(data.get("evidence_before", 0)),
+        transitions_seen=0 if baselined else 1,  # the creation row
+    )  # fmt: skip
+
+
+def _apply_transition(fold: _Fold, event: Event) -> None:
+    data = event.data
+    state = fold.executions.get(str(event.execution))
+    subject = f"execution:{event.execution}"
+    if state is None:
+        fold.fail("event-before-creation", subject, f"seq {event.seq}")
+        return
+    if data["from"] != state.state or data["version"] != state.version + 1:
+        fold.fail("fold-mismatch", subject,
+                  f"seq {event.seq}: {data['from']}@v{data['version']} after "
+                  f"{state.state}@v{state.version}")  # fmt: skip
+    state.state, state.version = str(data["to"]), int(data["version"])
+    state.attempt = event.attempt
+    state.transitions_seen += 1
+
+
+def _apply_evidence(fold: _Fold, event: Event) -> None:
+    state = fold.executions.get(str(event.execution))
+    if state is None:
+        fold.fail("event-before-creation", f"execution:{event.execution}", f"seq {event.seq}")
+        return
+    state.evidence_seen += 1
+
+
+def _check_execution_known(fold: _Fold, event: Event) -> None:
+    # Changes no row (ADR-0025), but must be about an execution the log knows.
+    if str(event.execution) not in fold.executions:
+        fold.fail("event-before-creation", f"execution:{event.execution}", f"seq {event.seq}")
 
 
 def _apply_row(fold: _Fold, rows: dict[str, _Row], subject: str, key: str, event: Event) -> None:
@@ -307,7 +331,7 @@ def verify(events: Iterable[Event], stored: StoredState) -> Report:
     return _verify(materialised, stored)
 
 
-def _verify(materialised: Sequence[Event], stored: StoredState) -> Report:  # noqa: C901 - older than the size limit
+def _verify(materialised: Sequence[Event], stored: StoredState) -> Report:
     fold, marker_seen = _fold(materialised)
     if not marker_seen:
         fold.fail("no-coverage-marker", "store", "events exist without events.coverage_started")
@@ -315,66 +339,86 @@ def _verify(materialised: Sequence[Event], stored: StoredState) -> Report:  # no
 
     stored_executions = {e.id: e for e in stored.executions}
     for execution in stored.executions:
-        subject = f"execution:{execution.id}"
         folded = fold.executions.get(execution.id)
         if folded is None:
-            fold.fail("no-coverage-event", subject, "neither created nor baselined")
-            continue
-        if (folded.state, folded.version) != (execution.state.value, execution.version):
-            fold.fail("fold-mismatch", subject,
-                      f"events give {folded.state}@v{folded.version}, stored "
-                      f"{execution.state.value}@v{execution.version}")  # fmt: skip
-        if folded.attempt is not None and folded.attempt != execution.attempt:
             fold.fail(
-                "fold-mismatch",
-                subject,
-                f"events give attempt {folded.attempt}, stored {execution.attempt}",
+                "no-coverage-event", f"execution:{execution.id}", "neither created nor baselined"
             )
-        expected_transitions = folded.transitions_before + folded.transitions_seen
-        if stored.transitions.get(execution.id, 0) != expected_transitions:
-            fold.fail("count-mismatch", subject,
-                      f"{stored.transitions.get(execution.id, 0)} transitions stored, "
-                      f"{expected_transitions} accounted for")  # fmt: skip
-        expected_evidence = folded.evidence_before + folded.evidence_seen
-        if stored.evidence.get(execution.id, 0) != expected_evidence:
-            fold.fail("count-mismatch", subject,
-                      f"{stored.evidence.get(execution.id, 0)} evidence records stored, "
-                      f"{expected_evidence} accounted for")  # fmt: skip
-        if folded.baselined and (folded.transitions_before or folded.evidence_before):
-            findings.append(Finding(
-                FindingClass.HISTORICAL, "before-coverage", subject,
-                f"{folded.transitions_before} transitions and {folded.evidence_before} "
-                "evidence records before coverage",
-            ))  # fmt: skip
+            continue
+        _compare_execution(fold, stored, execution, folded)
     for execution_id in fold.executions.keys() - stored_executions.keys():
         fold.fail("orphan-event", f"execution:{execution_id}", "no such execution is stored")
 
-    for rows, items, name, key_of in (
-        (fold.operations, stored.operations, "operation", lambda o: o.key),
-        (fold.resources, stored.resources, "resource", lambda r: resource_ref(r.key)),
-    ):
-        seen = set()
-        for item in items:
-            key = key_of(item)
-            seen.add(key)
-            subject = f"{name}:{key}"
-            folded_row = rows.get(key)
-            if folded_row is None:
-                fold.fail("no-coverage-event", subject, "neither created nor baselined")
-                continue
-            if (folded_row.status, folded_row.version) != (item.status.value, item.version):
-                fold.fail("fold-mismatch", subject,
-                          f"events give {folded_row.status}@v{folded_row.version}, stored "
-                          f"{item.status.value}@v{item.version}")  # fmt: skip
-            if folded_row.baselined:
-                findings.append(
-                    Finding(
-                        FindingClass.HISTORICAL,
-                        "before-coverage",
-                        subject,
-                        "its creation and earlier changes predate coverage",
-                    )
-                )
-        for key in rows.keys() - seen:
-            fold.fail("orphan-event", f"{name}:{key}", f"no such {name} is stored")
+    _compare_rows(fold, fold.operations, stored.operations, "operation", lambda o: o.key)
+    _compare_rows(fold, fold.resources, stored.resources, "resource", lambda r: resource_ref(r.key))
     return Report(covered=True, findings=tuple(findings))
+
+
+def _compare_execution(
+    fold: _Fold, stored: StoredState, execution: Execution, folded: _Execution
+) -> None:
+    """Compare one stored execution with the state its events fold to."""
+    subject = f"execution:{execution.id}"
+    if (folded.state, folded.version) != (execution.state.value, execution.version):
+        fold.fail("fold-mismatch", subject,
+                  f"events give {folded.state}@v{folded.version}, stored "
+                  f"{execution.state.value}@v{execution.version}")  # fmt: skip
+    if folded.attempt is not None and folded.attempt != execution.attempt:
+        fold.fail(
+            "fold-mismatch",
+            subject,
+            f"events give attempt {folded.attempt}, stored {execution.attempt}",
+        )
+    expected_transitions = folded.transitions_before + folded.transitions_seen
+    if stored.transitions.get(execution.id, 0) != expected_transitions:
+        fold.fail("count-mismatch", subject,
+                  f"{stored.transitions.get(execution.id, 0)} transitions stored, "
+                  f"{expected_transitions} accounted for")  # fmt: skip
+    expected_evidence = folded.evidence_before + folded.evidence_seen
+    if stored.evidence.get(execution.id, 0) != expected_evidence:
+        fold.fail("count-mismatch", subject,
+                  f"{stored.evidence.get(execution.id, 0)} evidence records stored, "
+                  f"{expected_evidence} accounted for")  # fmt: skip
+    if folded.baselined and (folded.transitions_before or folded.evidence_before):
+        fold.findings.append(Finding(
+            FindingClass.HISTORICAL, "before-coverage", subject,
+            f"{folded.transitions_before} transitions and {folded.evidence_before} "
+            "evidence records before coverage",
+        ))  # fmt: skip
+
+
+_Stored = TypeVar("_Stored", Operation, Resource)
+
+
+def _compare_rows(
+    fold: _Fold,
+    rows: dict[str, _Row],
+    items: Sequence[_Stored],
+    name: str,
+    key_of: Callable[[_Stored], str],
+) -> None:
+    """Compare the stored rows of one kind with their folded rows, then find orphans."""
+    seen: set[str] = set()
+    for item in items:
+        key = key_of(item)
+        seen.add(key)
+        subject = f"{name}:{key}"
+        folded_row = rows.get(key)
+        if folded_row is None:
+            fold.fail("no-coverage-event", subject, "neither created nor baselined")
+            continue
+        if (folded_row.status, folded_row.version) != (item.status.value, item.version):
+            fold.fail("fold-mismatch", subject,
+                      f"events give {folded_row.status}@v{folded_row.version}, stored "
+                      f"{item.status.value}@v{item.version}")  # fmt: skip
+        if folded_row.baselined:
+            fold.findings.append(
+                Finding(
+                    FindingClass.HISTORICAL,
+                    "before-coverage",
+                    subject,
+                    "its creation and earlier changes predate coverage",
+                )
+            )
+    for key in rows.keys() - seen:
+        fold.fail("orphan-event", f"{name}:{key}", f"no such {name} is stored")

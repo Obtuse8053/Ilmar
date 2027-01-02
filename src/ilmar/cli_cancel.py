@@ -24,10 +24,10 @@ import argparse
 import os
 import sqlite3
 import sys
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Protocol, TextIO, runtime_checkable
+from typing import TextIO
 
 from ilmar.adapters.registry import event_reader
 from ilmar.config import load_config
@@ -35,28 +35,8 @@ from ilmar.core import cancel_inbox
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.domain.errors import ConfigError, FencingError
 from ilmar.domain.events import Event, EventType
-from ilmar.domain.execution import Execution
 
 OK, CONFIGURATION = 0, 3
-
-
-@runtime_checkable
-class CancelReader(Protocol):
-    """A store opened read-only; it never migrates and never writes."""
-
-    def get(self, execution_id: str) -> Execution | None: ...
-
-    def events(
-        self,
-        *,
-        after_seq: int = 0,
-        limit: int | None = None,
-        execution_id: str | None = None,
-        types: Collection[EventType] | None = None,
-        instance_scoped: bool = False,
-    ) -> Sequence[Event]: ...
-
-    def close(self) -> None: ...
 
 
 def add_parser(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
@@ -97,9 +77,6 @@ def run(
         opened = open_store()
     except (sqlite3.Error, RuntimeError, OSError, FencingError) as error:
         print(f"error: cannot read the execution store: {error}", file=err)
-        return CONFIGURATION
-    if not isinstance(opened, CancelReader):  # pragma: no cover - every reader is one
-        print("error: the execution store cannot be read here", file=err)
         return CONFIGURATION
     try:
         execution = opened.get(execution_id)

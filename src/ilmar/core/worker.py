@@ -175,24 +175,24 @@ OUTAGE_LIMIT = 2
 (#193): fewer than an execution's default attempts, so an outage does not use them up."""
 
 
-class _Deterministic(Exception):  # noqa: N818 - internal control flow, never escapes
+class _DeterministicError(Exception):  # internal control flow, never escapes
     def __init__(self, reason: str, *, code: str) -> None:
         super().__init__(reason)
         self.reason = reason
         self.code = code
 
 
-class _Cancelled(Exception):  # noqa: N818 - internal control flow, never escapes
+class _CancelledError(Exception):  # internal control flow, never escapes
     """A cancellation is accepted for this execution: end it at this safe point."""
 
 
-class _Blocked(Exception):  # noqa: N818 - internal control flow, never escapes
+class _BlockedError(Exception):  # internal control flow, never escapes
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
 
 
-class _Waiting(Exception):  # noqa: N818 - internal control flow, never escapes
+class _WaitingError(Exception):  # internal control flow, never escapes
     """The execution waits to retry and is not due yet: end this run, change nothing."""
 
     def __init__(self, reason: str) -> None:
@@ -202,10 +202,10 @@ class _Waiting(Exception):  # noqa: N818 - internal control flow, never escapes
 
 _DRIVE_ERRORS = (
     TransientError,
-    _Deterministic,
+    _DeterministicError,
     DeterministicError,
-    _Blocked,
-    _Waiting,
+    _BlockedError,
+    _WaitingError,
     ClockBehindError,
     BudgetExhaustedError,
     SuspendedError,
@@ -441,7 +441,7 @@ class _Run:
 
     def require_task(self) -> Task:
         if self.task is None:
-            raise _Blocked("the task no longer exists on the tracker")
+            raise _BlockedError("the task no longer exists on the tracker")
         return self.task
 
     def move(
@@ -463,7 +463,7 @@ class _Run:
         if target is S.PROVISIONING and self.w.kill_switch():
             self.suspend_for_kill_switch()  # ADR-0029 §4: before each container start
         if target is S.PROVISIONING and self.w.process_stop.is_set():
-            raise _Waiting("Ilmar is stopping")  # nothing written
+            raise _WaitingError("Ilmar is stopping")  # nothing written
         # Starting an attempt admits new work: its time is the clock's own, never
         # raised to the execution's last update, so the store can refuse it if the
         # clock stepped back (ADR-0028 §3). Every other move keeps time monotonic.
@@ -735,11 +735,11 @@ class _Run:
         so the first one that names the error decides."""
         if isinstance(error, TransientError):
             return self.retry_or_fail(str(error), code=error.code)
-        if isinstance(error, (_Deterministic, DeterministicError)):
+        if isinstance(error, (_DeterministicError, DeterministicError)):
             return self.fail(str(error), code=error.code)
-        if isinstance(error, _Blocked):
+        if isinstance(error, _BlockedError):
             return WorkerResult(self.id, Outcome.BLOCKED, error.reason)
-        if isinstance(error, _Waiting):
+        if isinstance(error, _WaitingError):
             return WorkerResult(self.id, Outcome.WAITING, error.reason)
         return self._after_later_error(error)
 
@@ -778,7 +778,7 @@ class _Run:
             else:
                 self.cancel_point()
             self.step(execution)
-        except _Cancelled:
+        except _CancelledError:
             self.end_cancelled()
         return None
 
@@ -809,7 +809,7 @@ class _Run:
             execution, self.w.clock(), latest_update=self.store.latest_update()
         )
         if reason is not None:
-            raise _Waiting(reason)
+            raise _WaitingError(reason)
 
     # -- QUEUED ---------------------------------------------------------------------
 
@@ -848,7 +848,7 @@ class _Run:
                     raise _never(f"{kind.value} failed", never)
                 if operation.note == ABANDONED:  # a crash, then another before retrying
                     raise TransientError("provisioning was interrupted", code="interrupted")
-                raise _Deterministic(
+                raise _DeterministicError(
                     f"{kind.value} failed",
                     code="checkout-failed" if kind is K.CHECKOUT_BASE else "unexpected-error",
                 )
@@ -954,15 +954,19 @@ class _Run:
 
     def _raise_for_deterministic_outcome(self, result: AgentResult) -> None:
         if result.outcome is AgentOutcome.BUDGET_USED:
-            raise _Deterministic("the attempt used up its model budget", code="attempt-budget-used")
+            raise _DeterministicError(
+                "the attempt used up its model budget", code="attempt-budget-used"
+            )
         if result.outcome is AgentOutcome.PROVIDER_REFUSED:
             # ADR-0029 §5: spend cap, billing or authentication: never retried.
             # #18 makes this a durable suspension of all new work.
-            raise _Deterministic(
+            raise _DeterministicError(
                 f"the provider refused the agent: {result.summary[:200]}", code="provider-refused"
             )
         if result.outcome is AgentOutcome.FAILED:
-            raise _Deterministic(f"the agent failed: {result.summary[:200]}", code="agent-failed")
+            raise _DeterministicError(
+                f"the agent failed: {result.summary[:200]}", code="agent-failed"
+            )
 
     def _raise_unless_freezable(self, result: AgentResult) -> None:
         self.cancel_point(tracker=True)  # never frozen once a cancellation is accepted
@@ -981,7 +985,7 @@ class _Run:
         if result.outcome is not AgentOutcome.COMPLETED:
             # A cancelled run's output never becomes a candidate (ADR-0025 §2). A
             # stopped run whose request was not recorded fails closed.
-            raise _Deterministic(
+            raise _DeterministicError(
                 f"the agent run ended {result.outcome.value}; nothing is frozen",
                 code="cancel-requested",
             )
@@ -1047,7 +1051,7 @@ class _Run:
             raise LedgerIntegrityError(f"{self.id}: the agent workspace is not the recorded one")
         prior = self.op(execution, K.FREEZE_CANDIDATE)
         if prior is not None and prior.status is ST.FAILED:
-            raise _Deterministic(
+            raise _DeterministicError(
                 "the agent's output could not be frozen safely", code="candidate-rejected"
             )
 
@@ -1089,7 +1093,7 @@ class _Run:
             raise _never("verification failed", never)
         tried = len(runs)
         if tried >= LATE_TRIES:
-            raise _Blocked(
+            raise _BlockedError(
                 f"verification infrastructure failed {LATE_TRIES} times; the frozen candidate "
                 "is kept"
             )
@@ -1177,7 +1181,7 @@ class _Run:
         if evidence.policy_digest != c.verification.digest():
             # The policy changed since this run (for example while Ilmar was down).
             # Evidence only proves what it checked: a human decides (ADR-0022).
-            raise _Blocked(
+            raise _BlockedError(
                 "the verification policy changed since the candidate was verified; "
                 "it is not published on the old evidence"
             )
@@ -1187,7 +1191,7 @@ class _Run:
         hit = touched(candidate.changed_paths, c.verification.safety_controls)
         if hit:
             shown = ", ".join(c.secret_scanner.shown_path(p) for p in hit)
-            raise _Deterministic(
+            raise _DeterministicError(
                 f"{_REJECTIONS[Verdict.REJECTED_PROTECTED_PATH][0]} (safety-controls: {shown})",
                 code="protected-path",
             )
@@ -1198,7 +1202,7 @@ class _Run:
         )
         if found:  # before the first push: neither the branch nor the text leaves
             names = ", ".join(sorted({f.name for f in found}))
-            raise _Deterministic(
+            raise _DeterministicError(
                 f"the change request text contains a configured secret ({names}); "
                 "nothing is published",
                 code="candidate-secret",
@@ -1233,7 +1237,9 @@ class _Run:
             1 for o in self.ops(self.current(), K.PUBLISH_REVISION) if o.status is ST.FAILED
         )
         if failed >= LATE_TRIES:
-            raise _Blocked(f"the push failed {LATE_TRIES} times; the verified candidate is kept")
+            raise _BlockedError(
+                f"the push failed {LATE_TRIES} times; the verified candidate is kept"
+            )
         try:
             effects.publish(
                 self.current(),
@@ -1251,12 +1257,12 @@ class _Run:
             self.w.components.target.repository, branch
         )  # read only
         if head != candidate.revision:
-            raise _Blocked(
+            raise _BlockedError(
                 f"{branch} moved after the push; a human must decide (never overwritten)"
             )
         upsert = self.op(self.current(), K.UPSERT_CHANGE_REQUEST)
         if upsert is not None and upsert.status is ST.SUCCEEDED:
-            raise _Blocked(
+            raise _BlockedError(
                 f"{branch} moved while the change request was opened; it does not show the "
                 "verified candidate, so the execution is not complete"
             )
@@ -1369,7 +1375,7 @@ class _Run:
         if tracker and not self.cancel_pending():
             self.tracker_point()
         if self.cancel_pending():
-            raise _Cancelled
+            raise _CancelledError
 
     # -- tracker reconciliation (ADR-0026) ------------------------------------------
 
@@ -1714,7 +1720,7 @@ class _Run:
             return
         failed = sum(1 for o in self.ops(execution, K.DELETE_WORKSPACE) if o.status is ST.FAILED)
         if failed >= LATE_TRIES:
-            raise _Blocked("the workspace could not be deleted")
+            raise _BlockedError("the workspace could not be deleted")
         self.w.effects.delete_attempt(
             self.current(), self.lease, step=f"retry-{failed}" if failed else ""
         )
@@ -1749,9 +1755,9 @@ class _Run:
         return correction_text(outputs, c.secret_scanner)
 
 
-def _never(what: str, name: str) -> _Deterministic:
+def _never(what: str, name: str) -> _DeterministicError:
     """A recorded never-transient failure: the execution ends with that class's code."""
-    return _Deterministic(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
+    return _DeterministicError(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
 
 
 def instructions(

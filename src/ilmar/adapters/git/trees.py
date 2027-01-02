@@ -135,7 +135,7 @@ def commit_tree(
             "--quiet",
             "--date-format=raw",
             f"--export-marks={marks}",
-            input=stream,
+            stdin=stream,
         )
         git.run("update-ref", "-d", ref.decode())
         for line in marks.read_text().splitlines():
@@ -226,7 +226,7 @@ def drop_ignored(git: HardenedGit, entries: list[Entry], base_revision: str) -> 
         scan.init_bare()
         result = scan.run(
             f"--work-tree={tree}", "check-ignore", "--no-index", "-z", "--stdin",
-            input=b"".join(b"./" + path + b"\0" for path in candidates), check=False,
+            stdin=b"".join(b"./" + path + b"\0" for path in candidates), check=False,
         )  # fmt: skip
     if result.returncode not in (0, 1):  # 1: nothing is ignored
         raise ProviderError(f"git check-ignore failed: {result.error()}")
@@ -244,7 +244,7 @@ def _read_blobs(git: HardenedGit, oids: list[bytes]) -> dict[bytes, bytes]:
     if not oids:
         return {}
     unique = list(dict.fromkeys(oids))
-    output = git.run("cat-file", "--batch", input=b"\n".join(unique) + b"\n").stdout
+    output = git.run("cat-file", "--batch", stdin=b"\n".join(unique) + b"\n").stdout
     contents: dict[bytes, bytes] = {}
     position = 0
     for oid in unique:

@@ -24,6 +24,7 @@ rebuilt from journal text in #11b. A replay that would need one raises
 
 from __future__ import annotations
 
+import enum
 import hashlib
 import math
 from collections.abc import Callable, Mapping, Sequence
@@ -89,6 +90,16 @@ from ilmar.ports.execution_store import ExecutionStore
 K = OperationKind
 R = ResourceStatus
 Then = Callable[[Mapping[str, str]], Commit]
+
+
+class _PushOutcome(enum.Enum):
+    """What the branch shows after a push failed with a provider error."""
+
+    AT_CANDIDATE = "at-candidate"
+    UNMOVED = "unmoved"
+    ELSEWHERE = "elsewhere"
+
+
 _SUMMARY_LIMIT = 2000
 
 
@@ -1107,7 +1118,7 @@ class Effects:
             )
         return frozen[0]
 
-    def verify(  # noqa: C901 - older than the size limit
+    def verify(
         self,
         execution: Execution,
         lease: ExecutionLease,
@@ -1159,15 +1170,6 @@ class Effects:
                 )
             return result
 
-        def after(result: Mapping[str, str]) -> Commit:
-            now = self._clock()
-            done = tuple(c.moved(R.RELEASED, now=now) for c in containers)  # stopped by the run
-            if result["checkout_identity"]:
-                kept = self._activate(checkout, result["checkout_identity"])
-            else:
-                kept = checkout.moved(R.RELEASED, now=now, note="nothing was checked out")
-            return _merge(Commit(resources=(*done, kept)), then(result))
-
         try:
             self._journal.perform(
                 K.VERIFY,
@@ -1177,48 +1179,82 @@ class Effects:
                 step=f"run-{run}",
                 intent={"candidate_revision": candidate.revision},
                 before=Commit(resources=(*containers, checkout)),
-                after=after,
+                after=lambda result: self._after_run(containers, checkout, result, then),
             )
         except ContainmentError as error:
-            for planned in containers:
-                if planned.name == error.name:
-                    self._quarantine(
-                        execution, lease, planned, "removal could not be confirmed",
-                        code="containment-unconfirmed",
-                    )  # fmt: skip
+            self._quarantine_container(execution, lease, containers, error.name)
             raise
         except NEVER_TRANSIENT:
             raise
         except ProviderError as error:
-            key = operation_key(K.VERIFY, execution.id, execution.attempt, f"run-{run}")
-            left = [c for c in containers if self._c.container_runtime.find(c.name) is not None]
-            if not left:
-                self._journal.reconcile(
-                    key,
-                    OperationStatus.FAILED,
-                    reason="verification did not finish and left no sandbox",
-                    observed="sandbox-absent",
-                    code="transient-provider-error",
-                    changes=Commit(
-                        resources=(
-                            *(
-                                c.moved(
-                                    R.RELEASED, now=self._clock(), note="removed or never created"
-                                )
-                                for c in containers
-                            ),
-                            self._observed_checkout(checkout, run_dir),
-                        )
-                    ),
-                    lease=lease,
-                )
+            if self._settle_without_sandbox(
+                execution, lease, run=run, containers=containers, checkout=checkout, run_dir=run_dir
+            ):
                 raise TransientError(f"verification did not finish: {error}") from error
             raise
         if not records:
             raise LedgerIntegrityError(f"{execution.id}: verification was replayed, not run")
         return records[0]
 
-    def publish(  # noqa: C901 - older than the size limit
+    def _after_run(
+        self,
+        containers: Sequence[Resource],
+        checkout: Resource,
+        result: Mapping[str, str],
+        then: Then,
+    ) -> Commit:
+        now = self._clock()
+        done = tuple(c.moved(R.RELEASED, now=now) for c in containers)  # stopped by the run
+        if result["checkout_identity"]:
+            kept = self._activate(checkout, result["checkout_identity"])
+        else:
+            kept = checkout.moved(R.RELEASED, now=now, note="nothing was checked out")
+        return _merge(Commit(resources=(*done, kept)), then(result))
+
+    def _quarantine_container(
+        self, execution: Execution, lease: ExecutionLease, containers: Sequence[Resource], name: str
+    ) -> None:
+        for planned in containers:
+            if planned.name == name:
+                self._quarantine(
+                    execution, lease, planned, "removal could not be confirmed",
+                    code="containment-unconfirmed",
+                )  # fmt: skip
+
+    def _settle_without_sandbox(
+        self,
+        execution: Execution,
+        lease: ExecutionLease,
+        *,
+        run: int,
+        containers: Sequence[Resource],
+        checkout: Resource,
+        run_dir: Path,
+    ) -> bool:
+        """Settle an unfinished verification if no sandbox is left. Returns whether it did."""
+        left = [c for c in containers if self._c.container_runtime.find(c.name) is not None]
+        if left:
+            return False
+        self._journal.reconcile(
+            operation_key(K.VERIFY, execution.id, execution.attempt, f"run-{run}"),
+            OperationStatus.FAILED,
+            reason="verification did not finish and left no sandbox",
+            observed="sandbox-absent",
+            code="transient-provider-error",
+            changes=Commit(
+                resources=(
+                    *(
+                        c.moved(R.RELEASED, now=self._clock(), note="removed or never created")
+                        for c in containers
+                    ),
+                    self._observed_checkout(checkout, run_dir),
+                )
+            ),
+            lease=lease,
+        )
+        return True
+
+    def publish(
         self,
         execution: Execution,
         lease: ExecutionLease,
@@ -1230,16 +1266,8 @@ class Effects:
         revision = execution.candidate_revision
         if revision is None:
             raise LedgerIntegrityError(f"{execution.id} has no candidate to publish")
-        scm, repository = self._c.source_control, self._c.target.repository
 
-        def effect() -> Mapping[str, str]:
-            scm.publish_revision(
-                repository, revision=revision, branch=branch, expected_head=expected_head
-            )
-            head = scm.branch_head(repository, branch)
-            if head != revision:
-                raise LedgerIntegrityError(f"{branch} is at {head}, not the verified candidate")
-            return {"head": head}
+        effect = self._push_effect(revision=revision, branch=branch, expected_head=expected_head)
 
         key = operation_key(K.PUBLISH_REVISION, execution.id, execution.attempt, step)
         try:
@@ -1257,24 +1285,65 @@ class Effects:
         except NEVER_TRANSIENT:
             raise
         except ProviderError as error:
-            head = scm.branch_head(repository, branch)  # observe
-            if head == revision:
-                self._journal.reconcile(
-                    key,
-                    OperationStatus.SUCCEEDED,
-                    reason="the branch is at the candidate",
-                    observed="branch-at-candidate",
-                    result={"head": revision},
-                    lease=lease,
-                )
+            outcome = self._settle_after_push_error(
+                lease,
+                key=key,
+                branch=branch,
+                revision=revision,
+                expected_head=expected_head,
+            )
+            if outcome is _PushOutcome.AT_CANDIDATE:
                 return
-            if head == expected_head:
-                self._journal.reconcile(
-                    key, OperationStatus.FAILED, reason="the branch did not move",
-                    observed="branch-unmoved", code="transient-provider-error", lease=lease,
-                )  # fmt: skip
+            if outcome is _PushOutcome.UNMOVED:
                 raise TransientError(f"the push did not happen: {error}") from error
             raise  # the branch moved elsewhere: left ambiguous for a human
+
+    def _push_effect(
+        self, *, revision: str, branch: str, expected_head: str | None
+    ) -> Callable[[], Mapping[str, str]]:
+        """The push as the effect that ``perform`` journals and runs."""
+        scm, repository = self._c.source_control, self._c.target.repository
+
+        def effect() -> Mapping[str, str]:
+            scm.publish_revision(
+                repository, revision=revision, branch=branch, expected_head=expected_head
+            )
+            head = scm.branch_head(repository, branch)
+            if head != revision:
+                raise LedgerIntegrityError(f"{branch} is at {head}, not the verified candidate")
+            return {"head": head}
+
+        return effect
+
+    def _settle_after_push_error(
+        self,
+        lease: ExecutionLease,
+        *,
+        key: str,
+        branch: str,
+        revision: str,
+        expected_head: str | None,
+    ) -> _PushOutcome:
+        """Settle a failed push if the branch shows what happened; otherwise leave it."""
+        scm, repository = self._c.source_control, self._c.target.repository
+        head = scm.branch_head(repository, branch)  # observe
+        if head == revision:
+            self._journal.reconcile(
+                key,
+                OperationStatus.SUCCEEDED,
+                reason="the branch is at the candidate",
+                observed="branch-at-candidate",
+                result={"head": revision},
+                lease=lease,
+            )
+            return _PushOutcome.AT_CANDIDATE
+        if head == expected_head:
+            self._journal.reconcile(
+                key, OperationStatus.FAILED, reason="the branch did not move",
+                observed="branch-unmoved", code="transient-provider-error", lease=lease,
+            )  # fmt: skip
+            return _PushOutcome.UNMOVED
+        return _PushOutcome.ELSEWHERE
 
     def upsert_change_request(
         self,

@@ -60,6 +60,7 @@ from ilmar.domain.gates import (
     TRIAL_MAX_EXECUTIONS,
     GateRecorded,
     GateReviewed,
+    GateRevoked,
     TrialAuthorized,
     TrialRevoked,
 )
@@ -734,6 +735,62 @@ def looks_like_a_credential(text: str) -> bool:
 # -- the event -------------------------------------------------------------------------
 
 
+def _allowed_data(
+    kind: EventType, data: Mapping[str, Any] | None, flags: set[str]
+) -> dict[str, Any]:
+    """Keep the entries of ``data`` that the type's allowlist accepts; flag the rest as invalid."""
+    schema = DATA_SCHEMAS[kind]
+    kept: dict[str, Any] = {}
+    for key, value in (data or {}).items():
+        check = schema.get(key)
+        if check is None or not check[0](value):
+            flags.add("invalid")
+            continue
+        kept[key] = value
+    return kept
+
+
+def _check_data_rules(kind: EventType, actor: Actor, kept: Mapping[str, Any]) -> None:
+    """The required entries, and who may send a cancel or a request."""
+    schema = DATA_SCHEMAS[kind]
+    missing = [k for k, (_, required) in schema.items() if required and k not in kept]
+    if missing:
+        raise EventEnvelopeError(f"{kind.value} needs {missing}")
+    if kind is EventType.EXECUTION_CANCEL_REQUESTED:
+        _check_cancel_source(actor, kept)
+    if kind in _REQUESTED_TYPES and "request" in kept and actor.kind is not ActorKind.HUMAN:
+        raise EventEnvelopeError(f"{kind.value} with a request comes from a person")
+
+
+def _keep_data(
+    kind: EventType, actor: Actor, data: Mapping[str, Any] | None, flags: set[str]
+) -> dict[str, Any]:
+    """Step 2 of :meth:`Event.create`: keep the valid part of ``data`` and flag what was dropped."""
+    kept = _allowed_data(kind, data, flags)
+    _check_data_rules(kind, actor, kept)
+    if len(json.dumps(kept, sort_keys=True, separators=(",", ":"))) > MAX_DATA_BYTES:
+        flags.add("truncated")
+        return {}
+    return kept
+
+
+def _redact_credentials(
+    task: str | None, rendered: str | None, kept: dict[str, Any], flags: set[str]
+) -> tuple[str | None, str | None]:
+    """Step 3 of :meth:`Event.create`: replace whatever looks like a credential."""
+    if task is not None and looks_like_a_credential(task):
+        task = REDACTED
+        flags.add("redacted")
+    if rendered is not None and looks_like_a_credential(rendered):
+        rendered = REDACTED
+        flags.add("redacted")
+    for key, value in list(kept.items()):
+        if isinstance(value, str) and looks_like_a_credential(value):
+            kept[key] = REDACTED
+            flags.add("redacted")
+    return task, rendered
+
+
 def _at(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise EventEnvelopeError("at must be timezone-aware")
@@ -762,7 +819,7 @@ class Event:
     flags: frozenset[str] = frozenset()
 
     @classmethod
-    def create(  # noqa: C901 - older than the size limit
+    def create(
         cls,
         kind: EventType,
         *,
@@ -792,32 +849,10 @@ class Event:
         if task is not None and not _TASK.match(task):
             task, flags = None, flags | {"invalid"}
         # 2. ``data`` against the type's allowlist.
-        schema = DATA_SCHEMAS[kind]
-        kept: dict[str, Any] = {}
-        for key, value in (data or {}).items():
-            check = schema.get(key)
-            if check is None or not check[0](value):
-                flags.add("invalid")
-                continue
-            kept[key] = value
-        missing = [k for k, (_, required) in schema.items() if required and k not in kept]
-        if missing:
-            raise EventEnvelopeError(f"{kind.value} needs {missing}")
-        if kind is EventType.EXECUTION_CANCEL_REQUESTED:
-            _check_cancel_source(actor, kept)
-        if kind in _REQUESTED_TYPES and "request" in kept and actor.kind is not ActorKind.HUMAN:
-            raise EventEnvelopeError(f"{kind.value} with a request comes from a person")
-        if len(json.dumps(kept, sort_keys=True, separators=(",", ":"))) > MAX_DATA_BYTES:
-            kept, flags = {}, flags | {"truncated"}
+        kept = _keep_data(kind, actor, data, flags)
         rendered = message.render() if message is not None else None
         # 3. Defence in depth: validation should make a match impossible.
-        if task is not None and looks_like_a_credential(task):
-            task, flags = REDACTED, flags | {"redacted"}
-        if rendered is not None and looks_like_a_credential(rendered):
-            rendered, flags = REDACTED, flags | {"redacted"}
-        for key, value in list(kept.items()):
-            if isinstance(value, str) and looks_like_a_credential(value):
-                kept[key], flags = REDACTED, flags | {"redacted"}
+        task, rendered = _redact_credentials(task, rendered, kept, flags)
         return cls(
             type=kind,
             at=_at(at),
@@ -881,7 +916,7 @@ class Event:
         return json.dumps(self.encode(), sort_keys=True, separators=(",", ":"))
 
     @classmethod
-    def from_json(cls, text: str) -> Event:  # noqa: C901, PLR0915 - older than the size limit
+    def from_json(cls, text: str) -> Event:
         """Read a persisted event back, strictly.
 
         The same guarantees as :meth:`create`, checked rather than applied:
@@ -897,103 +932,20 @@ class Event:
         exported lines may ignore unknown fields (ADR-0024 §8); this reader
         does not, because within one schema version Ilmar writes none.
         """
-
-        def bad(reason: str) -> NoReturn:
-            raise CorruptEventError(reason)
-
-        try:
-            raw = json.loads(text)
-        except ValueError:
-            bad("not JSON")
-        except RecursionError:
-            # json.loads recurses per nesting level; a hostile or damaged
-            # line must be reported, not crash the reader.
-            bad("JSON nested too deeply")
-        if not isinstance(raw, dict):
-            bad("not a JSON object")
-        if unknown := sorted(raw.keys() - _TOP_LEVEL):
-            bad(f"unknown fields {unknown}")
-        if raw.get("schema") != SCHEMA:
-            bad("not an ilmar.event/1 event")
-        try:
-            kind = EventType(raw.get("type"))
-        except ValueError:
-            bad(f"unknown event type {raw.get('type')!r}")
-        flags = set()
-        for flag in _FLAGS:
-            if flag in raw:
-                if raw[flag] is not True:
-                    bad(f"flag {flag} must be true when present")
-                flags.add(flag)
-        actor_raw = raw.get("actor")
-        if not isinstance(actor_raw, dict) or not actor_raw.keys() <= {"kind", "ref"}:
-            bad("actor must be an object with kind and ref only")
-        try:
-            actor = Actor(ActorKind(actor_raw.get("kind")), actor_raw.get("ref"))
-        except ValueError as error:
-            bad(f"actor: {error}")
-        seq, at, instance, epoch = (
-            raw.get("seq"),
-            raw.get("at"),
-            raw.get("instance"),
-            raw.get("epoch"),
-        )
-        if type(seq) is not int or seq < 1:
-            bad("a persisted event has a seq of at least 1")
-        if not isinstance(at, str) or not _AT_FORMAT.match(at):
-            bad("at is not an RFC 3339 UTC time with microseconds")
-        try:
-            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007 - only checked, not kept
-        except ValueError:
-            bad("at is not a valid time")
-        for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
-            if name in raw and not isinstance(raw[name], str):
-                bad(f"{name} must be a string")
-        if not isinstance(instance, str) or type(epoch) is not int:
-            bad("instance and epoch are required")
+        raw = _decode(text)
+        kind, flags = _kind_and_flags(raw)
+        actor = _actor(raw)
+        seq, at, instance, epoch = _envelope_values(raw)
         _check_envelope(kind, instance=instance, epoch=epoch, pass_id=raw.get("pass"),
                         execution=raw.get("execution"), attempt=raw.get("attempt"),
                         operation=raw.get("operation"), run=raw.get("run"),
                         reason=raw.get("reason"), error=CorruptEventError)  # fmt: skip
         if kind in _NEEDS_REASON and "reason" not in raw:
-            bad(f"{kind.value} always records a reason")
-        redactions = 0
-
-        def text_value(name: str, value: str, valid: Callable[[str], bool]) -> None:
-            nonlocal redactions
-            if value == REDACTED:
-                if "redacted" not in flags:
-                    bad(f"{name} is redacted but the event is not flagged")
-                redactions += 1
-            elif not valid(value):
-                bad(f"{name} is not valid")
-            elif looks_like_a_credential(value):
-                bad(f"{name} looks like a credential and was not redacted")
-
-        if "task" in raw:
-            text_value("task", raw["task"], lambda v: _TASK.match(v) is not None)
-        if "message" in raw:
-            text_value("message", raw["message"], is_rendered_message)
-        data = raw.get("data", {})
-        if not isinstance(data, dict) or ("data" in raw and not data):
-            bad("data must be a non-empty object when present")
-        schema = DATA_SCHEMAS[kind]
-        for key, value in data.items():
-            if key not in schema:
-                bad(f"data.{key} is not allowed for {kind.value}")
-            check = schema[key][0]
-            if isinstance(value, str):
-                text_value(f"data.{key}", value, check)
-            elif not check(value):
-                bad(f"data.{key} is not valid")
-        missing = [k for k, (_, required) in schema.items() if required and k not in data]
-        if "truncated" in flags:
-            if data:
-                bad("a truncated event has no data")
-        elif missing:
-            bad(f"{kind.value} needs {missing}")
-        if "redacted" in flags and not redactions:
-            bad("flagged redacted but nothing is redacted")
+            _corrupt(f"{kind.value} always records a reason")
+        redactions = _check_text_fields(raw, flags)
+        data, data_redactions = _check_data(kind, raw, flags)
+        if "redacted" in flags and not redactions + data_redactions:
+            _corrupt("flagged redacted but nothing is redacted")
         event = cls(
             type=kind,
             at=at,
@@ -1013,7 +965,7 @@ class Event:
             flags=frozenset(flags),
         )
         if event.to_json() != text:
-            bad("not in canonical form")
+            _corrupt("not in canonical form")
         return event
 
 
@@ -1025,7 +977,145 @@ _TOP_LEVEL = frozenset(
 _AT_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
 
-def _check_envelope(  # noqa: C901 - older than the size limit
+def _corrupt(reason: str) -> NoReturn:
+    raise CorruptEventError(reason)
+
+
+def _is_task_ref(value: str) -> bool:
+    return _TASK.match(value) is not None
+
+
+def _decode(text: str) -> dict[str, Any]:
+    """The text as a JSON object with known fields and the schema of this version."""
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        _corrupt("not JSON")
+    except RecursionError:
+        # json.loads recurses per nesting level; a hostile or damaged
+        # line must be reported, not crash the reader.
+        _corrupt("JSON nested too deeply")
+    if not isinstance(raw, dict):
+        _corrupt("not a JSON object")
+    if unknown := sorted(raw.keys() - _TOP_LEVEL):
+        _corrupt(f"unknown fields {unknown}")
+    if raw.get("schema") != SCHEMA:
+        _corrupt("not an ilmar.event/1 event")
+    return raw
+
+
+def _kind_and_flags(raw: Mapping[str, Any]) -> tuple[EventType, frozenset[str]]:
+    """The event type, and the flags, each of which must be ``true`` when present."""
+    try:
+        kind = EventType(raw.get("type"))
+    except ValueError:
+        _corrupt(f"unknown event type {raw.get('type')!r}")
+    flags: set[str] = set()
+    for flag in _FLAGS:
+        if flag in raw:
+            if raw[flag] is not True:
+                _corrupt(f"flag {flag} must be true when present")
+            flags.add(flag)
+    return kind, frozenset(flags)
+
+
+def _actor(raw: Mapping[str, Any]) -> Actor:
+    actor_raw = raw.get("actor")
+    if not isinstance(actor_raw, dict) or not actor_raw.keys() <= {"kind", "ref"}:
+        _corrupt("actor must be an object with kind and ref only")
+    try:
+        return Actor(ActorKind(actor_raw.get("kind")), actor_raw.get("ref"))
+    except ValueError as error:
+        _corrupt(f"actor: {error}")
+
+
+def _envelope_values(raw: Mapping[str, Any]) -> tuple[int, str, str, int]:
+    """The seq, at, instance and epoch, each checked for the type it must have."""
+    seq, at, instance, epoch = (
+        raw.get("seq"),
+        raw.get("at"),
+        raw.get("instance"),
+        raw.get("epoch"),
+    )
+    if type(seq) is not int or seq < 1:
+        _corrupt("a persisted event has a seq of at least 1")
+    if not isinstance(at, str) or not _AT_FORMAT.match(at):
+        _corrupt("at is not an RFC 3339 UTC time with microseconds")
+    try:
+        # Only checked, not kept: the text itself is what is stored.
+        datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+    except ValueError:
+        _corrupt("at is not a valid time")
+    for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
+        if name in raw and not isinstance(raw[name], str):
+            _corrupt(f"{name} must be a string")
+    if not isinstance(instance, str) or type(epoch) is not int:
+        _corrupt("instance and epoch are required")
+    return seq, at, instance, epoch
+
+
+def _check_text(name: str, value: str, valid: Callable[[str], bool], flags: frozenset[str]) -> int:
+    """Check one text value; returns 1 when it is the redaction marker, else 0."""
+    if value == REDACTED:
+        if "redacted" not in flags:
+            _corrupt(f"{name} is redacted but the event is not flagged")
+        return 1
+    if not valid(value):
+        _corrupt(f"{name} is not valid")
+    if looks_like_a_credential(value):
+        _corrupt(f"{name} looks like a credential and was not redacted")
+    return 0
+
+
+def _check_text_fields(raw: Mapping[str, Any], flags: frozenset[str]) -> int:
+    """The task and the message; returns how many of them are redacted."""
+    redactions = 0
+    if "task" in raw:
+        redactions += _check_text("task", raw["task"], _is_task_ref, flags)
+    if "message" in raw:
+        redactions += _check_text("message", raw["message"], is_rendered_message, flags)
+    return redactions
+
+
+def _check_data(
+    kind: EventType, raw: Mapping[str, Any], flags: frozenset[str]
+) -> tuple[dict[str, Any], int]:
+    """``data`` against the type's allowlist; returns it with how many values are redacted."""
+    data = raw.get("data", {})
+    if not isinstance(data, dict) or ("data" in raw and not data):
+        _corrupt("data must be a non-empty object when present")
+    redactions = _check_data_values(kind, data, flags)
+    _check_required(kind, data, flags)
+    return data, redactions
+
+
+def _check_data_values(kind: EventType, data: Mapping[str, Any], flags: frozenset[str]) -> int:
+    """Each key is allowed for the type and each value is valid; returns the redacted count."""
+    schema = DATA_SCHEMAS[kind]
+    redactions = 0
+    for key, value in data.items():
+        if key not in schema:
+            _corrupt(f"data.{key} is not allowed for {kind.value}")
+        check = schema[key][0]
+        if isinstance(value, str):
+            redactions += _check_text(f"data.{key}", value, check, flags)
+        elif not check(value):
+            _corrupt(f"data.{key} is not valid")
+    return redactions
+
+
+def _check_required(kind: EventType, data: Mapping[str, Any], flags: frozenset[str]) -> None:
+    """Required keys are present, or a truncated event has no data at all."""
+    schema = DATA_SCHEMAS[kind]
+    missing = [k for k, (_, required) in schema.items() if required and k not in data]
+    if "truncated" in flags:
+        if data:
+            _corrupt("a truncated event has no data")
+    elif missing:
+        _corrupt(f"{kind.value} needs {missing}")
+
+
+def _check_identifiers(
     kind: EventType,
     *,
     instance: str,
@@ -1035,10 +1125,9 @@ def _check_envelope(  # noqa: C901 - older than the size limit
     attempt: object,
     operation: str | None,
     run: object,
-    reason: str | None,
     error: type[EventEnvelopeError],
 ) -> None:
-    """The envelope rules, for building and for reading alike."""
+    """The identifiers and numbers of the envelope."""
     if not _IDENTIFIER.match(instance):
         raise error("instance is not an identifier")
     # Only the migration may write epoch 0: a store never owned (ADR-0024 §8).
@@ -1053,6 +1142,16 @@ def _check_envelope(  # noqa: C901 - older than the size limit
             raise error(f"{name} starts at 1")
     if operation is not None and not _OPERATION_KEY.match(operation):
         raise error("operation is not a journal key")
+
+
+def _check_reason(
+    kind: EventType,
+    *,
+    execution: str | None,
+    reason: str | None,
+    error: type[EventEnvelopeError],
+) -> None:
+    """The reason code, and what the event type asks for: its execution, or none."""
     if reason is not None and reason not in REASON_CODES:
         raise error(f"unknown reason code {reason!r}")
     if kind in EXTRA_TYPES and (execution is None or reason is None):
@@ -1061,6 +1160,34 @@ def _check_envelope(  # noqa: C901 - older than the size limit
         raise error(f"{kind.value} names no execution, and its reason")
     if kind is EventType.INSTANCE_REQUEST_DECLINED and reason not in DECLINED_REQUEST_CODES:
         raise error(f"{kind.value} gives why the request was declined")
+
+
+def _check_envelope(
+    kind: EventType,
+    *,
+    instance: str,
+    epoch: int,
+    pass_id: str | None,
+    execution: str | None,
+    attempt: object,
+    operation: str | None,
+    run: object,
+    reason: str | None,
+    error: type[EventEnvelopeError],
+) -> None:
+    """The envelope rules, for building and for reading alike."""
+    _check_identifiers(
+        kind,
+        instance=instance,
+        epoch=epoch,
+        pass_id=pass_id,
+        execution=execution,
+        attempt=attempt,
+        operation=operation,
+        run=run,
+        error=error,
+    )
+    _check_reason(kind, execution=execution, reason=reason, error=error)
 
 
 def _check_cancel_source(actor: Actor, data: Mapping[str, Any]) -> None:
@@ -1225,7 +1352,52 @@ def accounting_events(commit: Commit, context: EventContext) -> tuple[Event, ...
     return tuple(events)
 
 
-def gate_events(  # noqa: C901 - older than the size limit
+def _gate_event(
+    kind: EventType, reason: str, data: Mapping[str, Any], context: EventContext
+) -> Event:
+    return Event.create(
+        kind,
+        at=context.at,
+        instance=context.instance,
+        epoch=context.epoch,
+        actor=context.actor,
+        pass_id=context.pass_id,
+        reason=reason,
+        data=data,
+    )
+
+
+def _new_gate_events(
+    gate: GateRecorded | TrialAuthorized, context: EventContext
+) -> tuple[Event, ...]:
+    """A gate record written or a trial authorized: neither is about a stored record."""
+    if isinstance(gate, GateRecorded):
+        recorded = json.loads(gate.evidence.to_json())
+        return (_gate_event(EventType.INSTANCE_GATE_RECORDED, "gate-recorded", recorded, context),)
+    terms = json.loads(gate.terms.to_json())  # ADR-0041
+    return (_gate_event(EventType.INSTANCE_TRIAL_AUTHORIZED, "trial-authorized", terms, context),)
+
+
+def _stored_gate_events(
+    gate: GateReviewed | GateRevoked | TrialRevoked,
+    context: EventContext,
+    revoked_seq: int | None,
+) -> tuple[Event, ...]:
+    """A revocation or a review: it is about a stored record, which the store supplies."""
+    if revoked_seq is None:
+        raise EventEnvelopeError("a revocation or review names its record")
+    if isinstance(gate, TrialRevoked):
+        trial: dict[str, Any] = {"record_seq": revoked_seq}
+        if context.request is not None:  # ADR-0047: applied from a person's request
+            trial["request"] = context.request
+        return (_gate_event(EventType.INSTANCE_TRIAL_REVOKED, "trial-revoked", trial, context),)
+    data = {"mode": gate.mode, "record_seq": revoked_seq}
+    if isinstance(gate, GateReviewed):
+        return (_gate_event(EventType.INSTANCE_GATE_REVIEWED, "gate-reviewed", data, context),)
+    return (_gate_event(EventType.INSTANCE_GATE_REVOKED, "gate-revoked", data, context),)
+
+
+def gate_events(
     commit: Commit, context: EventContext, *, revoked_seq: int | None
 ) -> tuple[Event, ...]:
     """The event of a gate record written, reviewed or revoked (ADR-0040, ADR-0050).
@@ -1234,29 +1406,9 @@ def gate_events(  # noqa: C901 - older than the size limit
     gate = commit.gate
     if gate is None:
         return ()
-
-    def new(kind: EventType, reason: str, data: Mapping[str, Any]) -> Event:
-        return Event.create(kind, at=context.at, instance=context.instance,
-                            epoch=context.epoch, actor=context.actor,
-                            pass_id=context.pass_id, reason=reason, data=data)  # fmt: skip
-
-    if isinstance(gate, GateRecorded):
-        recorded = json.loads(gate.evidence.to_json())
-        return (new(EventType.INSTANCE_GATE_RECORDED, "gate-recorded", recorded),)
-    if isinstance(gate, TrialAuthorized):  # ADR-0041
-        terms = json.loads(gate.terms.to_json())
-        return (new(EventType.INSTANCE_TRIAL_AUTHORIZED, "trial-authorized", terms),)
-    if revoked_seq is None:
-        raise EventEnvelopeError("a revocation or review names its record")
-    if isinstance(gate, TrialRevoked):
-        trial: dict[str, Any] = {"record_seq": revoked_seq}
-        if context.request is not None:  # ADR-0047: applied from a person's request
-            trial["request"] = context.request
-        return (new(EventType.INSTANCE_TRIAL_REVOKED, "trial-revoked", trial),)
-    data = {"mode": gate.mode, "record_seq": revoked_seq}
-    if isinstance(gate, GateReviewed):
-        return (new(EventType.INSTANCE_GATE_REVIEWED, "gate-reviewed", data),)
-    return (new(EventType.INSTANCE_GATE_REVOKED, "gate-revoked", data),)
+    if isinstance(gate, (GateRecorded, TrialAuthorized)):
+        return _new_gate_events(gate, context)
+    return _stored_gate_events(gate, context, revoked_seq)
 
 
 def resumed_event(cleared: str, context: EventContext) -> Event:

@@ -320,11 +320,11 @@ def _request_suspend(
         return CONFIGURATION
     try:
         try:
-            current = reader.suspension()  # type: ignore[attr-defined]
+            current = reader.suspension()
         except (OSError, sqlite3.Error) as exc:
             return _unreadable(exc, err=err)
     finally:
-        reader.close()  # type: ignore[attr-defined]
+        reader.close()
     if current is not None:
         print(f"already suspended: {current.reason.value} since {current.since}", file=out)
         return OK
@@ -379,14 +379,14 @@ def _status(config: IlmarConfig, *, out: TextIO, err: TextIO, now: datetime) -> 
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     try:
-        suspension = store.suspension()  # type: ignore[attr-defined]
-        totals = store.budget_totals(now)  # type: ignore[attr-defined]
-        pending = unreviewed_spend(store.events(types=SPEND_EVENTS))  # type: ignore[attr-defined]
+        suspension = store.suspension()
+        totals = store.budget_totals(now)
+        pending = unreviewed_spend(store.events(types=SPEND_EVENTS))
     except (OSError, sqlite3.Error) as exc:
         print(f"error: the execution store cannot be read: {exc}", file=err)
         return CONFIGURATION
     finally:
-        store.close()  # type: ignore[attr-defined]
+        store.close()
     if config.budget is None:
         print("budget: none configured (no reservations are charged)", file=out)
     else:
