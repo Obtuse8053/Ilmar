@@ -44,6 +44,24 @@ the approval is refused.
 
 `discard` also undoes an approval, until Ilmar has worked with the configuration.
 
+What an approval covers: the configuration names its recipe (`recipe` and `toolchain` in
+`[verification]`, ADR-0056 §3), not a copy of the checks. Approving it approves the recipe's
+checks, their arguments and the paths that influence them, and the later versions of Ilmar
+too: a later version may add or change a check without a new approval. The image, the memory,
+the limits and the protected paths you added stay in the configuration and are what you approved.
+
+To change an older configuration that still copies its checks, replace its
+`[[verification.commands]]` tables and its `extra_check_influencing_paths` with these two keys:
+
+```toml
+[verification]
+recipe = "rust"
+toolchain = "1.100.1"  # the toolchain the recipe names (Rust today); Ilmar refuses any other value
+```
+
+Ilmar refuses a configuration that has both `recipe` and `commands`, or only one of `recipe` and
+`toolchain`.
+
 ## 4. The standards it works by
 
 With every task, Ilmar's agent gets the standards in `src/ilmar/standards/`: a general part

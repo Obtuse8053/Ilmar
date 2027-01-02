@@ -405,13 +405,9 @@ def project_config(
         "verification": {
             "image": check_image,
             "memory_mb": recipe.memory_mb,
-            "extra_check_influencing_paths": list(recipe.check_influencing),
+            "recipe": recipe.name,
+            "toolchain": recipe.toolchain,
             "extra_safety_controls": list(dict.fromkeys((*GOVERNANCE_PATHS, *choices.protect))),
-            "commands": [
-                {"name": c.name, "job": recipe.name, "argv": list(c.argv),
-                 "timeout_seconds": c.timeout_seconds}
-                for c in recipe.checks
-            ],
         },
         "budget": budget,
     }  # fmt: skip

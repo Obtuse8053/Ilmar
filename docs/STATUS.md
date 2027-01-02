@@ -50,6 +50,10 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#363, #262, ADR-0056 §3): `ilmar project prepare` writes `recipe` and `toolchain` into the
+  configuration instead of copied checks; the summary lists the recipe's checks and says that later versions are approved too.
+- 2027-01-02 (#14, ADR-0048): §2, corrections after Ilmar's own checks fail, is on hold by the maintainer's decision: it would have
+  helped in 1 of 50 runs. §3, the GitHub case, is in use.
 - 2027-01-02 (#359): **Corrections are a setting (ADR-0048, GitHub part):** `[limits] max_corrections`
   (0 to 2, default 0) lets a change whose checks failed get another try; the GitHub token needs
   `Actions: read only` to read the logs. Guide: `docs/operations/supervisor.md`.
