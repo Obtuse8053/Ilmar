@@ -28,7 +28,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 
@@ -270,21 +270,32 @@ class Verifier:
     ) -> list[CheckEvidence]:
         results: list[CheckEvidence] = []
         for job, commands in self._policy.jobs():
-            results += self._run_job(execution, repository, candidate, owner, run, job, commands)
+            results += self._run_job(
+                execution,
+                repository,
+                owner,
+                run,
+                job,
+                commands,
+                revision=candidate.revision,
+            )
         return results
 
     def _run_job(
         self,
         execution: Execution,
         repository: RepositoryRef,
-        candidate: CandidateRevision,
         owner: ResourceOwner,
         run: int,
         job: str,
         commands: tuple[VerificationCommand, ...],
+        *,
+        revision: str,
     ) -> list[CheckEvidence]:
         """One job: a fresh checkout and a fresh sandbox, shared by its commands only."""
-        handle = self._start_job(execution, repository, candidate, owner, run, job, commands)
+        handle = self._start_job(
+            execution, repository, owner, run, job, commands, revision=revision
+        )
         results: list[CheckEvidence] = []
         sandbox_gone = False  # the runtime removed it after a timeout (ADR-0014)
         ended: str | None = None
@@ -309,18 +320,17 @@ class Verifier:
         self,
         execution: Execution,
         repository: RepositoryRef,
-        candidate: CandidateRevision,
         owner: ResourceOwner,
         run: int,
         job: str,
         commands: tuple[VerificationCommand, ...],
+        *,
+        revision: str,
     ) -> ContainerHandle:
-        """A fresh checkout of the candidate for ``job``, and its fresh sandbox."""
+        """A fresh checkout of ``revision`` for ``job``, and its fresh sandbox."""
         layout = self._layout
         checkout = layout.verification_checkout(execution.id, execution.attempt, run) / job
-        self._source_control.checkout_revision(
-            repository, revision=candidate.revision, destination=checkout
-        )
+        self._source_control.checkout_revision(repository, revision=revision, destination=checkout)
         identity = directory_identity(checkout, root=layout.workspaces_root)
         if identity is None:
             raise ProviderError(f"verification checkout {checkout} vanished")
@@ -495,6 +505,28 @@ def _not_run(command: VerificationCommand, reason: str) -> CheckEvidence:
         required=command.required,
         job=command.job,
     )
+
+
+def _judged_by_base(
+    candidate: CheckEvidence, base: CheckEvidence
+) -> tuple[CheckEvidence, str | None]:
+    """ADR-0056 §6: a failed check the base revision fails too does not reject the candidate.
+
+    Only a normal failure of the base (a non-zero exit, not a timeout) counts. A base that
+    passed, timed out or lost its sandbox leaves the candidate's own evidence unchanged.
+    The second value is the review reason, or ``None`` when nothing is excused.
+    """
+    if candidate.passed:
+        return candidate, None
+    base_failed_normally = base.exit_code not in (None, 0) and not base.timed_out
+    if not base_failed_normally:
+        return candidate, None
+    judged = replace(
+        candidate,
+        required=False,
+        detail=f"{candidate.detail}; the older code breaks the rule too",
+    )
+    return judged, f"older-code: {candidate.name} fails on the base revision too"
 
 
 def _paths_detail(what: str, paths: tuple[str, ...]) -> str:
