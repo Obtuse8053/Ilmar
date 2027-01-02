@@ -336,6 +336,7 @@ class Verifier:
                 network=NetworkPolicy.NONE,  # always, and no credential (ADR-0011 §7)
                 limits=self._policy.limits,
                 lifetime_seconds=verification_sandbox_lifetime(commands),
+                standards_folder=self._policy.rules.folder if self._policy.rules else None,
             )
         )
 

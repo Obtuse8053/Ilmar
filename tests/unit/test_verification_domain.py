@@ -6,6 +6,7 @@ from __future__ import annotations
 import dataclasses
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -19,6 +20,7 @@ from ilmar.domain.verification import (
     CheckEvidence,
     EvidenceRecord,
     Independence,
+    RuleFiles,
     Verdict,
     VerificationCommand,
     VerificationPolicy,
@@ -106,6 +108,16 @@ def test_policy_digest_is_stable_and_sensitive_to_every_field() -> None:
         policy(ci_config_paths=("X",)),
     ]
     assert len({v.digest() for v in variants} | {base.digest()}) == len(variants) + 1
+
+
+def test_rule_files_digest_is_in_the_policy_digest_but_the_folder_is_not() -> None:
+    without = policy()
+    first = policy(rules=RuleFiles(folder=Path("/opt/ilmar/a"), digest="sha256:1"))
+    other_digest = policy(rules=RuleFiles(folder=Path("/opt/ilmar/a"), digest="sha256:2"))
+    other_folder = policy(rules=RuleFiles(folder=Path("/opt/ilmar/b"), digest="sha256:1"))
+    assert first.digest() != other_digest.digest()
+    assert first.digest() == other_folder.digest()
+    assert first.digest() != without.digest()
 
 
 @pytest.mark.parametrize(
