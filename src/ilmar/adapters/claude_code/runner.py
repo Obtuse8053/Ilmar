@@ -41,6 +41,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from ilmar.adapters.claude_code.credential_route import (
     own_environment_refusal,
@@ -49,10 +50,15 @@ from ilmar.adapters.claude_code.credential_route import (
     refusal,
 )
 from ilmar.adapters.claude_code.provider_errors import ProviderFailure, classify
-from ilmar.adapters.claude_code.stream import EventObserver, StreamValidator, Violation
+from ilmar.adapters.claude_code.stream import (
+    EventObserver,
+    Rejection,
+    StreamValidator,
+    Violation,
+)
 from ilmar.domain.agent import AgentOutcome, AgentRequest, AgentResult
 from ilmar.domain.errors import PolicyViolationError, ProviderError
-from ilmar.domain.workspace import ContainerHandle, ModelAccess, StopSignal
+from ilmar.domain.workspace import CommandResult, ContainerHandle, ModelAccess, StopSignal
 from ilmar.ports.container_runtime import ContainerRuntime
 
 _PERMISSION_MODES = frozenset({"bypassPermissions", "acceptEdits", "dontAsk"})
@@ -118,7 +124,7 @@ class ClaudeCodeRunner:
     def name(self) -> str:
         return self._name
 
-    def run(  # noqa: C901 - older than the size limit
+    def run(
         self,
         runtime: ContainerRuntime,
         container: ContainerHandle,
@@ -128,17 +134,7 @@ class ClaudeCodeRunner:
     ) -> AgentResult:
         settings = self._settings
         route = runtime.model_access(container)
-        if route is None and self._api_key is None:
-            # ADR-0044 §2: a runner configured for the gateway holds no model
-            # credential, so it runs only where the runtime gives a gateway route.
-            raise PolicyViolationError(
-                "this runner has no model credential: it runs only in a GATEWAY sandbox (ADR-0044)"
-            )
-        if route is not None and settings.base_url is not None:
-            raise PolicyViolationError(
-                "a gateway sandbox reaches the model only through its own sidecar; "
-                "remove base_url (ADR-0037)"
-            )
+        self._check_route(route)
         env = self._environment(route)
         # ADR-0029 §5: one credential path, checked before Claude Code starts.
         self._require_one_credential_path(runtime, container, env)
@@ -157,6 +153,30 @@ class ClaudeCodeRunner:
             idle_timeout_seconds=request.stall_timeout_seconds,
             stdout_consumer=validator,
         )
+        ended = self._ended_result(result, request)
+        if ended is not None:
+            return ended
+        if result.rejected or validator.rejection is not None:
+            return self._rejected_result(result, validator.rejection, env)
+        return self._parsed_result(validator.result, result, env)
+
+    def _check_route(self, route: ModelAccess | None) -> None:
+        """Refuse a model route that this runner cannot use (ADR-0044, ADR-0037)."""
+        if route is None and self._api_key is None:
+            # ADR-0044 §2: a runner configured for the gateway holds no model
+            # credential, so it runs only where the runtime gives a gateway route.
+            raise PolicyViolationError(
+                "this runner has no model credential: it runs only in a GATEWAY sandbox (ADR-0044)"
+            )
+        if route is not None and self._settings.base_url is not None:
+            raise PolicyViolationError(
+                "a gateway sandbox reaches the model only through its own sidecar; "
+                "remove base_url (ADR-0037)"
+            )
+
+    @staticmethod
+    def _ended_result(result: CommandResult, request: AgentRequest) -> AgentResult | None:
+        """The result of a run that was ended from outside, or ``None`` if it was not."""
         if result.cancelled:  # the runtime removed the sandbox, as on a timeout
             return AgentResult(AgentOutcome.CANCELLED, "Claude Code was stopped on request", None)
         if result.timed_out:
@@ -167,20 +187,28 @@ class ClaudeCodeRunner:
                 f"Claude Code showed no progress for {request.stall_timeout_seconds:g} seconds",
                 result.exit_code,
             )
-        if result.rejected or validator.rejection is not None:
-            # The kind, the line number and what is wrong with the line, never its
-            # content. The last line of standard error, redacted, may say more
-            # (ADR-0035 §4, §6).
-            rejection = validator.rejection
-            text = str(rejection) if rejection is not None else "malformed stream"
-            text = self._redact(text, env)
-            detail = self._stderr_detail(result.stderr, env)
-            summary = f"{text} ({detail})" if detail else text
-            if rejection is not None and rejection.kind is Violation.MISSING_RESULT:
-                # The process ended without a result: often an API failure on stderr.
-                return self._failure(summary, detail, result.exit_code)
-            return AgentResult(AgentOutcome.FAILED, summary, result.exit_code)
-        parsed = validator.result
+        return None
+
+    def _rejected_result(
+        self, result: CommandResult, rejection: Rejection | None, env: Mapping[str, str]
+    ) -> AgentResult:
+        """The result of a run whose output stream broke the rules."""
+        # The kind, the line number and what is wrong with the line, never its
+        # content. The last line of standard error, redacted, may say more
+        # (ADR-0035 §4, §6).
+        text = str(rejection) if rejection is not None else "malformed stream"
+        text = self._redact(text, env)
+        detail = self._stderr_detail(result.stderr, env)
+        summary = f"{text} ({detail})" if detail else text
+        if rejection is not None and rejection.kind is Violation.MISSING_RESULT:
+            # The process ended without a result: often an API failure on stderr.
+            return self._failure(summary, detail, result.exit_code)
+        return AgentResult(AgentOutcome.FAILED, summary, result.exit_code)
+
+    def _parsed_result(
+        self, parsed: dict[str, Any] | None, result: CommandResult, env: Mapping[str, str]
+    ) -> AgentResult:
+        """The result of a run that ended with a parsed result from Claude Code."""
         if parsed is None:  # pragma: no cover - the validator rejects a missing result
             return AgentResult(AgentOutcome.FAILED, "malformed stream: no result", None)
         text = self._redact(str(parsed.get("result") or ""), env)[:_SUMMARY_LIMIT]
@@ -188,17 +216,20 @@ class ClaudeCodeRunner:
         success = parsed.get("is_error") is False and subtype == "success"
         if result.exit_code == 0 and success:
             return AgentResult(AgentOutcome.COMPLETED, text or "Claude Code finished", 0)
-        reason = subtype or "error"
         detail = self._stderr_detail(result.stderr, env)
         if success:  # claims success, but the process failed (F-021)
-            reason = f"exit status {result.exit_code} despite a success result"
-            if detail:
-                reason += f" ({detail})"
-            return AgentResult(
-                AgentOutcome.FAILED, f"{reason}: {text}" if text else reason, result.exit_code
-            )
+            return self._exit_despite_success(text, detail, result.exit_code)
+        reason = subtype or "error"
         summary = f"{reason}: {text}" if text else reason
         return self._failure(summary, f"{text} {detail}", result.exit_code)
+
+    @staticmethod
+    def _exit_despite_success(text: str, detail: str, exit_code: int | None) -> AgentResult:
+        """A process that failed although its result claims success (F-021)."""
+        reason = f"exit status {exit_code} despite a success result"
+        if detail:
+            reason += f" ({detail})"
+        return AgentResult(AgentOutcome.FAILED, f"{reason}: {text}" if text else reason, exit_code)
 
     @staticmethod
     def _failure(summary: str, evidence: str, exit_code: int | None) -> AgentResult:
