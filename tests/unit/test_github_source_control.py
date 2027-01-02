@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
+import urllib.parse
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,8 +16,16 @@ import pytest
 
 from ilmar.adapters.git.runner import HardenedGit
 from ilmar.adapters.github import GitHubClient
+from ilmar.adapters.github.client import HttpRequest, HttpResponse
 from ilmar.adapters.github.source_control import INCOMPLETE_CHECKS, MARKER, GitHubSourceControl
-from ilmar.domain.changes import ChangeRequestSpec, CheckState, RepositoryIdentity, RepositoryRef
+from ilmar.domain.changes import (
+    MAX_CHECK_OUTPUT,
+    ChangeRequestSpec,
+    CheckOutput,
+    CheckState,
+    RepositoryIdentity,
+    RepositoryRef,
+)
 from ilmar.domain.errors import (
     CandidateRejectedError,
     LeaseConflictError,
@@ -596,3 +607,223 @@ def test_other_tasks_get_no_closing_line(world: World, task: TaskRef) -> None:
     body = world.api.pulls[int(created.key)]["body"]
     assert body == f"Verified by Ilmar.\n\n---\nTask: `{task.key}`\n\n{MARKER}\n"
     assert "Closes" not in body
+
+
+# -- failed checks: the end of the job's log (#346, ADR-0048) -------------------------------
+
+SHA = "c" * 40
+SIGNED_HOST = "logs.example.invalid"
+LOG_PATH = r"/repos/owner/repo/actions/jobs/(\d+)/logs"
+EXAMPLE_LOG = (
+    b"2027-01-01T23:50:59.9999999Z \x1b[36;1mcollected 5857 items\x1b[0m\n"
+    b"2027-01-01T23:51:00.0360926Z \x1b[31mFAILED\x1b[0m tests/unit/test_standards.py::"
+    b"test_every_file_is_used - AssertionError\n"
+    b"2027-01-01T23:51:00.0369370Z ============ 1 failed, 5851 passed, 9 skipped in 150.11s "
+    b"(0:02:30) =============\n"
+    b"2027-01-01T23:51:00.2149359Z ##[error]Process completed with exit code 1.\n"
+    b"2027-01-01T23:51:00.2299806Z Post job cleanup.\n"
+    b"2027-01-01T23:51:00.3238284Z [command]/usr/bin/git version\n"
+)
+EXAMPLE_OUTPUT = (
+    "collected 5857 items\n"
+    "FAILED tests/unit/test_standards.py::test_every_file_is_used - AssertionError\n"
+    "============ 1 failed, 5851 passed, 9 skipped in 150.11s (0:02:30) =============\n"
+    "##[error]Process completed with exit code 1."
+)
+
+
+class JobLogs:
+    """Job logs as GitHub serves them: a redirect to a signed address on another host.
+
+    Every other request goes to the fake GitHub, so injected failures apply to logs too.
+    """
+
+    def __init__(self, api: FakeGitHub) -> None:
+        self.api = api
+        self.logs: dict[int, bytes] = {}
+        self.fetched: list[int] = []
+        self.signed_headers: list[Mapping[str, str]] = []
+        self.refused: dict[int, int] = {}
+        """Job id -> the status that refuses its log (a 403 without a rate limit, or 404)."""
+
+    def __call__(self, request: HttpRequest) -> HttpResponse:
+        url = urllib.parse.urlsplit(request.url)
+        if url.hostname == SIGNED_HOST:
+            self.signed_headers.append(request.headers)
+            return HttpResponse(200, {}, self.logs[int(url.path.rsplit("/", 1)[1])])
+        match = re.fullmatch(LOG_PATH, url.path)
+        if request.method == "GET" and match and int(match.group(1)) in self.refused:
+            return HttpResponse(self.refused[int(match.group(1))], {}, b"{}")
+        if request.method == "GET" and match and int(match.group(1)) in self.logs:
+            job = int(match.group(1))
+            self.fetched.append(job)
+            return HttpResponse(302, {"Location": f"https://{SIGNED_HOST}/signed/{job}"}, b"")
+        return self.api(request)
+
+
+def job_run(
+    name: str, job: int, conclusion: str = "failure", app: str = "github-actions"
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "id": job,
+        "status": "completed",
+        "conclusion": conclusion,
+        "app": {"slug": app},
+    }
+
+
+@pytest.fixture
+def jobs(world: World) -> JobLogs:
+    return JobLogs(world.api)
+
+
+@pytest.fixture
+def provider_with_jobs(world: World, jobs: JobLogs) -> GitHubSourceControl:
+    return GitHubSourceControl(
+        GitHubClient(TOKEN, transport=jobs),
+        token=TOKEN,
+        state_dir=world.tmp / "coordinator",
+        git_base_url=f"file://{world.tmp / 'remotes'}",
+        allowed_protocols=("file",),
+    )
+
+
+def test_checks_name_the_revision_they_belong_to(world: World) -> None:
+    world.api.head_sha = lambda branch: SHA
+    world.api.check_runs[SHA] = []
+    summary = world.provider.checks(world.provider.upsert_change_request(spec()))
+    assert summary.revision == SHA
+
+
+def test_a_failed_job_shows_the_end_of_its_log_without_time_or_colours(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.check_runs[SHA] = [job_run("tests", 7), job_run("lint", 8, "success")]
+    jobs.logs[7] = EXAMPLE_LOG
+    jobs.logs[8] = b"not read\n"
+    output = provider_with_jobs.failure_output(REPO, revision=SHA)
+    assert output == (CheckOutput("tests", EXAMPLE_OUTPUT),)
+    assert jobs.fetched == [7]
+    assert all("Authorization" not in headers for headers in jobs.signed_headers)
+
+
+def test_failed_checks_are_sorted_and_a_failed_commit_status_has_no_output(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.check_runs[SHA] = [
+        job_run("zeta", 3),
+        job_run("alpha", 2),
+        job_run("green", 4, "success"),
+    ]
+    world.api.statuses[SHA] = [
+        {"context": "legacy", "state": "failure"},
+        {"context": "fine", "state": "success"},
+    ]
+    jobs.logs[2] = b"2027-01-01T00:00:00.0000000Z ##[error]alpha broke\n"
+    jobs.logs[3] = b"2027-01-01T00:00:00.0000000Z ##[error]zeta broke\n"
+    assert provider_with_jobs.failure_output(REPO, revision=SHA) == (
+        CheckOutput("alpha", "##[error]alpha broke"),
+        CheckOutput("legacy", ""),
+        CheckOutput("zeta", "##[error]zeta broke"),
+    )
+
+
+def test_the_output_ends_at_the_last_error_line(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    jobs.logs[7] = (
+        b"2027-01-01T00:00:00.0000000Z ##[error]first step\n"
+        b"2027-01-01T00:00:01.0000000Z retrying\n"
+        b"2027-01-01T00:00:02.0000000Z ##[error]Process completed with exit code 1.\n"
+        b"2027-01-01T00:00:03.0000000Z Post job cleanup.\n"
+    )
+    (check,) = provider_with_jobs.failure_output(REPO, revision=SHA)
+    assert check.output == (
+        "##[error]first step\nretrying\n##[error]Process completed with exit code 1."
+    )
+
+
+def test_a_long_log_keeps_whole_lines_of_at_most_16384_bytes_at_its_end(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    body = [f"2027-01-01T23:00:00.{n:07d}Z line {n:06d} " + "x" * 40 for n in range(6000)]
+    error = "2027-01-01T23:59:00.0000000Z ##[error]Process completed with exit code 1."
+    jobs.logs[7] = ("\n".join([*body, error, "2027-01-01T23:59:01.0Z cleanup"]) + "\n").encode()
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    (check,) = provider_with_jobs.failure_output(REPO, revision=SHA)
+    lines = check.output.split("\n")
+    assert len(check.output.encode()) <= MAX_CHECK_OUTPUT
+    assert len(check.output.encode()) > MAX_CHECK_OUTPUT - 200
+    assert lines[-1] == error.split(" ", 1)[1]
+    assert all(re.fullmatch(r"line \d{6} x{40}", line) for line in lines[:-1])
+
+
+def test_a_first_line_the_limit_may_have_cut_is_not_read(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    # The last 200,000 bytes start with a line that ends in an error marker; the limit may
+    # have cut that line, so it is dropped and does not end the output.
+    cut = b"2027-01-01T23:51:00.0000001Z ##[error]cut in half" + b"." * 196_950 + b"\n"
+    tail = cut + b"ok\n" * 1000
+    assert len(tail) == 200_000
+    jobs.logs[7] = b"junk\n" + tail
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    (check,) = provider_with_jobs.failure_output(REPO, revision=SHA)
+    assert check.output == "\n".join(["ok"] * 1000)
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_log_that_cannot_be_read_or_is_gone_gives_no_output(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl, status: int
+) -> None:
+    jobs.refused[7] = status
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    assert provider_with_jobs.failure_output(REPO, revision=SHA) == (CheckOutput("tests", ""),)
+
+
+def test_other_errors_reading_a_log_are_raised(
+    world: World, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.failures[("GET", LOG_PATH)] = 503
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    with pytest.raises(ProviderError):
+        provider_with_jobs.failure_output(REPO, revision=SHA)
+
+
+def test_a_failed_run_of_another_app_has_no_output_and_no_log_is_read(
+    world: World, jobs: JobLogs, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.check_runs[SHA] = [job_run("other", 9, app="someone-else")]
+    jobs.logs[9] = b"2027-01-01T00:00:00.0000000Z ##[error]not for us\n"
+    assert provider_with_jobs.failure_output(REPO, revision=SHA) == (CheckOutput("other", ""),)
+    assert jobs.fetched == []
+
+
+def test_check_results_that_cannot_be_read_in_full_are_not_reported(
+    world: World, provider_with_jobs: GitHubSourceControl
+) -> None:
+    world.api.check_runs[SHA] = [job_run("tests", 7)]
+    world.api.reported_totals[("check_runs", SHA)] = 500
+    with pytest.raises(ProviderError):
+        provider_with_jobs.failure_output(REPO, revision=SHA)
+
+
+@pytest.mark.parametrize("revision", ["main", "../" + SHA, SHA.upper()])
+def test_a_name_that_is_not_a_commit_has_no_output_and_is_not_asked_for(
+    world: World, provider_with_jobs: GitHubSourceControl, revision: str
+) -> None:
+    requests = len(world.api.requests)
+    assert provider_with_jobs.failure_output(REPO, revision=revision) == ()
+    assert len(world.api.requests) == requests
+
+
+def test_a_failed_job_without_a_numeric_id_is_a_provider_error(
+    world: World, provider_with_jobs: GitHubSourceControl
+) -> None:
+    run = job_run("tests", 7)
+    del run["id"]
+    world.api.check_runs[SHA] = [run]
+    with pytest.raises(ProviderError):
+        provider_with_jobs.failure_output(REPO, revision=SHA)

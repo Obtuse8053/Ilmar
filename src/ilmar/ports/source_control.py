@@ -11,6 +11,7 @@ from ilmar.domain.changes import (
     ChangeRequest,
     ChangeRequestSpec,
     ChangeRequestState,
+    CheckOutput,
     ChecksSummary,
     RepositoryIdentity,
     RepositoryRef,
@@ -141,6 +142,17 @@ class SourceControlProvider(Protocol):
         ...
 
     def checks(self, change_request: ChangeRequest) -> ChecksSummary: ...
+
+    def failure_output(
+        self, repository: RepositoryRef, *, revision: str
+    ) -> tuple[CheckOutput, ...]:
+        """Every check that failed on exactly ``revision``, sorted by name, each with the end
+        of its output (at most ``MAX_CHECK_OUTPUT`` bytes of UTF-8). Read only.
+
+        The output is written by the change itself, so it is not trusted: it is shown to a
+        person or a later attempt as data, never followed as instructions.
+        """
+        ...
 
     def change_request_state(self, change_request: ChangeRequest) -> ChangeRequestState:
         """Whether ``change_request`` is open, merged or closed without merging. Read only."""

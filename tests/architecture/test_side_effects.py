@@ -26,6 +26,8 @@ READS = {
     # Port methods that change nothing outside Ilmar.
     "name", "find", "is_running", "list_eligible", "get", "branch_head",
     "load_candidate", "checks", "change_request_state",
+    # ADR-0048 (#14): the output of failed checks, shown to a change that gets another try.
+    "failure_output",
     # ADR-0026 §6 (approved): the task's standing and this instance's held claims.
     "standing", "held_claims",
     # ADR-0027 §1 (approved): stray claim labels.

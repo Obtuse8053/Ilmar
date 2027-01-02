@@ -24,6 +24,7 @@ from ilmar.domain.changes import (
     ChangeRequest,
     ChangeRequestSpec,
     ChangeRequestState,
+    CheckOutput,
     ChecksSummary,
     CheckState,
     RepositoryIdentity,
@@ -739,6 +740,7 @@ class FakeSourceControl:
         self._change_requests: dict[tuple[RepositoryRef, str], _ChangeRequestRecord] = {}
         self._keys = itertools.count(1)
         self.pushes: list[tuple[RepositoryRef, str, str]] = []
+        self._failure_outputs: dict[tuple[RepositoryRef, str], tuple[CheckOutput, ...]] = {}
 
     @property
     def name(self) -> str:
@@ -774,6 +776,12 @@ class FakeSourceControl:
         self._change_requests[(repository, source_branch)] = _ChangeRequestRecord(
             request, "human title", "opened by a person", ilmar_marker=False
         )
+
+    def set_failure_output(
+        self, repository: RepositoryRef, revision: str, outputs: tuple[CheckOutput, ...]
+    ) -> None:
+        """What ``failure_output`` answers for ``revision``; nothing is set by default."""
+        self._failure_outputs[(repository, revision)] = outputs
 
     def set_checks(self, change_request: ChangeRequest, summary: ChecksSummary) -> None:
         key = (change_request.repository, change_request.source_branch)
@@ -917,6 +925,11 @@ class FakeSourceControl:
         if record is None or record.request.key != change_request.key:
             raise ProviderError(f"unknown change request: {change_request.key}")
         return record.checks
+
+    def failure_output(
+        self, repository: RepositoryRef, *, revision: str
+    ) -> tuple[CheckOutput, ...]:
+        return self._failure_outputs.get((repository, revision), ())
 
     # -- internals -------------------------------------------------------
 
