@@ -26,12 +26,13 @@ from __future__ import annotations
 
 import hashlib
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
 from ilmar.core.components import Components
+from ilmar.core.corrections import CORRECTIONS_USED
 from ilmar.core.event_context import CodedError, PassEvents, failure_code
 from ilmar.core.journal import Journal, check_candidate, freeze_result
 from ilmar.core.mounts import authorize_mount
@@ -386,17 +387,10 @@ class Effects:
         reason, say) is replaced by a fixed text that names only the variables
         (#110, ADR-0038). A note can quote an agent, so an HTML comment in it is
         defused: a tracker may keep Ilmar's own claims in such comments (#251)."""
-        message = message.replace("<!--", "&lt;!--")
-        found = self._c.secret_scanner.scan_text(message, where="a tracker note")
-        if found:
-            names = ", ".join(sorted({f.name for f in found}))
-            message = (
-                f"Ilmar withheld this update: it contained a configured secret ({names}). "
-                "The details are in Ilmar's own records."
-            )
+        text = self._tracker_note(message)
 
         def effect() -> Mapping[str, str]:
-            self._c.task_provider.post_update(execution.task, message)
+            self._c.task_provider.post_update(execution.task, text)
             return {}
 
         key = operation_key(K.POST_UPDATE, execution.id, execution.attempt, step)
@@ -405,16 +399,63 @@ class Effects:
         except AmbiguousOperationError:
             return False
         except ProviderError:
-            self._journal.reconcile(
-                key,
-                OperationStatus.FAILED,
-                reason="the note may or may not exist; not repeated",
-                observed="outcome-unknown",
-                code="transient-provider-error",
-                lease=lease,
-            )
+            self._settle_unclear_note(key, lease)
             return False
         return True
+
+    def give_up_corrections(
+        self,
+        execution: Execution,
+        lease: ExecutionLease,
+        *,
+        change_request: ChangeRequest,
+        labels: Sequence[str],
+        message: str,
+    ) -> bool:
+        """ADR-0048: the checks still fail after the last correction. The review label goes
+        on the change request and the note to the task, as one operation. Informational, and
+        an unclear outcome is never repeated, as for :meth:`post_update`."""
+        text = self._tracker_note(message)
+
+        def effect() -> Mapping[str, str]:
+            self._c.source_control.add_labels(change_request, labels)
+            self._c.task_provider.post_update(execution.task, text)
+            return {}
+
+        key = operation_key(K.POST_UPDATE, execution.id, execution.attempt, CORRECTIONS_USED)
+        try:
+            self._journal.perform(
+                K.POST_UPDATE, execution, effect, lease=lease, step=CORRECTIONS_USED
+            )
+        except AmbiguousOperationError:
+            return False
+        except ProviderError:
+            self._settle_unclear_note(key, lease)
+            return False
+        return True
+
+    def _tracker_note(self, message: str) -> str:
+        """The text of a note as a tracker may keep it (#110, #251)."""
+        message = message.replace("<!--", "&lt;!--")
+        found = self._c.secret_scanner.scan_text(message, where="a tracker note")
+        if found:
+            names = ", ".join(sorted({f.name for f in found}))
+            message = (
+                f"Ilmar withheld this update: it contained a configured secret ({names}). "
+                "The details are in Ilmar's own records."
+            )
+        return message
+
+    def _settle_unclear_note(self, key: str, lease: ExecutionLease) -> None:
+        """A note whose outcome is unclear is recorded as such and never repeated."""
+        self._journal.reconcile(
+            key,
+            OperationStatus.FAILED,
+            reason="the note may or may not exist; not repeated",
+            observed="outcome-unknown",
+            code="transient-provider-error",
+            lease=lease,
+        )
 
     # -- the workspace ----------------------------------------------------------------
 
