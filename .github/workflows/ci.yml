@@ -115,10 +115,11 @@ jobs:
         # The manual live workflow installs exactly requirements/live.txt and builds
         # from the Containerfile's pinned base: prove both still resolve, the hashes
         # match, the set is complete (pip check) and live_ci.py unpacks it.
+        # pip is the runner's own: the environment of uv.lock has none.
         run: |
-          python -m pip download --require-hashes --no-deps --only-binary=:all: --no-cache-dir \
+          "$pythonLocation/bin/python" -m pip download --require-hashes --no-deps --only-binary=:all: --no-cache-dir \
             --dest "$RUNNER_TEMP/live-wheels" --requirement requirements/live.txt
-          python -m venv "$RUNNER_TEMP/lock-check"
+          "$pythonLocation/bin/python" -m venv "$RUNNER_TEMP/lock-check"
           "$RUNNER_TEMP/lock-check/bin/python" -m pip install --no-index --no-deps --require-hashes \
             --find-links "$RUNNER_TEMP/live-wheels" --requirement requirements/live.txt
           "$RUNNER_TEMP/lock-check/bin/python" -m pip check
