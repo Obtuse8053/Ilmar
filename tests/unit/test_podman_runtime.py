@@ -308,6 +308,54 @@ def test_rootless_is_checked_once(
     assert podman.commands().count("info") == 1
 
 
+def test_standards_folder_is_mounted_read_only(
+    layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace, tmp_path: Path
+) -> None:
+    standards = tmp_path / "standards"
+    standards.mkdir()
+    runtime(layout, podman).start(spec(workspace, standards_folder=standards))
+    args = run_args(podman)
+    mounts = [args[i + 1] for i, a in enumerate(args) if a == "--mount"]
+    assert mounts == [
+        f"type=bind,source={workspace[0]},destination=/workspace",
+        f"type=bind,source={standards},destination=/opt/ilmar-standards,ro=true",
+    ]
+
+
+def test_no_standards_mount_without_the_field(
+    layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace
+) -> None:
+    runtime(layout, podman).start(spec(workspace))
+    assert "/opt/ilmar-standards" not in " ".join(run_args(podman))
+
+
+def test_standards_folder_must_be_absolute(workspace: Workspace) -> None:
+    with pytest.raises(ValueError, match="absolute"):
+        spec(workspace, standards_folder=Path("relative/standards"))
+
+
+@pytest.mark.parametrize("name", ["with,comma", "with=equals", "with space"])
+def test_standards_folder_path_unsafe_in_a_mount_option_is_refused(
+    layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace, tmp_path: Path, name: str
+) -> None:
+    folder = tmp_path / name
+    folder.mkdir()
+    with pytest.raises(ProviderError, match="mount option"):
+        runtime(layout, podman).start(spec(workspace, standards_folder=folder))
+    assert "run" not in podman.commands()
+
+
+def test_standards_folder_must_be_an_existing_folder(
+    layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace, tmp_path: Path
+) -> None:
+    file = tmp_path / "rules.md"
+    file.write_text("rule\n")
+    for folder in (tmp_path / "missing", file):
+        with pytest.raises(ProviderError, match="existing folder"):
+            runtime(layout, podman).start(spec(workspace, standards_folder=folder))
+    assert "run" not in podman.commands()
+
+
 def test_mount_is_authorized_before_podman_run(
     layout: WorkspaceLayout, podman: FakePodman, workspace: Workspace, tmp_path: Path
 ) -> None:

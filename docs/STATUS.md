@@ -50,6 +50,7 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#337, #262, ADR-0056 §4): a sandbox can be given a read-only standards folder (`ContainerSpec.standards_folder`, mounted at `/opt/ilmar-standards`); nothing uses it yet.
 - 2027-01-02 (#363, #262, ADR-0056 §3): `ilmar project prepare` writes `recipe` and `toolchain` into the
   configuration instead of copied checks; the summary lists the recipe's checks and says that later versions are approved too.
 - 2027-01-02 (#14, ADR-0048): §2, corrections after Ilmar's own checks fail, is on hold by the maintainer's decision: it would have

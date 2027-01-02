@@ -12,6 +12,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 
 DEFAULT_CONTAINER_WORKDIR = PurePosixPath("/workspace")
+STANDARDS_MOUNT = PurePosixPath("/opt/ilmar-standards")
 _RESOURCE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
@@ -148,12 +149,18 @@ class SealedPath:
             raise ValueError(f"not a sealable path: {self.path!r}")
 
 
+def _require_absolute_standards_folder(folder: Path | None) -> None:
+    if folder is not None and not folder.is_absolute():
+        raise ValueError("standards_folder must be an absolute path")
+
+
 @dataclass(frozen=True, slots=True)
 class ContainerSpec:
     """How to start an isolated workspace.
 
     ``host_workspace`` is a directory on the coordinator's host that is mounted
-    read-write at ``container_workdir``. Nothing else from the host is shared.
+    read-write at ``container_workdir``. Nothing else from the host is shared, except
+    ``standards_folder`` when it is set: it is mounted read-only at ``STANDARDS_MOUNT``.
     ``workspace_identity`` is the identity the resource ledger recorded for it;
     a runtime refuses to mount a directory with any other identity (ADR-0012).
     ``name`` is derived deterministically by the core (ADR-0012); ``owner`` is
@@ -185,6 +192,10 @@ class ContainerSpec:
     """For a ``GATEWAY`` sandbox, the attempt's model budget the gateway enforces
     (its reservation, ADR-0029 §2; P5 part 2b). Required for ``GATEWAY`` and
     refused for every other policy."""
+    standards_folder: Path | None = None
+    """A folder on the host that the sandbox reads, read-only, at ``STANDARDS_MOUNT``.
+    It must be an absolute path; a runtime that cannot mount it read-only refuses to
+    start the container."""
 
     def __post_init__(self) -> None:
         budget = self.model_budget_micros
@@ -204,6 +215,7 @@ class ContainerSpec:
             raise ValueError("ALLOWLIST needs at least one allowed host")
         if self.network is not NetworkPolicy.ALLOWLIST and hosts:
             raise ValueError("allowed_hosts is only meaningful with NetworkPolicy.ALLOWLIST")
+        _require_absolute_standards_folder(self.standards_folder)
         object.__setattr__(self, "allowed_hosts", hosts)
 
 
