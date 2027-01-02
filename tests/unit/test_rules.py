@@ -14,6 +14,7 @@ import pytest
 FOLDER = Path(__file__).resolve().parents[2] / "src" / "ilmar" / "standards"
 KINDS = ("rules", "instruction", "reason")
 PYTHON = "python"
+RUST = "rust"
 
 Rules = dict[str, Any]
 Ruff = dict[str, Any]
@@ -91,6 +92,16 @@ def python_problems(rules: Rules, ruff: Ruff) -> list[str]:
     if len(pairs) != len(expected) or dict(pairs) != expected:
         found.append(f"limits {pairs} are not {expected}")
     return found
+
+
+def rust_problems(rules: Rules, clippy: dict[str, Any]) -> list[str]:
+    """The Rust limits of the rules are the limits in rust/clippy.toml, each once."""
+    pairs = [
+        pair for entry in rules.values() for pair in entry.get(RUST, {}).get("limits", {}).items()
+    ]
+    if len(pairs) != len(clippy) or dict(pairs) != clippy:
+        return [f"rust limits {pairs} are not {clippy}"]
+    return []
 
 
 def problems(
@@ -183,3 +194,53 @@ def test_a_broken_rule_fails(change: Change, fragment: str) -> None:
     change(rules, ruff)
     found = problems(rules, ruff, folders, general, parts)
     assert any(fragment in problem for problem in found), found
+
+
+def rust_sample() -> tuple[Rules, dict[str, Any]]:
+    rules: Rules = {
+        "small": {
+            "purpose": "Small.",
+            "rust": {
+                "rules": ["clippy::too_many_lines"],
+                "limits": {"too-many-lines-threshold": 60},
+            },
+        },
+        "complex": {
+            "purpose": "Simple.",
+            "rust": {
+                "rules": ["clippy::cognitive_complexity"],
+                "limits": {"cognitive-complexity-threshold": 8},
+            },
+        },
+    }
+    return rules, {"too-many-lines-threshold": 60, "cognitive-complexity-threshold": 8}
+
+
+def test_the_rust_limits_are_the_limits_of_the_rules() -> None:
+    assert rust_problems(load("rules.toml"), load("rust/clippy.toml")) == []
+
+
+def test_the_rust_sample_is_valid() -> None:
+    assert rust_problems(*rust_sample()) == []
+
+
+RustChange = Callable[[Rules, dict[str, Any]], object]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda r, c: c.pop("too-many-lines-threshold"),
+        lambda r, c: c.update({"too-many-lines-threshold": 61}),
+        lambda r, c: c.update({"max-foo": 1}),
+        lambda r, c: r["small"]["rust"]["limits"].pop("too-many-lines-threshold"),
+        lambda r, c: r["small"]["rust"]["limits"].update({"cognitive-complexity-threshold": 9}),
+        lambda r, c: r["complex"]["rust"]["limits"].update({"too-many-lines-threshold": 60}),
+    ],
+)
+def test_a_broken_rust_limit_fails(change: RustChange) -> None:
+    rules, clippy = rust_sample()
+    change(rules, clippy)
+    found = rust_problems(rules, clippy)
+    assert found, "a broken limit must be reported"
+    assert "rust limits" in found[0], found

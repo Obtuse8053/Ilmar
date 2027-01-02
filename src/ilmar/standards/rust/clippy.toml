@@ -1,0 +1,4 @@
+# Cognitive complexity above this is reported by clippy::cognitive_complexity (ADR-0056 §5).
+cognitive-complexity-threshold = 8
+# A function with more lines than this is reported by clippy::too_many_lines.
+too-many-lines-threshold = 60

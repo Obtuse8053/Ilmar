@@ -8,7 +8,7 @@
 [small-functions]
 purpose = "A function is small enough to understand at once."
 python = { rules = ["C901", "PLR0915"], limits = { max-complexity = 8, max-statements = 50 } }
-rust = { instruction = "A function does one thing and stays short" }
+rust = { rules = ["clippy::cognitive_complexity", "clippy::too_many_lines"], limits = { cognitive-complexity-threshold = 8, too-many-lines-threshold = 60 } }
 
 [layout]
 purpose = "All code is laid out the same way."
