@@ -40,7 +40,7 @@ from ilmar.core.cancel_watcher import WATCH_INTERVAL_SECONDS
 from ilmar.core.cancellation import cancel_requests, cancellation_accepted
 from ilmar.core.clock import NonDecreasingClock
 from ilmar.core.components import Components
-from ilmar.core.corrections import change_request_of
+from ilmar.core.corrections import change_request_of, next_correction
 from ilmar.core.effects import (
     NEVER_TRANSIENT,
     ClaimChangedError,
@@ -156,9 +156,11 @@ class Coordinator:
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
         max_open_change_requests: int | None = None,
         wait_for_next_day: bool = False,
+        max_corrections: int = 0,
     ) -> None:
         self._c = components
         self._max_open_change_requests = max_open_change_requests
+        self._max_corrections = max_corrections
         self._wait_for_next_day = wait_for_next_day
         self._effects = effects
         self._events = events or effects.events
@@ -203,6 +205,7 @@ class Coordinator:
         watch_interval_seconds: float = WATCH_INTERVAL_SECONDS,
         max_open_change_requests: int | None = None,
         wait_for_next_day: bool = False,
+        max_corrections: int = 0,
     ) -> Coordinator:
         """Wire the journal, the fenced Verifier and the effects for ``components``.
 
@@ -274,6 +277,7 @@ class Coordinator:
             watch_interval_seconds=watch_interval_seconds,
             max_open_change_requests=max_open_change_requests,
             wait_for_next_day=wait_for_next_day,
+            max_corrections=max_corrections,
         )
         if new_id is not None:
             coordinator._new_id = new_id
@@ -319,7 +323,11 @@ class Coordinator:
         admitting = behind is None and suspended is None and not stopping
         full = None
         if admitting:
-            full = self._waiting_for_review() or self._waiting_for_next_day(now)
+            next_day = self._waiting_for_next_day(now)
+            if next_day is None and (correction := self._next_correction(cleared)) is not None:
+                self.take_retry_requests(results, not_now=cleared)
+                return correction  # ADR-0048: a correction goes before new work
+            full = self._waiting_for_review() or next_day
         if full is not None:
             results.append(WorkerResult("admission", Outcome.WAITING, full))
         if not admitting or full is not None:  # otherwise the label stays for a later pass
@@ -400,6 +408,17 @@ class Coordinator:
         if limit is None or (waiting := open_change_requests(self._store)) < limit:
             return None
         return f"{waiting} change requests wait for a person; no new task until one is decided"
+
+    def _next_correction(self, cleared: frozenset[TaskRef]) -> Task | None:
+        """ADR-0048: the task of an open change request whose checks failed, if it may
+        be corrected now. It opens no change request, so the limit on open change
+        requests does not hold it back. With ``max_corrections`` 0 nothing is asked."""
+        task = next_correction(
+            self._c, limit=self._max_corrections, needs_attention=needs_attention
+        )
+        if task is None or task.ref in cleared:
+            return None
+        return task
 
     def _waiting_for_next_day(self, now: datetime) -> str | None:
         """A wait, not a suspension, when the daily allowance is used up and

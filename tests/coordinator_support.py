@@ -171,6 +171,8 @@ class Setup:
         execution_wall_seconds: float | None = None,
         budget: BudgetLimits | None = None,
         kill_switch: Callable[[], bool] = lambda: False,
+        max_corrections: int = 0,
+        max_open_change_requests: int | None = None,
     ) -> Coordinator:
         return Coordinator.create(
             self.components,
@@ -185,6 +187,8 @@ class Setup:
             new_id=lambda: next(self.ids),
             new_token=lambda: "tok-" + next(self.ids),
             watch_interval_seconds=watch_interval_seconds,
+            max_corrections=max_corrections,
+            max_open_change_requests=max_open_change_requests,
         )
 
 
