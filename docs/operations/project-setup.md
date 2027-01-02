@@ -77,8 +77,10 @@ A rule that is new for a repository may break code that was already there. Ilmar
 `standards` once more on the base revision of the change, in a sandbox of its own. If the base
 fails the same way, the change is not rejected for it. It is published for human review, and
 the review reason starts with `older-code:`. The evidence `standards (base)` shows the base run.
-The way out is a task that brings the older code within the rule. A change that adds new
-breaks of the rule, or fails any other required check, is still rejected.
+Ilmar does not compare the two runs, so the change may also have added new breaks of the rule:
+look for that when you review it. The way out is a task that brings the older code within the
+rule. From then on, a change that breaks it is rejected again. A change that fails any other
+required check is always rejected.
 
 Expect a short file in `docs/decisions/` when a change makes a design decision. You accept
 the decision by merging it.
