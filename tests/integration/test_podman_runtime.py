@@ -382,6 +382,39 @@ def test_a_stop_kills_every_process_in_the_sandbox_and_nothing_writes_afterwards
     assert runtime.find(NAME) is None
 
 
+def test_standards_folder_is_readable_and_never_writable(
+    layout: WorkspaceLayout, tmp_path: Path
+) -> None:
+    standards = tmp_path / "standards"
+    standards.mkdir()
+    (standards / "rule.md").write_text("rule\n")
+    runtime = PodmanRuntime(layout=layout)
+    workspace = make_workspace(layout)
+    spec = ContainerSpec(
+        image=IMAGE,
+        host_workspace=workspace,
+        name=PROFILE,
+        owner=OWNER,
+        workspace_identity=identity_of(workspace),
+        standards_folder=standards,
+    )
+    handle = runtime.start(spec)
+    try:
+        sandbox = (runtime, handle)
+        target = "/opt/ilmar-standards/rule.md"
+        assert inside(sandbox, ["cat", target]) == "rule\n"
+        for script in (
+            'echo change >> "$1"',  # change an existing file
+            'rm "$1"',  # remove it
+            'touch "$(dirname "$1")/new.md"',  # create a file in the folder
+        ):
+            result = runtime.run(handle, sh(script, target), timeout_seconds=30)
+            assert not result.succeeded, script
+        assert (standards / "rule.md").read_text() == "rule\n"
+    finally:
+        runtime.stop(handle, owner=OWNER)
+
+
 def test_an_image_pulled_by_digest_is_not_known_by_its_tag(tmp_path: Path) -> None:
     """Why run 46180732788's one attempt could not start (#93).
 

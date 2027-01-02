@@ -78,6 +78,7 @@ from ilmar.domain.errors import (
     ProviderError,
 )
 from ilmar.domain.workspace import (
+    STANDARDS_MOUNT,
     STOP_POLL_SECONDS,
     CommandResult,
     ContainerHandle,
@@ -626,6 +627,26 @@ class GatewaySettings:
         return pinned
 
 
+def _check_standards_folder(folder: Path | None) -> None:
+    """Refuse a standards folder that cannot be mounted, before anything is started
+    (ADR-0056 §4). Its path is checked the same way as the other mounts."""
+    if folder is None:
+        return
+    if _UNSAFE_IN_MOUNT.search(str(folder)):
+        raise ProviderError(f"standards folder path not usable in a mount option: {folder}")
+    if not folder.is_dir():
+        raise ProviderError(f"standards folder is not an existing folder: {folder}")
+
+
+def _standards_arguments(spec: ContainerSpec) -> list[str]:
+    """``--mount`` for the standards folder, always read-only: the sandbox reads Ilmar's
+    rules and cannot change them (ADR-0056 §4)."""
+    if spec.standards_folder is None:
+        return []
+    mount = f"type=bind,source={spec.standards_folder},destination={STANDARDS_MOUNT},ro=true"
+    return ["--mount", mount]
+
+
 def _lifetime_arguments(spec: ContainerSpec) -> list[str]:
     """``--timeout``: conmon, the per-container monitor, kills the container this
     many seconds after it starts, whether or not Ilmar is still running
@@ -710,6 +731,7 @@ class PodmanRuntime:
         self._check_network(spec)
         env = self._container_env(spec.env)
         self._check_image_and_workspace(spec)
+        _check_standards_folder(spec.standards_folder)
         self._release_quarantine(spec.workspace_identity, spec.name)
         self._remove_previous_sandbox(spec)
         network_args = self._network_arguments(spec.network, spec.name)
@@ -1134,6 +1156,7 @@ class PodmanRuntime:
             args.append("--init")
         args += self._sealed_arguments(spec, workdir)
         args += _lifetime_arguments(spec)
+        args += _standards_arguments(spec)
         for key, value in (_owner_labels(spec.owner) | {LABEL_ROLE: ROLE_SANDBOX}).items():
             args += ["--label", f"{key}={value}"]
         return [*args, spec.image, *profile.keepalive]
