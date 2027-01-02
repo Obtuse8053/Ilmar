@@ -555,7 +555,7 @@ def check_final_costs(
             )
 
 
-def check_commit(  # noqa: C901 - older than the size limit
+def check_commit(
     fence: Fence,
     changes: Commit,
     *,
@@ -591,54 +591,95 @@ def check_commit(  # noqa: C901 - older than the size limit
             raise ExecutionNotFoundError(execution_id)
         return found
 
+    final_ops = _check_operations(changes, fence, operation, current_execution)
+    _check_resources(changes, resource, current_execution)
+    _check_expected(changes, current_execution)
+    _check_candidates(changes, execution, operation, final_ops)
+
+
+def _check_operations(
+    changes: Commit,
+    fence: Fence,
+    operation: Callable[[str], Operation | None],
+    current: Callable[[str], Execution],
+) -> dict[str, Operation]:
+    """Check each operation of the commit; return them by key as they will be stored."""
     final_ops: dict[str, Operation] = {}
     for new in changes.operations:
-        if new.epoch != fence.epoch:
-            raise LedgerIntegrityError(f"operation {new.key} carries another epoch")
-        if new.execution_id is None:
-            # Instance-scoped (ADR-0026 §5): ``Operation`` admits it only for the
-            # closed set of kinds; its key carries this instance.
-            if not new.kind.instance_scoped or not new.key.startswith(
-                f"{new.kind.value}:{fence.instance_id}:1:"
-            ):
-                raise LedgerIntegrityError(f"operation {new.key} names no execution")
-        else:
-            owner = current_execution(new.execution_id)
-            if new.attempt != owner.attempt:
-                raise LedgerIntegrityError(
-                    f"operation {new.key} is for attempt {new.attempt}, "
-                    f"but {owner.id} is at attempt {owner.attempt}"
-                )
-        stored = operation(new.key)
-        if new.version == 1:
-            if stored is not None:
-                raise ConcurrencyConflictError(f"operation {new.key} already exists")
-            if new.status is not OperationStatus.INTENDED:
-                raise LedgerIntegrityError(f"operation {new.key} must start as intended")
-        else:
-            _check_operation_update(stored, new)
+        _check_operation_owner(new, fence, current)
+        _check_operation_change(new, operation(new.key))
         final_ops[new.key] = new
+    return final_ops
 
+
+def _check_operation_owner(
+    new: Operation, fence: Fence, current: Callable[[str], Execution]
+) -> None:
+    if new.epoch != fence.epoch:
+        raise LedgerIntegrityError(f"operation {new.key} carries another epoch")
+    if new.execution_id is None:
+        # Instance-scoped (ADR-0026 §5): ``Operation`` admits it only for the
+        # closed set of kinds; its key carries this instance.
+        if not new.kind.instance_scoped or not new.key.startswith(
+            f"{new.kind.value}:{fence.instance_id}:1:"
+        ):
+            raise LedgerIntegrityError(f"operation {new.key} names no execution")
+    else:
+        owner = current(new.execution_id)
+        if new.attempt != owner.attempt:
+            raise LedgerIntegrityError(
+                f"operation {new.key} is for attempt {new.attempt}, "
+                f"but {owner.id} is at attempt {owner.attempt}"
+            )
+
+
+def _check_operation_change(new: Operation, stored: Operation | None) -> None:
+    if new.version == 1:
+        if stored is not None:
+            raise ConcurrencyConflictError(f"operation {new.key} already exists")
+        if new.status is not OperationStatus.INTENDED:
+            raise LedgerIntegrityError(f"operation {new.key} must start as intended")
+    else:
+        _check_operation_update(stored, new)
+
+
+def _check_resources(
+    changes: Commit,
+    resource: Callable[[str], Resource | None],
+    current: Callable[[str], Execution],
+) -> None:
     for new_resource in changes.resources:
-        owner = current_execution(new_resource.execution_id)
-        stored_resource = resource(new_resource.key)
-        if new_resource.version == 1:
-            if stored_resource is not None:
-                raise ConcurrencyConflictError(f"resource {new_resource.key} already exists")
-            if new_resource.status is not ResourceStatus.INTENDED:
-                raise LedgerIntegrityError(f"resource {new_resource.key} must start as intended")
-            if new_resource.attempt != owner.attempt:
-                raise LedgerIntegrityError(f"resource {new_resource.key} is for another attempt")
-        else:
-            _check_resource_update(stored_resource, new_resource)
+        owner = current(new_resource.execution_id)
+        _check_resource_change(new_resource, owner, resource(new_resource.key))
 
+
+def _check_resource_change(new: Resource, owner: Execution, stored: Resource | None) -> None:
+    if new.version == 1:
+        if stored is not None:
+            raise ConcurrencyConflictError(f"resource {new.key} already exists")
+        if new.status is not ResourceStatus.INTENDED:
+            raise LedgerIntegrityError(f"resource {new.key} must start as intended")
+        if new.attempt != owner.attempt:
+            raise LedgerIntegrityError(f"resource {new.key} is for another attempt")
+    else:
+        _check_resource_update(stored, new)
+
+
+def _check_expected(changes: Commit, current: Callable[[str], Execution]) -> None:
     for execution_id, version in changes.expected:
-        if current_execution(execution_id).version != version:
+        if current(execution_id).version != version:
             raise ConcurrencyConflictError(
                 f"execution {execution_id} is no longer at version {version}; "
                 "this worker's view is stale"
             )
 
+
+def _check_candidates(
+    changes: Commit,
+    execution: Callable[[str], Execution | None],
+    operation: Callable[[str], Operation | None],
+    final_ops: dict[str, Operation],
+) -> None:
     # A candidate exists only together with the freeze that produced it, on
     # every path into the store: never on a new execution, and never changed
     # (or re-based) by any transition without a matching successful freeze.
