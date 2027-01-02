@@ -243,19 +243,21 @@ def _check_context(fence: Fence, context: EventContext) -> None:
         raise LedgerIntegrityError("only the migration writes migration events")
 
 
-def check_pairing(  # noqa: C901 - older than the size limit
+_Key = tuple[str, str]
+_Row = tuple[EventType | None, int, str, str | None]
+"""What a changed row expects: the event type (None when any mandatory type will do), the
+new version, the new status, and the stored status the event must start from."""
+
+
+def _expected_rows(
     changes: Commit,
-    events: Sequence[Event],
     *,
     execution: Callable[[str], Execution | None],
     operation: Callable[[str], Operation | None],
     resource: Callable[[str], Resource | None],
-) -> None:
-    """Exactly one mandatory event per changed row, matching its key, new version and
-    new status, with ``from`` equal to the stored row's status; and no mandatory
-    event without a changed row (ADR-0024 §2, layer 2). Raises ``LedgerIntegrityError``.
-    """
-    expected: dict[tuple[str, str], tuple[EventType | None, int, str, str | None]] = {}
+) -> dict[_Key, _Row]:
+    """The event that each changed row must have, keyed by its subject."""
+    expected: dict[_Key, _Row] = {}
     for e, _ in changes.created:
         expected[("execution", e.id)] = (EventType.EXECUTION_CREATED, e.version, e.state.value,
                                          None)  # fmt: skip
@@ -274,7 +276,37 @@ def check_pairing(  # noqa: C901 - older than the size limit
         stored_resource = resource(r.key)
         previous = None if stored_resource is None else stored_resource.status.value
         expected[("resource", resource_ref(r.key))] = (None, r.version, r.status.value, previous)
-    seen: set[tuple[str, str]] = set()
+    return expected
+
+
+def _check_row(event: Event, key: _Key, status: str, row: _Row) -> None:
+    """One event against the changed row it pairs with: its type, version, new status and
+    the stored status it starts from."""
+    kind, version, new_status, before = row
+    if kind is not None and event.type is not kind:
+        raise LedgerIntegrityError(f"{key[0]} {key[1]} has {event.type.value}, not {kind.value}")
+    if event.data.get("version") != version or status != new_status:
+        raise LedgerIntegrityError(f"the event for {key[0]} {key[1]} does not match its row")
+    if event.data.get("from") != before:
+        raise LedgerIntegrityError(
+            f"the event for {key[0]} {key[1]} does not start from the stored status"
+        )
+
+
+def check_pairing(
+    changes: Commit,
+    events: Sequence[Event],
+    *,
+    execution: Callable[[str], Execution | None],
+    operation: Callable[[str], Operation | None],
+    resource: Callable[[str], Resource | None],
+) -> None:
+    """Exactly one mandatory event per changed row, matching its key, new version and
+    new status, with ``from`` equal to the stored row's status; and no mandatory
+    event without a changed row (ADR-0024 §2, layer 2). Raises ``LedgerIntegrityError``.
+    """
+    expected = _expected_rows(changes, execution=execution, operation=operation, resource=resource)
+    seen: set[_Key] = set()
     for event in events:
         if event.type not in MANDATORY_TYPES:
             raise LedgerIntegrityError(f"{event.type.value} is not a mandatory event of a commit")
@@ -284,17 +316,7 @@ def check_pairing(  # noqa: C901 - older than the size limit
         if key in seen:
             raise LedgerIntegrityError(f"a second event for {key[0]} {key[1]}")
         seen.add(key)
-        kind, version, new_status, before = expected[key]
-        if kind is not None and event.type is not kind:
-            raise LedgerIntegrityError(
-                f"{key[0]} {key[1]} has {event.type.value}, not {kind.value}"
-            )
-        if event.data.get("version") != version or status != new_status:
-            raise LedgerIntegrityError(f"the event for {key[0]} {key[1]} does not match its row")
-        if event.data.get("from") != before:
-            raise LedgerIntegrityError(
-                f"the event for {key[0]} {key[1]} does not start from the stored status"
-            )
+        _check_row(event, key, status, expected[key])
     missing = expected.keys() - seen
     if missing:
         raise LedgerIntegrityError(f"changed rows without an event: {sorted(missing)}")
