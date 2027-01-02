@@ -1,73 +1,90 @@
-# ADR-0057: Database queries are written with SQLAlchemy
+# ADR-0057: Every Python project uses SQLAlchemy and Alembic for its database, Ilmar too
 
 - Status: Accepted (2027-01-02, maintainer approval on PR #391)
 - Date: 2027-01-02
-- Sources: none external; three experiments, below · Findings: none
+- Sources: none external; the experiments below · Findings: none
 - Issues: none
-- Builds on ADR-0003 (an adapter may have a dependency, as an extra), ADR-0005, ADR-0020 and
-  ADR-0055.
+- Builds on ADR-0003 (an adapter may have a dependency, as an extra), ADR-0005, ADR-0020, ADR-0024
+  and ADR-0055.
 
 ## Context and problem
 
 The SQLite store writes its queries as text. Fifteen of them are put together from pieces, such as a
 list of columns, and each needs a comment that turns off the check for SQL injection. They are safe
-today, but the check can no longer tell a safe one from a mistake. The maintainer wants queries
-written with SQLAlchemy, here and in every Python repository that Ilmar builds.
+today, but the check can no longer tell a safe one from a mistake. Its migrations are SQL scripts that
+the store counts and runs itself.
 
-Three experiments on 2027-01-02, with those fifteen queries and SQLAlchemy 2.0.59:
+The maintainer wants one architecture for all projects: queries with SQLAlchemy and migrations with
+Alembic, in Ilmar and in every Python repository that Ilmar builds.
 
-| Way | One query | A recovery test that reads a lot |
-| --- | --- | --- |
-| Text, as today | 0.02 ms | 13 s |
-| SQLAlchemy translates the statement at each use | 0.3 ms | 37 s |
-| SQLAlchemy's own engine and connection | 0.2 ms | 37 s |
-| SQLAlchemy translates each statement once | 0.02 ms | 16 s |
+Experiments on 2027-01-02, with Ilmar's own store:
 
-The engine has a second problem. When it first connects, it rolls back what is open on the
-connection. An engine made in the middle of a transaction therefore undid it.
+- **Everything was moved to SQLAlchemy's engine and Alembic.** The twelve steps of the schema became
+  twelve Alembic revisions with exactly the same SQL.
+- **A copy of a database in use** kept all 28 triggers and every row. A new database got the same 28.
+- **Failures in the middle** of an upgrade, and killing the process there, left the database as it was.
+- **The release before this change** still opened a database that Alembic had marked.
+- **Alembic loses triggers.** SQLite cannot change most things about a column, so Alembic copies the
+  table and drops the old one. Its triggers go with it, without a warning. Alembic also does not see
+  that a trigger is missing or has changed. 13 of Ilmar's 15 tables have triggers.
+- **Time:** a query takes about 0.12 ms instead of 0.02 ms. Starting Ilmar takes as long as before. The
+  whole test suite needs about twice the computing time (513 instead of 245 seconds).
+- **The whole test suite** ran on it. Three tests that run Ilmar without any installed package need the
+  new ones; the tests that build old databases or look inside the store were adapted.
 
 ## Considered options
 
-1. **Keep the text, with a reason next to each comment.** No dependency, but the check stays off.
-2. **SQLAlchemy's engine and connection.** The usual way, but slower, and it takes over the
-   transactions and the errors that the journal and the fencing rely on (ADR-0020).
-3. **SQLAlchemy for the statements, `sqlite3` to run them.** **Chosen.**
+1. **Keep SQL text.** No dependency, but the check stays off, and Ilmar differs from what it builds.
+2. **SQLAlchemy for the statements only,** with `sqlite3` to run them and Ilmar's own migrations. The
+   fastest, but an exception that exists in no other project.
+3. **SQLAlchemy's engine and Alembic, everywhere.** **Chosen.**
 
 ## Decision
 
-### 1. In the SQLite store
+### 1. In every Python repository
 
-- A module next to the store names its tables and columns. Every `SELECT`, `INSERT`, `UPDATE`
-  and `DELETE` is an expression on them. Each is translated to SQL once and then reused.
-- `sqlite3` still opens the database and runs everything. Transactions, locks, errors and the
-  database format do not change.
-- The migrations, their triggers and every `PRAGMA` stay SQL text. Databases in use were made by
-  exactly that text, and SQLAlchemy has no triggers.
-- This is done in steps, and each step keeps the store's tests as they are.
+The instructions for Python (ADR-0055) say:
 
-### 2. The dependency
+> Write database queries with SQLAlchemy, not as SQL text, and change the database's structure with
+> Alembic. Alembic does not notice triggers: write them into the migration by hand, create them again
+> when a table is rebuilt, and test that they are all there after the upgrade.
 
-- SQLAlchemy 2.0 (MIT) is the extra `ilmar[sqlite]`. The core still has no dependency (ADR-0003).
-- It brings `typing_extensions` (PSF-2.0) and, on most systems, `greenlet` (MIT and PSF-2.0). The
-  licence check accepts all three.
-- A machine that runs Ilmar needs it for the Python that Ilmar runs with, **before** the first
-  version that uses it is installed. So do the images in which Ilmar's own code is changed and
-  checked, and the locked packages of the manual live workflows.
+### 2. In Ilmar
 
-### 3. In every Python repository
+- A module next to the store names its tables and columns. Every `SELECT`, `INSERT`, `UPDATE` and
+  `DELETE` is an expression on them, run by SQLAlchemy's connection.
+- The store keeps one connection under its lock. A transaction that writes still begins with
+  `BEGIN IMMEDIATE`, and every commit is still on disk before it returns (ADR-0020).
+- Callers still get `sqlite3`'s errors, so nothing outside the store knows SQLAlchemy.
+- Each step of the schema is an Alembic revision, `0001` to `0012`, with the SQL it has today. Databases
+  in use were made by exactly that.
+- Upgrades still run only under the instance lock, in one transaction with the claim and the event
+  baseline (ADR-0024 §8). Opening a database still never upgrades it.
+- A database from before this change is marked with the revision it has, at its next claim.
+- `PRAGMA user_version` stays and always equals the revision. Older releases and the installer know a
+  database by it. If the two differ, Ilmar refuses the database.
+- A test compares every trigger after an upgrade with those of a new database.
 
-The instructions for Python (ADR-0055) say that database queries are written with SQLAlchemy and not
-as SQL text, and that migrations and triggers may be SQL. A repository's own instructions still win.
+This is done in steps that each leave Ilmar working.
+
+### 3. The dependencies
+
+- SQLAlchemy 2.0 and Alembic are the extra `ilmar[sqlite]`. The core still has no dependency (ADR-0003).
+- They bring `typing_extensions`, Mako, MarkupSafe and, on most systems, `greenlet`. The licence check
+  accepts all of them.
+- A machine that runs Ilmar needs them for the Python that Ilmar runs with, **before** the first version
+  that uses them is installed. So do the images in which Ilmar's own code is changed and checked, and
+  the locked packages of the manual live workflows.
 
 ## Consequences
 
+- Good: one way to work with a database, in every project.
 - Good: no value or name can slip into a query as text, and the check for it is on everywhere.
-- Good: a wrong column name fails when the store is loaded, not when the query first runs.
-- Bad: the first dependency of a part that every installation uses. It has to be updated and watched.
-- Bad: starting Ilmar takes about 0.2 seconds longer.
+- Bad: the first dependencies of a part that every installation uses. They have to be updated and
+  watched.
+- Bad: queries are slower. Ilmar runs few of them, but its tests run very many and take longer.
 - Bad: the columns are written twice, in the migrations and in the tables.
 
 ## Revisit when
 
-- Another database than SQLite is needed: then look at the engine again.
-- SQLAlchemy 2.0 is no longer maintained.
+- The tests of the store take too long, or SQLAlchemy or Alembic is no longer maintained.
