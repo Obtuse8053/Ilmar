@@ -50,6 +50,8 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#98, ADR-0053): an import in an existing test that only gains names no longer makes a pull request
+  wait for the maintainer; any other change to a line of an existing test still does.
 - 2027-01-02 (#337, #262, ADR-0056 §4): a sandbox can be given a read-only standards folder (`ContainerSpec.standards_folder`, mounted at `/opt/ilmar-standards`); nothing uses it yet.
 - 2027-01-02 (#363, #262, ADR-0056 §3): `ilmar project prepare` writes `recipe` and `toolchain` into the
   configuration instead of copied checks; the summary lists the recipe's checks and says that later versions are approved too.

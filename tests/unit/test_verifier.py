@@ -14,7 +14,7 @@ from ilmar.adapters.memory import InMemoryExecutionStore
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.secret_scan import SecretScanner
 from ilmar.core.state_machine import ExecutionStateMachine
-from ilmar.core.verification import Verifier
+from ilmar.core.verification import Verifier, _judged_by_base
 from ilmar.domain.agent import AgentOutcome, AgentResult
 from ilmar.domain.changes import CandidateRevision, RepositoryRef
 from ilmar.domain.errors import ContainmentError, ProviderError
@@ -22,6 +22,7 @@ from ilmar.domain.execution import Execution, ExecutionState
 from ilmar.domain.safety_controls import ILMAR_REPOSITORY, safety_controls
 from ilmar.domain.verification import (
     CheckClass,
+    CheckEvidence,
     EvidenceRecord,
     Independence,
     RuleFiles,
@@ -754,3 +755,75 @@ def test_agent_instructions_elsewhere_stay_review_only(world: World, path: str) 
     )  # fmt: skip
     assert record.verdict is Verdict.PUBLISH_FOR_REVIEW
     assert record.protected_paths == (path,)
+
+
+def _failed_check(*, exit_code: int | None = 1, timed_out: bool = False) -> CheckEvidence:
+    return CheckEvidence(
+        name="standards",
+        check_class=CheckClass.CANDIDATE_EXECUTED,
+        passed=False,
+        detail=f"exit {exit_code}",
+        command=("ruff", "check"),
+        exit_code=exit_code,
+        timed_out=timed_out,
+        job="lint",
+    )
+
+
+def test_a_failure_the_base_revision_has_too_is_excused_for_the_candidate() -> None:
+    candidate = _failed_check()
+    base = _failed_check(exit_code=1)
+
+    judged, reason = _judged_by_base(candidate, base)
+
+    assert judged.passed is False
+    assert judged.required is False
+    assert judged.detail == "exit 1; the older code breaks the rule too"
+    assert reason == "older-code: standards fails on the base revision too"
+
+
+def test_a_failure_the_base_revision_passes_keeps_the_candidate_rejected() -> None:
+    candidate = _failed_check()
+    base = _failed_check(exit_code=0)
+
+    judged, reason = _judged_by_base(candidate, base)
+
+    assert judged == candidate
+    assert judged.required is True
+    assert reason is None
+
+
+def test_a_base_that_timed_out_does_not_excuse_the_candidate() -> None:
+    candidate = _failed_check()
+    base = _failed_check(exit_code=1, timed_out=True)
+
+    judged, reason = _judged_by_base(candidate, base)
+
+    assert judged == candidate
+    assert judged.required is True
+    assert reason is None
+
+
+def test_a_base_whose_sandbox_stopped_does_not_excuse_the_candidate() -> None:
+    candidate = _failed_check()
+    base = _failed_check(exit_code=None)
+
+    judged, reason = _judged_by_base(candidate, base)
+
+    assert judged == candidate
+    assert judged.required is True
+    assert reason is None
+
+
+def test_a_candidate_that_passed_is_never_excused() -> None:
+    candidate = CheckEvidence(
+        name="standards",
+        check_class=CheckClass.CANDIDATE_EXECUTED,
+        passed=True,
+        exit_code=0,
+    )
+
+    judged, reason = _judged_by_base(candidate, _failed_check(exit_code=1))
+
+    assert judged == candidate
+    assert reason is None
