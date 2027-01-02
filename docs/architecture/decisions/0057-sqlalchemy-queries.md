@@ -72,13 +72,21 @@ This is done in steps that each leave Ilmar working.
 - SQLAlchemy 2.0 and Alembic are the extra `ilmar[sqlite]`. The core still has no dependency (ADR-0003).
 - They bring `typing_extensions`, Mako, MarkupSafe and, on most systems, `greenlet`. The licence check
   accepts all of them.
-- A machine that runs Ilmar needs them for the Python that Ilmar runs with, **before** the first version
-  that uses them is installed. So do the images in which Ilmar's own code is changed and checked, and
-  the locked packages of the manual live workflows.
+- **A Python project locks its packages,** as Rust does with `Cargo.lock`: one file in the repository with
+  the exact version and the checksum of every package, also the indirect ones. GitHub's checks, the images
+  and the server all install from it. In Ilmar that replaces the version ranges that its checks use today.
+- **Each release brings its packages.** The installer puts the locked packages in the release's own folder,
+  after checking them against the lock file. Nothing is installed for the whole machine, and going back to
+  an older release also brings back its packages.
+- Ilmar stays source code that the installer unpacks (ADR-0053 §3). It does not become an image: it starts
+  containers itself, and doing that from inside a container needs more rights.
+- **Order:** the lock file, the installer and both images come first. The first change that imports one of
+  these packages comes after them.
 
 ## Consequences
 
 - Good: one way to work with a database, in every project.
+- Good: what is tested is what runs, down to the version of each package.
 - Good: no value or name can slip into a query as text, and the check for it is on everywhere.
 - Bad: the first dependencies of a part that every installation uses. They have to be updated and
   watched.
