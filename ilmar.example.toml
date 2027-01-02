@@ -112,6 +112,12 @@ extra_protected_paths = ["docs/architecture/decisions/"]
 # self_repository = false
 # extra_safety_controls = []
 
+# Instead of the commands below, a recipe can name the checks of a language (ADR-0056 §3).
+# The checks then come from the running release, and each one runs in a job named after
+# the recipe. recipe and toolchain go together; the toolchain must be the recipe's.
+# recipe = "rust"
+# toolchain = "1.100.1"
+
 # Commands of one job share a checkout and sandbox; separate jobs are isolated.
 [[verification.commands]]
 name = "lint"
