@@ -916,7 +916,7 @@ class Event:
         return json.dumps(self.encode(), sort_keys=True, separators=(",", ":"))
 
     @classmethod
-    def from_json(cls, text: str) -> Event:  # noqa: C901, PLR0915 - older than the size limit
+    def from_json(cls, text: str) -> Event:
         """Read a persisted event back, strictly.
 
         The same guarantees as :meth:`create`, checked rather than applied:
@@ -932,103 +932,20 @@ class Event:
         exported lines may ignore unknown fields (ADR-0024 §8); this reader
         does not, because within one schema version Ilmar writes none.
         """
-
-        def bad(reason: str) -> NoReturn:
-            raise CorruptEventError(reason)
-
-        try:
-            raw = json.loads(text)
-        except ValueError:
-            bad("not JSON")
-        except RecursionError:
-            # json.loads recurses per nesting level; a hostile or damaged
-            # line must be reported, not crash the reader.
-            bad("JSON nested too deeply")
-        if not isinstance(raw, dict):
-            bad("not a JSON object")
-        if unknown := sorted(raw.keys() - _TOP_LEVEL):
-            bad(f"unknown fields {unknown}")
-        if raw.get("schema") != SCHEMA:
-            bad("not an ilmar.event/1 event")
-        try:
-            kind = EventType(raw.get("type"))
-        except ValueError:
-            bad(f"unknown event type {raw.get('type')!r}")
-        flags = set()
-        for flag in _FLAGS:
-            if flag in raw:
-                if raw[flag] is not True:
-                    bad(f"flag {flag} must be true when present")
-                flags.add(flag)
-        actor_raw = raw.get("actor")
-        if not isinstance(actor_raw, dict) or not actor_raw.keys() <= {"kind", "ref"}:
-            bad("actor must be an object with kind and ref only")
-        try:
-            actor = Actor(ActorKind(actor_raw.get("kind")), actor_raw.get("ref"))
-        except ValueError as error:
-            bad(f"actor: {error}")
-        seq, at, instance, epoch = (
-            raw.get("seq"),
-            raw.get("at"),
-            raw.get("instance"),
-            raw.get("epoch"),
-        )
-        if type(seq) is not int or seq < 1:
-            bad("a persisted event has a seq of at least 1")
-        if not isinstance(at, str) or not _AT_FORMAT.match(at):
-            bad("at is not an RFC 3339 UTC time with microseconds")
-        try:
-            datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ")  # noqa: DTZ007 - only checked, not kept
-        except ValueError:
-            bad("at is not a valid time")
-        for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
-            if name in raw and not isinstance(raw[name], str):
-                bad(f"{name} must be a string")
-        if not isinstance(instance, str) or type(epoch) is not int:
-            bad("instance and epoch are required")
+        raw = _decode(text)
+        kind, flags = _kind_and_flags(raw)
+        actor = _actor(raw)
+        seq, at, instance, epoch = _envelope_values(raw)
         _check_envelope(kind, instance=instance, epoch=epoch, pass_id=raw.get("pass"),
                         execution=raw.get("execution"), attempt=raw.get("attempt"),
                         operation=raw.get("operation"), run=raw.get("run"),
                         reason=raw.get("reason"), error=CorruptEventError)  # fmt: skip
         if kind in _NEEDS_REASON and "reason" not in raw:
-            bad(f"{kind.value} always records a reason")
-        redactions = 0
-
-        def text_value(name: str, value: str, valid: Callable[[str], bool]) -> None:
-            nonlocal redactions
-            if value == REDACTED:
-                if "redacted" not in flags:
-                    bad(f"{name} is redacted but the event is not flagged")
-                redactions += 1
-            elif not valid(value):
-                bad(f"{name} is not valid")
-            elif looks_like_a_credential(value):
-                bad(f"{name} looks like a credential and was not redacted")
-
-        if "task" in raw:
-            text_value("task", raw["task"], lambda v: _TASK.match(v) is not None)
-        if "message" in raw:
-            text_value("message", raw["message"], is_rendered_message)
-        data = raw.get("data", {})
-        if not isinstance(data, dict) or ("data" in raw and not data):
-            bad("data must be a non-empty object when present")
-        schema = DATA_SCHEMAS[kind]
-        for key, value in data.items():
-            if key not in schema:
-                bad(f"data.{key} is not allowed for {kind.value}")
-            check = schema[key][0]
-            if isinstance(value, str):
-                text_value(f"data.{key}", value, check)
-            elif not check(value):
-                bad(f"data.{key} is not valid")
-        missing = [k for k, (_, required) in schema.items() if required and k not in data]
-        if "truncated" in flags:
-            if data:
-                bad("a truncated event has no data")
-        elif missing:
-            bad(f"{kind.value} needs {missing}")
-        if "redacted" in flags and not redactions:
-            bad("flagged redacted but nothing is redacted")
+            _corrupt(f"{kind.value} always records a reason")
+        redactions = _check_text_fields(raw, flags)
+        data, data_redactions = _check_data(kind, raw, flags)
+        if "redacted" in flags and not redactions + data_redactions:
+            _corrupt("flagged redacted but nothing is redacted")
         event = cls(
             type=kind,
             at=at,
@@ -1048,7 +965,7 @@ class Event:
             flags=frozenset(flags),
         )
         if event.to_json() != text:
-            bad("not in canonical form")
+            _corrupt("not in canonical form")
         return event
 
 
@@ -1058,6 +975,144 @@ _TOP_LEVEL = frozenset(
      "attempt", "task", "operation", "run", "reason", "message", "data", *_FLAGS}
 )  # fmt: skip
 _AT_FORMAT = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
+
+
+def _corrupt(reason: str) -> NoReturn:
+    raise CorruptEventError(reason)
+
+
+def _is_task_ref(value: str) -> bool:
+    return _TASK.match(value) is not None
+
+
+def _decode(text: str) -> dict[str, Any]:
+    """The text as a JSON object with known fields and the schema of this version."""
+    try:
+        raw = json.loads(text)
+    except ValueError:
+        _corrupt("not JSON")
+    except RecursionError:
+        # json.loads recurses per nesting level; a hostile or damaged
+        # line must be reported, not crash the reader.
+        _corrupt("JSON nested too deeply")
+    if not isinstance(raw, dict):
+        _corrupt("not a JSON object")
+    if unknown := sorted(raw.keys() - _TOP_LEVEL):
+        _corrupt(f"unknown fields {unknown}")
+    if raw.get("schema") != SCHEMA:
+        _corrupt("not an ilmar.event/1 event")
+    return raw
+
+
+def _kind_and_flags(raw: Mapping[str, Any]) -> tuple[EventType, frozenset[str]]:
+    """The event type, and the flags, each of which must be ``true`` when present."""
+    try:
+        kind = EventType(raw.get("type"))
+    except ValueError:
+        _corrupt(f"unknown event type {raw.get('type')!r}")
+    flags: set[str] = set()
+    for flag in _FLAGS:
+        if flag in raw:
+            if raw[flag] is not True:
+                _corrupt(f"flag {flag} must be true when present")
+            flags.add(flag)
+    return kind, frozenset(flags)
+
+
+def _actor(raw: Mapping[str, Any]) -> Actor:
+    actor_raw = raw.get("actor")
+    if not isinstance(actor_raw, dict) or not actor_raw.keys() <= {"kind", "ref"}:
+        _corrupt("actor must be an object with kind and ref only")
+    try:
+        return Actor(ActorKind(actor_raw.get("kind")), actor_raw.get("ref"))
+    except ValueError as error:
+        _corrupt(f"actor: {error}")
+
+
+def _envelope_values(raw: Mapping[str, Any]) -> tuple[int, str, str, int]:
+    """The seq, at, instance and epoch, each checked for the type it must have."""
+    seq, at, instance, epoch = (
+        raw.get("seq"),
+        raw.get("at"),
+        raw.get("instance"),
+        raw.get("epoch"),
+    )
+    if type(seq) is not int or seq < 1:
+        _corrupt("a persisted event has a seq of at least 1")
+    if not isinstance(at, str) or not _AT_FORMAT.match(at):
+        _corrupt("at is not an RFC 3339 UTC time with microseconds")
+    try:
+        # Only checked, not kept: the text itself is what is stored.
+        datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+    except ValueError:
+        _corrupt("at is not a valid time")
+    for name in ("instance", "pass", "execution", "operation", "reason", "task", "message"):
+        if name in raw and not isinstance(raw[name], str):
+            _corrupt(f"{name} must be a string")
+    if not isinstance(instance, str) or type(epoch) is not int:
+        _corrupt("instance and epoch are required")
+    return seq, at, instance, epoch
+
+
+def _check_text(name: str, value: str, valid: Callable[[str], bool], flags: frozenset[str]) -> int:
+    """Check one text value; returns 1 when it is the redaction marker, else 0."""
+    if value == REDACTED:
+        if "redacted" not in flags:
+            _corrupt(f"{name} is redacted but the event is not flagged")
+        return 1
+    if not valid(value):
+        _corrupt(f"{name} is not valid")
+    if looks_like_a_credential(value):
+        _corrupt(f"{name} looks like a credential and was not redacted")
+    return 0
+
+
+def _check_text_fields(raw: Mapping[str, Any], flags: frozenset[str]) -> int:
+    """The task and the message; returns how many of them are redacted."""
+    redactions = 0
+    if "task" in raw:
+        redactions += _check_text("task", raw["task"], _is_task_ref, flags)
+    if "message" in raw:
+        redactions += _check_text("message", raw["message"], is_rendered_message, flags)
+    return redactions
+
+
+def _check_data(
+    kind: EventType, raw: Mapping[str, Any], flags: frozenset[str]
+) -> tuple[dict[str, Any], int]:
+    """``data`` against the type's allowlist; returns it with how many values are redacted."""
+    data = raw.get("data", {})
+    if not isinstance(data, dict) or ("data" in raw and not data):
+        _corrupt("data must be a non-empty object when present")
+    redactions = _check_data_values(kind, data, flags)
+    _check_required(kind, data, flags)
+    return data, redactions
+
+
+def _check_data_values(kind: EventType, data: Mapping[str, Any], flags: frozenset[str]) -> int:
+    """Each key is allowed for the type and each value is valid; returns the redacted count."""
+    schema = DATA_SCHEMAS[kind]
+    redactions = 0
+    for key, value in data.items():
+        if key not in schema:
+            _corrupt(f"data.{key} is not allowed for {kind.value}")
+        check = schema[key][0]
+        if isinstance(value, str):
+            redactions += _check_text(f"data.{key}", value, check, flags)
+        elif not check(value):
+            _corrupt(f"data.{key} is not valid")
+    return redactions
+
+
+def _check_required(kind: EventType, data: Mapping[str, Any], flags: frozenset[str]) -> None:
+    """Required keys are present, or a truncated event has no data at all."""
+    schema = DATA_SCHEMAS[kind]
+    missing = [k for k, (_, required) in schema.items() if required and k not in data]
+    if "truncated" in flags:
+        if data:
+            _corrupt("a truncated event has no data")
+    elif missing:
+        _corrupt(f"{kind.value} needs {missing}")
 
 
 def _check_identifiers(
