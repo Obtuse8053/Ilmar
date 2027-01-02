@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, TextIO
 
 from ilmar.adapters.registry import plan
-from ilmar.config import IlmarConfig, load_config, parse_config
+from ilmar.config import STANDARDS_FOLDER, IlmarConfig, load_config, parse_config
 from ilmar.core.layout import WorkspaceLayout
 from ilmar.core.project_setup import (
     Choices,
@@ -376,7 +376,7 @@ def _podman_sandbox(work: Path, instance: str) -> Sandbox:
         handle = runtime.start(ContainerSpec(
             image=image, host_workspace=folder, name=name, owner=owner,
             workspace_identity=ensure_directory(folder, root=work), network=NetworkPolicy.NONE,
-            limits=ResourceLimits(memory_mb=2048),
+            limits=ResourceLimits(memory_mb=2048), standards_folder=STANDARDS_FOLDER,
             lifetime_seconds=sum(c.timeout_seconds for c in commands) + 120,
         ))  # fmt: skip
         exits: dict[str, int | None] = {}

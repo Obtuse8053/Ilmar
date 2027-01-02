@@ -25,6 +25,7 @@ environment variable" (ADR-0007).
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 import re
@@ -46,10 +47,13 @@ from ilmar.domain.verification import (
     DEFAULT_CI_CONFIG_PATHS,
     DEFAULT_JOB,
     DEFAULT_PROTECTED_PATHS,
+    RuleFiles,
     VerificationCommand,
     VerificationPolicy,
 )
 from ilmar.domain.workspace import ResourceLimits
+
+STANDARDS_FOLDER = Path(__file__).resolve().parent / "standards"
 
 PORT_NAMES: tuple[str, ...] = (
     "task_provider",
@@ -541,6 +545,7 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
         raise ConfigError(f"{where} image must be a non-empty string")
     recipe = _recipe(raw, where)
     commands = _verification_commands(raw, recipe, where)
+    rules = rule_files(recipe.name) if recipe is not None else None
     self_repository = raw.get("self_repository", False)
     if not isinstance(self_repository, bool):
         raise ConfigError(f"{where} self_repository must be true or false")
@@ -556,9 +561,43 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
             ci_config_paths=DEFAULT_CI_CONFIG_PATHS + _patterns(raw, "extra_ci_config_paths"),
             limits=ResourceLimits(**limits),
             safety_controls=safety_controls(_patterns(raw, "extra_safety_controls")),
+            rules=rules,
         )
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from None
+
+
+def rule_files(language: str, folder: Path = STANDARDS_FOLDER) -> RuleFiles:
+    """Ilmar's rule files for ``language`` (ADR-0056 §4). The digest covers every file below
+    ``folder / language`` except the ``.md`` instructions, so a changed rule changes the policy."""
+    language_folder = folder / language
+    if not language_folder.is_dir():
+        raise ConfigError(
+            f"no rule files for language {language!r}: {language_folder} is not a folder"
+        )
+    return RuleFiles(folder=folder, digest=_rules_digest(language_folder, folder))
+
+
+def _rules_digest(language_folder: Path, folder: Path) -> str:
+    """``sha256:`` over each rule file: its path relative to ``folder``, then its own digest."""
+    digest = hashlib.sha256()
+    paths = sorted(
+        path.relative_to(folder)
+        for path in language_folder.rglob("*")
+        if path.is_file() and not path.name.endswith(".md")
+    )
+    for relative in paths:
+        content = _read_rule_file(folder / relative)
+        line = f"{relative.as_posix()}\0{hashlib.sha256(content).hexdigest()}\n"
+        digest.update(line.encode("utf-8"))
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _read_rule_file(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except OSError as exc:
+        raise ConfigError(f"cannot read rule file {path}: {exc}") from exc
 
 
 def _recipe(raw: Mapping[str, Any], where: str) -> Recipe | None:

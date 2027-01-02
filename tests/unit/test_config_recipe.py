@@ -1,13 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ilmar.config import PORT_NAMES, parse_config
+from ilmar.config import PORT_NAMES, STANDARDS_FOLDER, parse_config, rule_files
 from ilmar.domain.errors import ConfigError
 from ilmar.domain.recipes import RUST
 
@@ -75,3 +76,71 @@ def test_recipe_errors_say_what_is_wrong(section: dict[str, Any], message: str) 
 def test_toolchain_mismatch_points_to_project_setup() -> None:
     with pytest.raises(ConfigError, match=re.escape("docs/operations/project-setup.md")):
         parse_config(with_verification(recipe="rust", toolchain="1.99.0"), base_dir=BASE)
+
+
+def test_a_recipe_names_ilmars_standards_folder() -> None:
+    policy = parse_config(
+        with_verification(recipe="rust", toolchain=RUST.toolchain), base_dir=BASE
+    ).verification
+    assert policy is not None
+    assert policy.rules is not None
+    assert policy.rules.folder == STANDARDS_FOLDER
+
+
+def test_copied_checks_have_no_rule_files() -> None:
+    policy = parse_config(
+        with_verification(commands=written_out_checks()), base_dir=BASE
+    ).verification
+    assert policy is not None
+    assert policy.rules is None
+
+
+RULES: dict[str, bytes] = {"python/ruff.toml": b"select = ['E']\n", "python/sub/extra.toml": b"x\n"}
+
+
+def make_standards(root: Path, files: dict[str, bytes]) -> Path:
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    return root
+
+
+def test_digest_changes_when_a_rule_changes(tmp_path: Path) -> None:
+    root = make_standards(tmp_path, RULES)
+    before = rule_files("python", root).digest
+    (root / "python" / "ruff.toml").write_bytes(b"select = ['F']\n")
+    assert rule_files("python", root).digest != before
+
+
+def test_digest_changes_when_a_rule_gets_another_name(tmp_path: Path) -> None:
+    root = make_standards(tmp_path, RULES)
+    before = rule_files("python", root).digest
+    (root / "python" / "ruff.toml").rename(root / "python" / "other.toml")
+    assert rule_files("python", root).digest != before
+
+
+def test_digest_ignores_markdown_files(tmp_path: Path) -> None:
+    root = make_standards(tmp_path, RULES | {"python/instructions.md": b"old"})
+    before = rule_files("python", root).digest
+    (root / "python" / "instructions.md").write_bytes(b"new")
+    assert rule_files("python", root).digest == before
+
+
+def test_digest_is_the_same_in_another_folder(tmp_path: Path) -> None:
+    first = make_standards(tmp_path / "one", RULES)
+    second = make_standards(tmp_path / "two", RULES)
+    assert rule_files("python", first).digest == rule_files("python", second).digest
+
+
+def test_digest_is_sha256_of_each_rule_path_and_its_digest(tmp_path: Path) -> None:
+    root = make_standards(tmp_path, {"python/ruff.toml": b"x"})
+    content = hashlib.sha256(b"x").hexdigest()
+    expected = hashlib.sha256(f"python/ruff.toml\0{content}\n".encode()).hexdigest()
+    assert rule_files("python", root).digest == f"sha256:{expected}"
+
+
+def test_a_language_without_a_folder_is_a_config_error(tmp_path: Path) -> None:
+    root = make_standards(tmp_path, RULES)
+    with pytest.raises(ConfigError, match=re.escape(str(root / "java"))):
+        rule_files("java", root)
