@@ -179,6 +179,8 @@ DEFAULT_CI_CONFIG_PATHS: tuple[str, ...] = (
 
 
 DEFAULT_JOB = "default"
+STANDARDS_CHECK = "standards"
+"""The check of Ilmar's own rules (ADR-0056 §4)."""
 _JOB = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
 
 
