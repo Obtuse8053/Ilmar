@@ -23,8 +23,8 @@ does not depend on any of them.
 ## Getting started
 
 ```sh
-python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+uv sync --locked --all-extras  # https://docs.astral.sh/uv/
+. .venv/bin/activate
 pytest
 ilmar config validate ilmar.example.toml
 ```
