@@ -221,17 +221,47 @@ class GitHubClient:
             if url is not None and urllib.parse.urlsplit(url).hostname != self._host:
                 raise ProviderError("GitHub pagination pointed to another host; refusing")
 
-    def _send(
-        self, method: str, url: str, body: Any, *, follow_redirects: bool = True
-    ) -> HttpResponse:
-        key: _MemoryKey = (url, follow_redirects)
-        remembered = self._memory.get(key) if method == "GET" else None
-        headers = {
+    def download(self, path: str, *, limit: int) -> bytes:
+        """The last ``limit`` bytes of what ``path`` leads to (a job's log).
+
+        GitHub answers with a redirect to a signed address on another host. That address
+        is read once, without the token or any other API header, and its errors never
+        show the address (ADR-0026 §1: the token stays with the API host).
+        """
+        if limit < 1:
+            raise ValueError("the number of bytes to download must be at least 1")
+        first = self._transport(
+            HttpRequest("GET", self._base + path, self._api_headers(), None, False)
+        )
+        if first.status == 200:
+            return first.body[-limit:]
+        if not 300 <= first.status < 400:
+            _raise_for_status("GET", self._base + path, first)
+            raise ProviderError(f"GitHub GET {path}: unexpected answer {first.status}")
+        target = _header(first.headers, "location")
+        if target is None or not _is_plain_https(target):
+            raise ProviderError(f"GitHub GET {path}: redirect without a usable address; refusing")
+        # The signed address is the only thing that is fetched here, with no token.
+        second = self._transport(HttpRequest("GET", target, {"User-Agent": "ilmar"}, None, False))
+        if second.status != 200:
+            _raise_for_status("GET", "the log's address", second)
+            raise ProviderError("the log's address: unexpected answer")
+        return second.body[-limit:]
+
+    def _api_headers(self) -> dict[str, str]:
+        return {
             "Accept": "application/vnd.github+json",
             "Authorization": f"Bearer {self._token}",
             "X-GitHub-Api-Version": API_VERSION,
             "User-Agent": "ilmar",
         }
+
+    def _send(
+        self, method: str, url: str, body: Any, *, follow_redirects: bool = True
+    ) -> HttpResponse:
+        key: _MemoryKey = (url, follow_redirects)
+        remembered = self._memory.get(key) if method == "GET" else None
+        headers = self._api_headers()
         if remembered is not None:
             headers["If-None-Match"] = remembered.etag
         data = None
@@ -269,6 +299,15 @@ def _replaces_or_ends(status: int) -> bool:
     """An answer that makes what was remembered wrong: a 200 without an ``ETag``
     replaces it, and a 404, 410 or unfollowed redirect ends it."""
     return status == 200 or status in (404, 410) or 300 <= status < 400
+
+
+def _is_plain_https(url: str) -> bool:
+    """An absolute https URL with a host and no user name or password."""
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and bool(parsed.hostname) and "@" not in parsed.netloc
 
 
 def _header(headers: Mapping[str, str], name: str) -> str | None:
