@@ -36,6 +36,10 @@ execution_wall_seconds = 4200
 # so a restart never shortens it.
 retry_backoff_base_seconds = 300
 retry_backoff_max_seconds = 21600
+# ADR-0048 (#14): corrections a change request gets after its checks failed,
+# from 0 (off) to 2. Reading the logs of failed checks needs the GitHub token's
+# "Actions: read only" permission.
+max_corrections = 0
 
 [adapters.task_provider]
 kind = "github"

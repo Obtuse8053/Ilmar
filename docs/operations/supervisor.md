@@ -296,3 +296,23 @@ The unit runs `ilmar run --loop`, without `--trial`.
   never below 0.
 - **Every suspension stays until a person resumes it** with `ilmar resume`, also
   after an outage has passed.
+
+## Corrections (ADR-0048)
+
+A correction is a second try at a change whose checks failed. When an open change
+request has failed checks on its latest commit, the next pass starts an agent run on
+the same task, adding a commit to the same change request. The agent is given the
+output of the failed checks. Corrections go before new tasks.
+
+It is off by default. To turn it on, set in `[limits]`:
+
+```toml
+max_corrections = 1   # 0 (off, the default), 1 or 2
+```
+
+This is the number of corrections a task may get after its first success.
+
+- **Taking `ilmar:ready` off the ticket stops it.** No further correction starts for
+  that ticket.
+- **The GitHub token needs `Actions: read only`** to read the logs of failed checks.
+  Without it, the agent gets only the names of the failed checks, not their output.
