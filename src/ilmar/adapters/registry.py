@@ -29,7 +29,7 @@ import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast
 
 from ilmar.adapters.credentials import read_credentials
 from ilmar.adapters.options import Options, Secrets
@@ -97,6 +97,13 @@ class Plan:
 
 
 Parser = Callable[[Options, BuildContext], Plan]
+
+
+class StoreReader(ExecutionStore, Protocol):
+    """An execution store that was opened for reading only. Its reader closes it."""
+
+    def close(self) -> None: ...
+
 
 _PORTS: Mapping[str, type] = {
     "task_provider": TaskProvider,
@@ -195,7 +202,7 @@ def plan(config: IlmarConfig, *, registry: Registry = DEFAULT_REGISTRY) -> Bluep
 
 def event_reader(
     config: IlmarConfig, *, registry: Registry = DEFAULT_REGISTRY
-) -> Callable[[], object]:
+) -> Callable[[], StoreReader]:
     """How to open ``config``'s execution store read-only. Only that adapter's options
     are planned, so reading events needs nothing else from the host (no container
     runtime, no agent, no secret). Raises ``ConfigError`` for a store kind that
@@ -216,7 +223,7 @@ def event_reader(
         raise ConfigError(
             f"[adapters.{port}] kind '{adapter.kind}' keeps no event log that can be read here"
         )
-    return store_plan.read_only
+    return cast(Callable[[], StoreReader], store_plan.read_only)
 
 
 def store_writer(
