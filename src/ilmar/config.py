@@ -13,6 +13,9 @@ The verification policy lives here, never in the repository being changed.
 Its path classes can only be *extended* (``extra_*``); the built-in protected,
 check-influencing and CI-configuration paths always apply.
 
+``[verification]`` may name a recipe (``recipe`` and ``toolchain``, together) instead
+of copying its checks; the checks then come from the running release (ADR-0056 §3).
+
 This module validates structure. Adapter kinds and their options are
 validated by the adapter registry (``ilmar.adapters.registry``, ADR-0019),
 which ``ilmar config validate`` also runs. Option keys that look like
@@ -27,7 +30,7 @@ import os
 import re
 import tomllib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -35,6 +38,7 @@ from typing import Any
 from ilmar.domain.budget import BudgetLimits, usd_to_micros
 from ilmar.domain.errors import ConfigError
 from ilmar.domain.gates import ILMAR_REPOSITORY_ID
+from ilmar.domain.recipes import RECIPES, Recipe
 from ilmar.domain.safety_controls import ILMAR_REPOSITORY as ILMAR_PROTECTED_PATHS
 from ilmar.domain.safety_controls import safety_controls
 from ilmar.domain.verification import (
@@ -519,6 +523,8 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
         {
             "image",
             "commands",
+            "recipe",
+            "toolchain",
             "extra_protected_paths",
             "extra_check_influencing_paths",
             "extra_ci_config_paths",
@@ -533,14 +539,8 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
     image = raw.get("image")
     if not isinstance(image, str) or not image:
         raise ConfigError(f"{where} image must be a non-empty string")
-    commands_raw = raw.get("commands", [])
-    if not isinstance(commands_raw, list) or not commands_raw:
-        raise ConfigError(f"{where} needs at least one [[verification.commands]] table")
-    commands: list[VerificationCommand] = []
-    for index, entry in enumerate(commands_raw):
-        commands.append(
-            _parse_verification_command(entry, f"[[verification.commands]] #{index + 1}")
-        )
+    recipe = _recipe(raw, where)
+    commands = _verification_commands(raw, recipe, where)
     self_repository = raw.get("self_repository", False)
     if not isinstance(self_repository, bool):
         raise ConfigError(f"{where} self_repository must be true or false")
@@ -548,18 +548,76 @@ def _parse_verification(raw: Mapping[str, Any]) -> VerificationPolicy:
     try:
         return VerificationPolicy(
             image=image,
-            commands=tuple(commands),
+            commands=commands,
             protected_paths=DEFAULT_PROTECTED_PATHS
             + (ILMAR_PROTECTED_PATHS if self_repository else ())
             + _patterns(raw, "extra_protected_paths"),
-            check_influencing_paths=DEFAULT_CHECK_INFLUENCING_PATHS
-            + _patterns(raw, "extra_check_influencing_paths"),
+            check_influencing_paths=_check_influencing_paths(raw, recipe),
             ci_config_paths=DEFAULT_CI_CONFIG_PATHS + _patterns(raw, "extra_ci_config_paths"),
             limits=ResourceLimits(**limits),
             safety_controls=safety_controls(_patterns(raw, "extra_safety_controls")),
         )
     except ValueError as exc:
         raise ConfigError(f"{where}: {exc}") from None
+
+
+def _recipe(raw: Mapping[str, Any], where: str) -> Recipe | None:
+    """Reads ``recipe`` and ``toolchain``, which are set together or not at all (ADR-0056 §3)."""
+    if "recipe" not in raw and "toolchain" not in raw:
+        return None
+    if "recipe" not in raw or "toolchain" not in raw:
+        missing = "toolchain" if "recipe" in raw else "recipe"
+        raise ConfigError(
+            f"{where} {missing} is missing: recipe and toolchain must be set together"
+        )
+    recipe = _known_recipe(raw["recipe"], where)
+    if "commands" in raw:
+        raise ConfigError(
+            f"{where} commands cannot be set next to recipe: the recipe supplies the checks; "
+            "remove commands or remove recipe"
+        )
+    toolchain = raw["toolchain"]
+    if toolchain != recipe.toolchain:
+        raise ConfigError(
+            f"{where} toolchain {toolchain!r} is not the toolchain of recipe {recipe.name!r} "
+            f"({recipe.toolchain!r}): the images of this configuration were made for the old "
+            "version, so the repository must be prepared again (see "
+            "docs/operations/project-setup.md)"
+        )
+    return recipe
+
+
+def _known_recipe(name: Any, where: str) -> Recipe:
+    for recipe in RECIPES:
+        if recipe.name == name:
+            return recipe
+    known = ", ".join(recipe.name for recipe in RECIPES)
+    raise ConfigError(f"{where} recipe {name!r} is unknown; the recipes are: {known}")
+
+
+def _verification_commands(
+    raw: Mapping[str, Any], recipe: Recipe | None, where: str
+) -> tuple[VerificationCommand, ...]:
+    """The recipe's checks, each in a job named after the recipe, or the copied commands."""
+    if recipe is not None:
+        return tuple(replace(check, job=recipe.name) for check in recipe.checks)
+    commands_raw = raw.get("commands", [])
+    if not isinstance(commands_raw, list) or not commands_raw:
+        raise ConfigError(f"{where} needs at least one [[verification.commands]] table")
+    return tuple(
+        _parse_verification_command(entry, f"[[verification.commands]] #{index + 1}")
+        for index, entry in enumerate(commands_raw)
+    )
+
+
+def _check_influencing_paths(raw: Mapping[str, Any], recipe: Recipe | None) -> tuple[str, ...]:
+    """Built-in paths, then the recipe's, then the operator's additions (ADR-0056 §3)."""
+    recipe_paths = recipe.check_influencing if recipe is not None else ()
+    return (
+        DEFAULT_CHECK_INFLUENCING_PATHS
+        + recipe_paths
+        + _patterns(raw, "extra_check_influencing_paths")
+    )
 
 
 def _parse_verification_command(entry: Any, at: str) -> VerificationCommand:
