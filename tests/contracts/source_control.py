@@ -598,6 +598,14 @@ class SourceControlContract:
         change_request = provider.upsert_change_request(self._spec(repo))
         assert isinstance(provider.checks(change_request), ChecksSummary)
 
+    def test_a_revision_without_failed_checks_has_no_failure_output(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        head = provider.branch_head(repo, "main")
+        assert head is not None
+        assert provider.failure_output(repo, revision=head) == ()
+        assert provider.failure_output(repo, revision="0" * 40) == ()
+
     def test_labels_are_added_and_never_removed(
         self, provider: SourceControlProvider, repo: RepositoryRef
     ) -> None:

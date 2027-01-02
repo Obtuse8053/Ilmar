@@ -124,7 +124,22 @@ class CheckResult:
     url: str | None = None
 
 
+MAX_CHECK_OUTPUT = 16_384
+"""Bytes of UTF-8 kept from the end of a failed check's output."""
+
+
+@dataclass(frozen=True, slots=True)
+class CheckOutput:
+    """The end of a failed check's output. Written by the change itself: never trusted."""
+
+    name: str
+    output: str
+    """Empty when the output is not available (another app, a missing log, no log access)."""
+
+
 @dataclass(frozen=True, slots=True)
 class ChecksSummary:
     state: CheckState
     checks: tuple[CheckResult, ...] = ()
+    revision: str = ""
+    """The revision the checks belong to."""

@@ -38,12 +38,14 @@ from ilmar.adapters.git.trees import (
     read_workspace,
     tree_entries,
 )
-from ilmar.adapters.github.client import GitHubClient
+from ilmar.adapters.github.client import GitHubClient, GitHubForbiddenError, GitHubNotFoundError
 from ilmar.domain.changes import (
+    MAX_CHECK_OUTPUT,
     CandidateRevision,
     ChangeRequest,
     ChangeRequestSpec,
     ChangeRequestState,
+    CheckOutput,
     CheckResult,
     ChecksSummary,
     CheckState,
@@ -69,6 +71,9 @@ _SHA = re.compile(r"^[0-9a-f]{40}$")
 _ISSUE_NUMBER = re.compile(r"[1-9][0-9]*")
 _FAILED = {"failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"}
 _PASSED = {"success", "neutral", "skipped"}
+_LOG_LIMIT = 200_000
+_LOG_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z ?")
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 class GitHubSourceControl:
@@ -362,7 +367,49 @@ class GitHubSourceControl:
         if not (runs_complete and statuses_complete):
             # Fail closed: an unseen check may have failed, so never report PASSED.
             results.append(CheckResult(INCOMPLETE_CHECKS, CheckState.PENDING))
-        return ChecksSummary(_overall(results), tuple(sorted(results, key=lambda r: r.name)))
+        return ChecksSummary(
+            _overall(results), tuple(sorted(results, key=lambda r: r.name)), revision=sha
+        )
+
+    def failure_output(
+        self, repository: RepositoryRef, *, revision: str
+    ) -> tuple[CheckOutput, ...]:
+        if not _SHA.match(revision):
+            return ()  # no commit has such a name, so no check ran on it
+        slug = self._slug(repository)
+        runs, runs_complete = self._all_pages(
+            f"/repos/{slug}/commits/{revision}/check-runs", "check_runs"
+        )
+        statuses, statuses_complete = self._all_pages(
+            f"/repos/{slug}/commits/{revision}/status", "statuses"
+        )
+        if not (runs_complete and statuses_complete):
+            raise ProviderError(
+                f"the checks of {_short(revision)} cannot be read in full; not reporting output"
+            )
+        outputs = [
+            self._run_output(slug, run) for run in runs if _run_state(run) is CheckState.FAILED
+        ]
+        outputs += [
+            CheckOutput(str(status.get("context")), "")
+            for status in statuses
+            if _status_state(str(status.get("state"))) is CheckState.FAILED
+        ]
+        return tuple(sorted(outputs, key=lambda output: output.name))
+
+    def _run_output(self, slug: str, run: Any) -> CheckOutput:
+        name = str(run.get("name"))
+        if (run.get("app") or {}).get("slug") != "github-actions":
+            return CheckOutput(name, "")
+        job = run.get("id")
+        if not isinstance(job, int):
+            raise ProviderError(f"check {name!r} has no job id")
+        try:
+            raw = self._client.download(f"/repos/{slug}/actions/jobs/{job}/logs", limit=_LOG_LIMIT)
+        except (GitHubForbiddenError, GitHubNotFoundError):
+            # The token may not read logs, or the log is gone: the check is reported without one.
+            return CheckOutput(name, "")
+        return CheckOutput(name, _clean_log(raw, limit=_LOG_LIMIT))
 
     def _all_pages(self, path: str, key: str) -> tuple[list[Any], bool]:
         """Every item of a ``{total_count, <key>: [...]}`` endpoint, and whether all were seen."""
@@ -523,6 +570,31 @@ def _status_state(state: str) -> CheckState:
     if state in {"failure", "error"}:
         return CheckState.FAILED
     return CheckState.PENDING
+
+
+def _clean_log(raw: bytes, *, limit: int) -> str:
+    """The end of a job's log, as a person needs it to see why the job failed."""
+    text = raw.decode("utf-8", errors="replace").removesuffix("\n")
+    lines = text.split("\n")
+    if len(raw) >= limit:
+        lines = lines[1:]  # the limit may have cut the first line in half
+    lines = [_ANSI.sub("", _LOG_TIME.sub("", line, count=1)) for line in lines]
+    errors = [index for index, line in enumerate(lines) if line.startswith("##[error]")]
+    if errors:
+        lines = lines[: errors[-1] + 1]  # only the job's clean-up follows the last error
+    return _last_lines(lines, MAX_CHECK_OUTPUT)
+
+
+def _last_lines(lines: list[str], limit: int) -> str:
+    """The longest run of whole lines from the end that fits in ``limit`` bytes."""
+    kept: list[str] = []
+    size = 0
+    for line in reversed(lines):
+        size += len(line.encode()) + 1  # and its line break
+        if size > limit:
+            break
+        kept.append(line)
+    return "\n".join(reversed(kept))
 
 
 def _overall(results: list[CheckResult]) -> CheckState:
