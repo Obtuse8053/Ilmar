@@ -917,6 +917,11 @@ class FakeSourceControl:
         )
         return request
 
+    def add_labels(self, change_request: ChangeRequest, labels: Sequence[str]) -> None:
+        record = self._change_requests[(change_request.repository, change_request.source_branch)]
+        record.labels |= set(labels)
+        record.request = dataclasses.replace(record.request, labels=tuple(sorted(record.labels)))
+
     def finish_change_request(self, change_request: ChangeRequest, *, merged: bool) -> None:
         """Simulate a human merging or closing a change request."""
         key = (change_request.repository, change_request.source_branch)

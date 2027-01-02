@@ -79,6 +79,7 @@ def test_the_mutating_set_is_derived_from_the_ports() -> None:
     expected = {
         "claim", "release", "post_update", "checkout", "freeze_candidate",
         "checkout_revision", "publish_revision", "upsert_change_request",
+        "add_labels",  # ADR-0048: journaled with the last note
         "start", "stop", "run", "remove_owned",
         "release_claim", "restore_label",  # ADR-0026 §5: targeted, journaled writes
         "clear_label",  # ADR-0027 §1: targeted, journaled write
