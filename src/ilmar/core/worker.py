@@ -43,6 +43,7 @@ from ilmar.core.cancel_watcher import SUSPENSION_CHECK_FAILED, WATCH_INTERVAL_SE
 from ilmar.core.cancellation import Cancellations, cancel_requests, cancellation_accepted
 from ilmar.core.clock import not_before
 from ilmar.core.components import Components
+from ilmar.core.corrections import Correction, corrected_run, correction_of
 from ilmar.core.effects import (
     ABANDONED,
     NEVER_TRANSIENT,
@@ -1154,7 +1155,7 @@ class _Run:
         self._check_publishable(candidate, evidence)
         branch = execution.branch or branch_name(execution.task)
         task = self.require_task()
-        description = describe(task, evidence)
+        description = describe(task, evidence, correction_of(self.store, execution))
         self._scan_request_text(branch, task, description)
         expected_head = self._checkout_head(execution)
         if not self._ensure_pushed(execution, branch, expected_head):
@@ -1633,12 +1634,17 @@ class _Run:
                 "pushed; a maintainer must resolve this task.",
             )
             return WorkerResult(self.id, Outcome.FAILED, reason, code="protected-path")
-        label = self.w.components.task_provider.retry_label
+        if corrected_run(self.store, execution) is not None:
+            # A task with a change request is never taken again: no label would help.
+            advice = "The change request stays open as it was."
+        else:
+            label = self.w.components.task_provider.retry_label
+            advice = f"To have it tried again, add the label `{label}`."
         self.note(
             execution,
             "failed",
             f"Ilmar could not complete this: {reason}\n\n{self.why_nothing_changed(execution)}"
-            f"To have it tried again, add the label `{label}`.",
+            f"{advice}",
         )
         self.w.effects.release(self.current(), self.lease, step="failed")  # repeatable
         code = self.recorded_code(EventType.EXECUTION_TRANSITIONED, S.FAILED)
@@ -1785,21 +1791,31 @@ _REJECTIONS = {
 }
 
 
-def describe(task: Task, evidence: EvidenceRecord) -> str:
-    """The change request's text: what Ilmar verified, and what the agent merely reported."""
+def describe(task: Task, evidence: EvidenceRecord, correction: Correction | None = None) -> str:
+    """The change request's text: what Ilmar verified, and what the agent merely reported.
+    A correction says which change request it corrects and what was reported before."""
     passed = [c.name for c in evidence.checks if c.passed]
+    title = (
+        f"Ilmar correction for: {task.title}" if correction else f"Ilmar change for: {task.title}"
+    )
     lines = [
-        f"Ilmar change for: {task.title}",
+        title,
         "",
         f"- Verdict: `{evidence.verdict.value}` ({evidence.independence.value})",
         f"- Candidate: `{evidence.candidate_revision}` on `{evidence.base_revision}`",
-        f"- Checks passed: {', '.join(passed) or 'none'}",
     ]
+    if correction is not None:
+        lines.append(f"- Corrects: `{correction.corrects}`")
+    lines.append(f"- Checks passed: {', '.join(passed) or 'none'}")
     if evidence.requires_human_review:
         lines.append(f"- Needs human review: {'; '.join(evidence.review_reasons)}")
     lines += ["", "Reported by the agent (not verified):", "", evidence.agent_report.summary]
     if task.url:
         lines += ["", f"Task: {task.url}"]
+    if correction is not None and correction.reports:
+        lines += ["", "Before this correction, the agent reported (not verified):"]
+        for report in correction.reports:
+            lines += ["", report]
     return "\n".join(lines)
 
 
