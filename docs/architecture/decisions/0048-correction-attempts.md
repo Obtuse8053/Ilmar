@@ -1,11 +1,11 @@
 # ADR-0048: Correction attempts: let the agent fix a change whose checks failed
 
-- Status: Proposed
+- Status: Accepted (2027-01-02, maintainer approval on PR #195)
 - Date: 2026-12-25, rewritten 2027-01-02
 - Sources: none external; the failed checks of pull request #342, below · Findings: F-006, F-009
 - Issues: #14
 - Builds on ADR-0010, ADR-0050 and ADR-0053.
-- Would amend ADR-0021 (a failed check is never retried), ADR-0022 (I3: the agent never runs again
+- Amends ADR-0021 (a failed check is never retried), ADR-0022 (I3: the agent never runs again
   after an attempt froze a candidate) and ADR-0018 (of a check's output, only a digest and the last
   error line are kept).
 
@@ -28,11 +28,9 @@ test and the files that were too many. That is enough to repair it, but nobody p
 2. **Continue in the old sandbox.** Cheapest, but a sandbox is never used twice. Rejected.
 3. **Put the repair in a new pull request.** Two pull requests for one task, and the first stays
    broken. Rejected.
-4. **Run the agent again on the same change, with the error output (proposed).**
+4. **Run the agent again on the same change, with the error output (chosen).**
 
 ## Decision
-
-Proposed, not in force until the maintainer accepts it.
 
 ### 1. A limit
 
