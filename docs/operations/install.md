@@ -16,6 +16,10 @@ install -m 0644 -t ~/.config/systemd/user \
 systemctl --user daemon-reload
 ```
 
+The script needs [uv](https://docs.astral.sh/uv/) as `~/.local/bin/uv`. With it, each
+version brings the packages that its `uv.lock` names, in the version's own folder
+(ADR-0057). A package with another checksum is refused, and nothing is installed.
+
 Edit the repository and the configuration path in `ilmar-install.service` if yours
 differ. For a private repository, Git must be able to read it without asking.
 

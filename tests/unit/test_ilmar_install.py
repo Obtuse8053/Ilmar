@@ -310,6 +310,63 @@ def test_a_failed_first_install_leaves_nothing_installed(world: World, tmp_path:
         fresh.automatic()
 
 
+# -- the packages of a version (ADR-0057) ----------------------------------------
+
+# In place of uv: it writes its calls down and installs one package. A lock file that
+# says "wrong" has a wrong checksum.
+UV_CLI = """#!PYTHON -IB
+import sys
+from pathlib import Path
+
+def after(name):
+    return Path(sys.argv[sys.argv.index(name) + 1])
+
+with Path(__file__).with_name("uv-calls").open("a") as out:
+    out.write(" ".join(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "export":
+    after("--output-file").write_text((after("--project") / "uv.lock").read_text())
+elif "wrong" in after("--requirements").read_text():
+    sys.exit("hash mismatch")
+else:
+    after("--target").mkdir()
+    (after("--target") / "a_package.py").write_text("")
+"""
+
+
+def merge_with_packages(world: World, tmp: Path, lock: str) -> str:
+    """A new commit whose ``cli.py`` needs the package that ``uv.lock`` names."""
+    world.installer.uv = tmp / "uv"
+    world.installer.uv.write_text(UV_CLI.replace("PYTHON", sys.executable))
+    world.installer.uv.chmod(0o755)
+    world.merge("two")
+    cli = world.origin / "src" / "ilmar" / "cli.py"
+    cli.write_text("import a_package\n" + cli.read_text())
+    (world.origin / "pyproject.toml").write_text("")
+    (world.origin / "uv.lock").write_text(lock)
+    world.git("add", "-A")
+    world.git("commit", "--quiet", "-m", "needs a package")
+    return world.git("rev-parse", "HEAD")
+
+
+def test_a_version_brings_the_packages_of_its_lock_file(world: World, tmp_path: Path) -> None:
+    new = merge_with_packages(world, tmp_path, "a_package")
+    world.installer.automatic()
+    assert world.installed() == new
+    assert (world.root / "releases" / new / "packages" / "a_package.py").exists()
+    install = (tmp_path / "uv-calls").read_text().splitlines()[1]
+    for needed in ("--require-hashes", "--no-deps", "--only-binary :all:"):
+        assert needed in install
+
+
+def test_a_package_with_a_wrong_checksum_installs_nothing(world: World, tmp_path: Path) -> None:
+    new = merge_with_packages(world, tmp_path, "wrong")
+    with pytest.raises(InstallError, match=r"packages of uv\.lock failed.*hash mismatch"):
+        world.installer.automatic()
+    assert world.installed() == world.first
+    assert not (world.root / "releases" / new).exists()
+    assert world.unit.did == []  # Ilmar never stopped
+
+
 # -- the script and its units ----------------------------------------------------
 
 
