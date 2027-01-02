@@ -69,6 +69,10 @@ for design decisions, code, tests and sources, and a part for the language. They
 ones Ilmar follows itself (ADR-0055). The repository's own instructions, such as
 `AGENTS.md`, win where they differ.
 
+The check `standards` holds Ilmar's own limits for the language, read from a folder that the
+repository cannot change. The repository's own lint settings keep their own check and may be
+stricter. An exception in the code needs its reason next to it.
+
 Expect a short file in `docs/decisions/` when a change makes a design decision. You accept
 the decision by merging it.
 

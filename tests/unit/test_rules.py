@@ -11,6 +11,9 @@ from typing import Any
 
 import pytest
 
+from ilmar.domain import recipes
+from ilmar.domain.verification import STANDARDS_CHECK
+
 FOLDER = Path(__file__).resolve().parents[2] / "src" / "ilmar" / "standards"
 KINDS = ("rules", "instruction", "reason")
 PYTHON = "python"
@@ -251,3 +254,23 @@ def test_a_broken_rust_limit_fails(
     change(rules, clippy)
     found = rust_problems(rules, clippy)
     assert any(fragment in problem for problem in found), found
+
+
+def rust_limited_rules(rules: Rules) -> set[str]:
+    """The Rust rules of the entries that have limits."""
+    found: set[str] = set()
+    for entry in rules.values():
+        table = entry.get(RUST, {})
+        if table.get("limits"):
+            found.update(table.get("rules", []))
+    return found
+
+
+def turned_on(argv: tuple[str, ...]) -> set[str]:
+    """The lint names that the command turns on with -D."""
+    return {argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-D"}
+
+
+def test_the_standards_check_turns_on_the_rust_rules_that_have_limits() -> None:
+    (check,) = [c for c in recipes.RUST.checks if c.name == STANDARDS_CHECK]
+    assert turned_on(check.argv) == rust_limited_rules(load("rules.toml"))
