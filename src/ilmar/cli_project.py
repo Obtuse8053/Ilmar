@@ -403,6 +403,13 @@ def _passed(proposal: Mapping[str, Any]) -> bool:
     return bool(trial) and all(s["passed"] for s in trial if s["required"])
 
 
+def _recipe_named(name: str) -> Recipe:
+    for recipe in RECIPES:
+        if recipe.name == name:
+            return recipe
+    raise ConfigError(f"the configuration names recipe {name!r}, which this Ilmar does not have")
+
+
 def _summary(proposal: Mapping[str, Any], out: TextIO) -> None:
     config = tomllib.loads(proposal["config"])
     budget = config["budget"]
@@ -416,7 +423,12 @@ def _summary(proposal: Mapping[str, Any], out: TextIO) -> None:
     print(f"\nProposal for {proposal['repository']} (instance {proposal['instance']})", file=out)
     section("Tools", [f"{proposal['toolchain']}, because of {', '.join(proposal['why'])}",
                       f"cached packages: {len(proposal['packages'])}"])  # fmt: skip
-    checks = [f"{c['name']}: {' '.join(c['argv'])}" for c in config["verification"]["commands"]]
+    recipe = _recipe_named(config["verification"]["recipe"])
+    checks = [f"{c.name}: {' '.join(c.argv)}" for c in recipe.checks]
+    checks.append(
+        "A later version of Ilmar may add or change these checks: approving this "
+        f"configuration approves recipe {recipe.name!r}, later versions included."
+    )
     section("Checks on every change, without a network", checks)
     section("Held back for you", [", ".join(config["verification"]["extra_safety_controls"])])
     section("Limits", [
