@@ -29,7 +29,10 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv.txt
+          uv sync --locked --all-extras --python "$(command -v python)"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Lint
         run: ruff check .
       - name: Format
@@ -88,7 +91,10 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv.txt
+          uv sync --locked --all-extras --python "$(command -v python)"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: A systemd user manager for the supervisor unit tests
         run: |
           sudo loginctl enable-linger "$USER"
@@ -109,10 +115,11 @@ jobs:
         # The manual live workflow installs exactly requirements/live.txt and builds
         # from the Containerfile's pinned base: prove both still resolve, the hashes
         # match, the set is complete (pip check) and live_ci.py unpacks it.
+        # pip is the runner's own: the environment of uv.lock has none.
         run: |
-          python -m pip download --require-hashes --no-deps --only-binary=:all: --no-cache-dir \
+          "$pythonLocation/bin/python" -m pip download --require-hashes --no-deps --only-binary=:all: --no-cache-dir \
             --dest "$RUNNER_TEMP/live-wheels" --requirement requirements/live.txt
-          python -m venv "$RUNNER_TEMP/lock-check"
+          "$pythonLocation/bin/python" -m venv "$RUNNER_TEMP/lock-check"
           "$RUNNER_TEMP/lock-check/bin/python" -m pip install --no-index --no-deps --require-hashes \
             --find-links "$RUNNER_TEMP/live-wheels" --requirement requirements/live.txt
           "$RUNNER_TEMP/lock-check/bin/python" -m pip check
@@ -137,7 +144,7 @@ jobs:
           python-version: "3.13"
       - name: Install
         run: |
-          python -m venv /tmp/env
-          /tmp/env/bin/python -m pip install -e ".[dev]"
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv.txt
+          uv sync --locked --all-extras --python "$(command -v python)"
       - name: License inventory
-        run: /tmp/env/bin/python scripts/license_inventory.py
+        run: .venv/bin/python scripts/license_inventory.py

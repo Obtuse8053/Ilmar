@@ -25,6 +25,12 @@ dependencies = []
 dynamic = ["version"]
 
 [project.optional-dependencies]
+# The execution store (ADR-0057). uv.lock holds the exact version and the checksum of
+# every package: after a change here, run `uv lock`.
+sqlite = [
+    "sqlalchemy>=2.0.45,<2.1",
+    "alembic>=1.18,<2",
+]
 dev = [
     "pytest>=8",
     "pytest-xdist>=3.6",

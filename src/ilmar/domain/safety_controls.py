@@ -54,6 +54,7 @@ ILMAR_REPOSITORY: tuple[str, ...] = (
     # the agent image and the supervisor.
     "pyproject.toml",
     "requirements/",
+    "uv.lock",
     "scripts/",
     "images/",
     "deploy/",

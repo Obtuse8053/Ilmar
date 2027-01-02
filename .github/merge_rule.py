@@ -39,6 +39,7 @@ LISTED_PATHS = (
     # What CI checks, and the decisions themselves.
     "pyproject.toml",
     "requirements/",
+    "uv.lock",
     "scripts/",
     "docs/architecture/decisions/",
     # The tests that hold the rules, and those that run with real credentials. A new file

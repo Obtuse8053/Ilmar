@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# uv, which installs every other package from uv.lock (ADR-0057 §3): its exact version and
+# the sha256 of its wheel for Linux on x86-64. `pip install --require-hashes` checks it.
+uv==0.13.10 --hash=sha256:7cc9c41b43d583e34c781fd3446405b06e9c5fa2db468ce2a534d353db6429e5

@@ -54,7 +54,10 @@ jobs:
       - name: Check the version input
         run: printf '%s' "$ILMAR_TEST_CLAUDE_VERSION" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/uv.txt
+          uv sync --locked --all-extras --python "$(command -v python)"
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: Build the agent image at the pinned version (from the digest-pinned base)
         id: build
         run: |
