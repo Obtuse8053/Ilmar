@@ -904,7 +904,7 @@ class Effects:
         attempt = execution.attempt
         names = {
             verification_container_name(self._c.instance_id, execution.id, attempt, run, job)
-            for job, _ in self._c.verification.jobs()
+            for job in self._c.verification.sandbox_jobs()
         }
         for row in self._store.resources(execution_id=execution.id):
             if row.kind is ResourceKind.CONTAINER and row.attempt == attempt and row.name in names:
@@ -1129,7 +1129,7 @@ class Effects:
                 ),
                 owner.token,
             )
-            for job, _ in policy.jobs()
+            for job in policy.sandbox_jobs()
         ]
         checkout = self._planned(
             ResourceKind.VERIFICATION_CHECKOUT, execution, str(run_dir), owner.token

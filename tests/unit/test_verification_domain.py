@@ -256,6 +256,50 @@ def test_jobs_group_commands_in_order_of_first_appearance() -> None:
     assert policy(commands=(a, b, c)).jobs() == (("static", (a, c)), ("default", (b,)))
 
 
+RULES = RuleFiles(folder=Path("/opt/ilmar/rules"), digest="sha256:r")
+
+
+def test_the_base_check_needs_rules_and_the_standards_check() -> None:
+    tests = VerificationCommand("tests", ("pytest", "-q"))
+    standards = VerificationCommand("standards", ("check",), job="static")
+    without_rules = policy(commands=(tests, standards))
+    assert without_rules.base_check() is None
+    assert without_rules.sandbox_jobs() == ("default", "static")
+    without_check = policy(commands=(tests,), rules=RULES)
+    assert without_check.base_check() is None
+    assert without_check.sandbox_jobs() == ("default",)
+
+
+def test_the_base_check_is_optional_and_runs_in_a_job_of_its_own_last() -> None:
+    standards = VerificationCommand("standards", ("check", "src"), timeout_seconds=90, job="static")
+    tests = VerificationCommand("tests", ("pytest", "-q"))
+    verification = policy(commands=(tests, standards), rules=RULES)
+    base = verification.base_check()
+    assert base == VerificationCommand(
+        "standards", ("check", "src"), timeout_seconds=90, required=False, job="static-base"
+    )
+    assert verification.sandbox_jobs() == ("default", "static", "static-base")
+    assert verification.jobs() == (("default", (tests,)), ("static", (standards,)))
+
+
+def test_a_long_job_name_still_gives_a_valid_base_job() -> None:
+    standards = VerificationCommand("standards", ("check",), job="a" * 20)
+    base = policy(commands=(standards,), rules=RULES).base_check()
+    assert base is not None
+    assert base.job == "a" * 12 + "-base"
+
+
+def test_a_taken_base_job_name_gets_the_first_free_number() -> None:
+    standards = VerificationCommand("standards", ("check",), job="static")
+    taken = (
+        VerificationCommand("one", ("one",), job="static-base"),
+        VerificationCommand("two", ("two",), job="static-base1"),
+    )
+    base = policy(commands=(standards, *taken), rules=RULES).base_check()
+    assert base is not None
+    assert base.job == "static-base2"
+
+
 @pytest.mark.parametrize(
     ("path", "classes"),
     [

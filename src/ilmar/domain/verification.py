@@ -15,7 +15,7 @@ import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -261,6 +261,27 @@ class VerificationPolicy:
         for command in self.commands:
             grouped.setdefault(command.job, []).append(command)
         return tuple((job, tuple(commands)) for job, commands in grouped.items())
+
+    def base_check(self) -> VerificationCommand | None:
+        """ADR-0056 §6: the standards check, run again on the base revision in a sandbox of its
+        own. ``None`` without rules or without the check. Its job name is new, so that a
+        sandbox name is known before the run starts."""
+        standards = next((c for c in self.commands if c.name == STANDARDS_CHECK), None)
+        if self.rules is None or standards is None:
+            return None
+        taken = {c.job for c in self.commands}
+        stem = f"{standards.job[:12]}-base"
+        job, number = stem, 0
+        while job in taken:
+            number += 1
+            job = f"{stem}{number}"
+        return replace(standards, required=False, job=job)
+
+    def sandbox_jobs(self) -> tuple[str, ...]:
+        """The name of every job that may get a verification sandbox: those of ``jobs()``, then
+        the base check's job (ADR-0056 §6)."""
+        base = self.base_check()
+        return (*(job for job, _ in self.jobs()), *((base.job,) if base else ()))
 
     def digest(self) -> str:
         """``sha256:`` of the canonical policy, recorded in every evidence record."""

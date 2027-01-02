@@ -26,7 +26,12 @@ from ilmar.domain.ledger import (
     changed_paths_digest,
     operation_key,
 )
-from ilmar.domain.verification import Verdict, VerificationCommand
+from ilmar.domain.verification import (
+    RuleFiles,
+    Verdict,
+    VerificationCommand,
+    VerificationPolicy,
+)
 
 S = ExecutionState
 K = OperationKind
@@ -473,6 +478,25 @@ def test_verification_runs_in_its_own_sandbox_per_job(tmp_path: Path) -> None:
     assert verify_names == ["ilmar-inst-e1-1-verify-1-tests", "ilmar-inst-e1-1-verify-1-docs"]
     names = {r.name for r in resources(setup, ResourceKind.CONTAINER)}
     assert set(verify_names) <= names
+
+
+def test_a_passing_run_plans_the_base_sandbox_but_does_not_start_it(tmp_path: Path) -> None:
+    verification = VerificationPolicy(
+        image="localhost/verify:1",
+        commands=(
+            VerificationCommand("fixed", ("check", "src/app.py", "fixed"), job="tests"),
+            VerificationCommand("standards", ("check", "src/app.py", "fixed"), job="docs"),
+        ),
+        rules=RuleFiles(folder=tmp_path, digest="sha256:r"),
+    )
+    setup = make_setup(tmp_path, verification=verification)
+    assert setup.coordinator().run_once().code == 0
+    assert setup.scm.pushes
+    verify_names = [n for n in setup.runtime.started if "-verify-" in n]
+    assert verify_names == ["ilmar-inst-e1-1-verify-1-tests", "ilmar-inst-e1-1-verify-1-docs"]
+    names = {r.name for r in resources(setup, ResourceKind.CONTAINER)}
+    assert "ilmar-inst-e1-1-verify-1-docs-base" in names
+    assert not any(n.endswith("-base") for n in setup.runtime.started)
 
 
 # -- the published revision is exactly the verified frozen candidate ---------------------
