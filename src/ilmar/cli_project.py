@@ -199,7 +199,8 @@ def _prepare(
         pinned = {role: f"{tags[role].rpartition(':')[0]}@{built[role].digest}" for role in built}
         text, parsed = _configure(template, choices, recipe, directory, pinned)
         policy = parsed.verification
-        assert policy is not None  # noqa: S101 - project_config always writes one
+        if policy is None:  # pragma: no cover - project_config always writes one
+            raise ConfigError("the prepared configuration has no [verification]")
         print("Trying them in the sandbox, without a network, a model or a key.", file=out)
         trial = _try(directory, instance, sandbox, policy, parsed, findings, checkout, pinned)
         proposal = {

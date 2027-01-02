@@ -96,6 +96,10 @@ runs: releasing claims, notes, stopping containers, freezing a finished
 agent's output, deleting workspaces and reconciling labels."""
 
 
+_NOTHING = Commit()
+"""Changes nothing: the default for what is committed along."""
+
+
 class Journal:
     def __init__(
         self,
@@ -138,7 +142,7 @@ class Journal:
         lease: ExecutionLease,
         step: str = "",
         intent: Mapping[str, str] | None = None,
-        before: Commit = Commit(),  # noqa: B008 - an immutable, empty value
+        before: Commit = _NOTHING,
         after: Callable[[Result], Commit] | None = None,
         definitive: tuple[type[BaseException], ...] = (),
         observed: str | None = None,
@@ -191,7 +195,7 @@ class Journal:
         observed: str,
         code: str | None = None,
         result: Mapping[str, str] | None = None,
-        changes: Commit = Commit(),  # noqa: B008 - an immutable, empty value
+        changes: Commit = _NOTHING,
     ) -> Operation:
         """Settle an unfinished operation from what the external system shows.
 
