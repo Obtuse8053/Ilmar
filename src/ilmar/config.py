@@ -89,6 +89,10 @@ class Limits:
     """The agent sandbox's hard lifetime, enforced by the container runtime even
     if Ilmar is killed (ADR-0029 §1, #90); at least ``agent_timeout_seconds``.
     Unset, it is ``agent_timeout_seconds`` plus 600."""
+    max_corrections: int = 0
+    """ADR-0048 (#14): how many corrections a change request gets after its checks
+    failed, from 0 (none) to 2. Turning it on needs the GitHub token to read the
+    logs of the failed checks (``docs/operations/supervisor.md``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -632,10 +636,12 @@ def _parse_limits(raw: Mapping[str, Any]) -> Limits:
             "retry_backoff_max_seconds",
             "stall_timeout_seconds",
             "execution_wall_seconds",
+            "max_corrections",
         },
         "[limits]",
     )
     max_attempts = _positive_int(raw, "max_attempts", defaults.max_attempts)
+    corrections = _corrections(raw, defaults.max_corrections)
     max_concurrent = _positive_int(
         raw, "max_concurrent_executions", defaults.max_concurrent_executions
     )
@@ -666,7 +672,16 @@ def _parse_limits(raw: Mapping[str, Any]) -> Limits:
         retry_backoff_max_seconds=cap,
         stall_timeout_seconds=stall,
         execution_wall_seconds=wall,
+        max_corrections=corrections,
     )
+
+
+def _corrections(raw: Mapping[str, Any], default: int) -> int:
+    """ADR-0048: a whole number from 0 to 2. ``true`` is not 1."""
+    value = raw.get("max_corrections", default)
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 2:
+        raise ConfigError("[limits] max_corrections must be a whole number from 0 to 2")
+    return value
 
 
 def _positive_number(raw: Mapping[str, Any], key: str, default: float) -> float:

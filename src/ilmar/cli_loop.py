@@ -110,6 +110,7 @@ def make_coordinator(
         clock=clock,
         max_open_change_requests=max_open_change_requests,
         wait_for_next_day=wait_for_next_day,
+        max_corrections=config.limits.max_corrections,
     )
 
 

@@ -50,6 +50,9 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#359): **Corrections are a setting (ADR-0048, GitHub part):** `[limits] max_corrections`
+  (0 to 2, default 0) lets a change whose checks failed get another try; the GitHub token needs
+  `Actions: read only` to read the logs. Guide: `docs/operations/supervisor.md`.
 - 2026-12-31 (#262): only the maintainer changes the shared standards; Ilmar does not
   (ADR-0053, amended).
 - 2026-12-31 (#262): the agent gets the same standards with every task, in every
