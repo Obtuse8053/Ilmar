@@ -645,6 +645,36 @@ class SourceControlContract:
         assert again.key == first.key
         assert review in again.labels
 
+    def test_add_labels_adds_a_label_to_an_existing_change_request(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        change_request = provider.upsert_change_request(self._spec(repo))
+        provider.add_labels(change_request, ("ilmar:added",))
+        again = provider.upsert_change_request(self._spec(repo, title="no labels this time"))
+        assert again.key == change_request.key
+        assert "ilmar:added" in again.labels
+
+    def test_add_labels_twice_adds_the_label_once(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        change_request = provider.upsert_change_request(self._spec(repo))
+        provider.add_labels(change_request, ("ilmar:added",))
+        provider.add_labels(change_request, ("ilmar:added",))
+        again = provider.upsert_change_request(self._spec(repo, title="no labels this time"))
+        assert again.labels.count("ilmar:added") == 1
+
+    def test_add_labels_keeps_the_earlier_labels(
+        self, provider: SourceControlProvider, repo: RepositoryRef
+    ) -> None:
+        review = "ilmar:needs-human-review"
+        change_request = provider.upsert_change_request(
+            dataclasses.replace(self._spec(repo), labels=(review,))
+        )
+        provider.add_labels(change_request, ("ilmar:added",))
+        again = provider.upsert_change_request(self._spec(repo, title="no labels this time"))
+        assert review in again.labels
+        assert "ilmar:added" in again.labels
+
     @pytest.mark.parametrize(
         ("merged", "expected"),
         [(True, ChangeRequestState.MERGED), (False, ChangeRequestState.CLOSED)],

@@ -335,13 +335,21 @@ class GitHubSourceControl:
             )
         labels = [str(label.get("name")) for label in pull.get("labels") or []]
         if spec.labels:  # added, never removed: a human may have set others
-            added = self._client.request(
-                "POST",
-                f"/repos/{slug}/issues/{int(pull['number'])}/labels",
-                body={"labels": sorted(set(spec.labels))},
-            )
-            labels = [str(label.get("name")) for label in added or []]
+            labels = self._add_labels(slug, int(pull["number"]), spec.labels)
         return self._change_request(spec.repository, pull, labels)
+
+    def add_labels(self, change_request: ChangeRequest, labels: Sequence[str]) -> None:
+        if labels:
+            self._add_labels(self._slug(change_request.repository), int(change_request.key), labels)
+
+    def _add_labels(self, slug: str, number: int, labels: Sequence[str]) -> list[str]:
+        """Add ``labels`` to pull request ``number`` and return the names now on it."""
+        added = self._client.request(
+            "POST",
+            f"/repos/{slug}/issues/{number}/labels",
+            body={"labels": sorted(set(labels))},
+        )
+        return [str(label.get("name")) for label in added or []]
 
     def change_request_state(self, change_request: ChangeRequest) -> ChangeRequestState:
         slug = self._slug(change_request.repository)

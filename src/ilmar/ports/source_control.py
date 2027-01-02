@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -148,6 +149,12 @@ class SourceControlProvider(Protocol):
         An open change request on that branch that Ilmar did not open (no
         marker) raises ``OwnershipConflictError`` and is left unchanged.
         """
+        ...
+
+    def add_labels(self, change_request: ChangeRequest, labels: Sequence[str]) -> None:
+        """Add ``labels`` to an existing ``change_request``. Labels already there stay, and
+        labels that are not there yet are added; nothing is removed. Adding the same labels
+        again changes nothing. No request is made for an empty ``labels``. ADR-0048."""
         ...
 
     def checks(self, change_request: ChangeRequest) -> ChecksSummary: ...

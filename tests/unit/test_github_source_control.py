@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -490,6 +491,22 @@ def test_pull_request_carries_the_marker_and_task_and_is_updated_in_place(world:
     assert MARKER in pull["body"]
     assert "owner/repo#7" in pull["body"]
     assert len(world.api.pulls) == 1
+
+
+def test_add_labels_posts_the_labels_to_the_pull_request(world: World) -> None:
+    created = world.provider.upsert_change_request(spec())
+    world.provider.add_labels(created, ("ilmar:b", "ilmar:a"))
+    posts = [r for r in world.api.requests if r.method == "POST" and "/labels" in r.url]
+    assert len(posts) == 1
+    assert posts[0].url.endswith(f"/repos/owner/repo/issues/{created.key}/labels")
+    assert json.loads(posts[0].body or b"null") == {"labels": ["ilmar:a", "ilmar:b"]}
+
+
+def test_no_label_request_is_made_without_labels(world: World) -> None:
+    created = world.provider.upsert_change_request(spec())
+    world.provider.add_labels(created, ())
+    world.provider.upsert_change_request(spec("Fix it, v2"))
+    assert not [r for r in world.api.requests if "/labels" in r.url]
 
 
 def test_a_humans_pull_request_is_never_touched(world: World) -> None:
