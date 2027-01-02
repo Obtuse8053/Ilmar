@@ -54,13 +54,16 @@ WATCH = 120.0
 POLL = 5.0
 COMMAND_TIMEOUT = 300
 
+UV = Path.home() / ".local/bin/uv"
+_KEPT = ("src", "pyproject.toml", "uv.lock")
 _DATABASE = Path("src/ilmar/adapters/sqlite.py")
 _FORMAT = re.compile(r"^SCHEMA_VERSION = (\d+)$", re.MULTILINE)
 _LAUNCHER = """#!{python} -IB
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
+release = Path(__file__).resolve().parent
+sys.path[:0] = [str(release / "src"), str(release / "packages")]
 from ilmar.cli import main
 
 sys.exit(main())
@@ -137,11 +140,12 @@ class Installer:
         config: Path,
         unit: Unit,
         *,
+        uv: Path = UV,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.root, self.repository, self.config, self.unit = root, repository, config, unit
-        self.sleep, self.clock = sleep, clock
+        self.uv, self.sleep, self.clock = uv, sleep, clock
         self.releases = root / "releases"
         self.current = root / "current"
         self.unfinished = root / "unfinished"
@@ -216,14 +220,15 @@ class Installer:
         return sha
 
     def _unpack(self, sha: str) -> None:
-        """``releases/<sha>``, complete or absent. Ilmar has no dependencies
-        (ADR-0003), so its source is all there is to install."""
+        """``releases/<sha>``, complete or absent: Ilmar's source and its packages."""
         release = self.releases / sha
         if release.exists():
             return
         self.releases.mkdir(exist_ok=True)
         git = ["git", "-C", str(self.root / "repository.git")]
-        archive = _run([*git, "archive", "--format=tar", sha, "src"], text="git archive")
+        kept = _run([*git, "ls-tree", "--name-only", sha, *_KEPT], text="git ls-tree")
+        parts = kept.decode().split()
+        archive = _run([*git, "archive", "--format=tar", sha, *parts], text="git archive")
         with tempfile.TemporaryDirectory(dir=self.root, prefix="unpack-") as name:
             fresh = Path(name) / sha
             with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
@@ -231,8 +236,25 @@ class Installer:
             launcher = fresh / "ilmar"
             launcher.write_text(_LAUNCHER.format(python=sys.executable))
             launcher.chmod(0o755)
+            self._add_packages(fresh)
             os.sync()  # its files must be on disk before anything points at them
             fresh.rename(release)
+
+    def _add_packages(self, release: Path) -> None:
+        """ADR-0057 §3: ``packages`` holds what ``uv.lock`` names for the execution store.
+        uv refuses a package whose checksum is not in the lock file, and runs no package's
+        own build code."""
+        if not (release / "uv.lock").exists():
+            return
+        wanted = release / "packages.txt"
+        _run([str(self.uv), "export", "--no-config", "--quiet", "--frozen",
+              "--project", str(release), "--extra", "sqlite", "--no-emit-project",
+              "--output-file", str(wanted)],
+             text="reading uv.lock")  # fmt: skip
+        _run([str(self.uv), "pip", "install", "--no-config", "--quiet", "--python", sys.executable,
+              "--target", str(release / "packages"), "--require-hashes", "--no-deps",
+              "--only-binary", ":all:", "--compile-bytecode", "--requirements", str(wanted)],
+             text="installing the packages of uv.lock")  # fmt: skip
 
     def _format(self, sha: str) -> str:
         found = _FORMAT.findall((self.releases / sha / _DATABASE).read_text())
