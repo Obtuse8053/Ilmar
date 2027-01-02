@@ -43,7 +43,7 @@ from ilmar.core.cancel_watcher import SUSPENSION_CHECK_FAILED, WATCH_INTERVAL_SE
 from ilmar.core.cancellation import Cancellations, cancel_requests, cancellation_accepted
 from ilmar.core.clock import not_before
 from ilmar.core.components import Components
-from ilmar.core.corrections import Correction, corrected_run, correction_of
+from ilmar.core.corrections import Correction, corrected_run, correction_of, correction_text
 from ilmar.core.effects import (
     ABANDONED,
     NEVER_TRANSIENT,
@@ -995,6 +995,7 @@ class _Run:
         if checkout is None or checkout.status is not ST.SUCCEEDED:
             raise LedgerIntegrityError(f"{self.id} has no completed checkout")
         identity = parse_identity(checkout.result["identity"])
+        request = self.request()  # before the sandbox: if this read fails, nothing is started
         handle = effects.start_agent_sandbox(
             execution, self.lease, owner=owner, workspace=workspace, identity=identity
         )
@@ -1005,7 +1006,7 @@ class _Run:
                 self.cancel_point()  # a started sandbox is removed; the agent never runs
                 with watcher:  # writes nothing; sets the stop signal for a valid request only
                     effects.run_agent(self.current(), self.lease, handle=handle,
-                                      request=self.request(), stop=watcher.signal,
+                                      request=request, stop=watcher.signal,
                                       stopped=self.w.process_stop.is_set)  # fmt: skip
             finally:
                 sandbox = self.row(execution, ResourceKind.CONTAINER, name)
@@ -1727,10 +1728,25 @@ class _Run:
                 task,
                 (*policy.safety_controls, *policy.ci_config_paths),
                 standards(policy.commands),
+                self.failed_checks_text(),
             ),
             timeout_seconds=self.w.agent_timeout,
             stall_timeout_seconds=self.w.stall_timeout,
         )
+
+    def failed_checks_text(self) -> str:
+        """The failed checks of the files a correction starts from (#347). Nothing for a
+        first run, or when no check failed on that revision."""
+        execution = self.current()
+        if corrected_run(self.store, execution) is None:
+            return ""
+        if execution.base_revision is None:
+            raise LedgerIntegrityError(f"{self.id} is a correction without a base revision")
+        c = self.w.components
+        outputs = c.source_control.failure_output(
+            c.target.repository, revision=execution.base_revision
+        )
+        return correction_text(outputs, c.secret_scanner)
 
 
 def _never(what: str, name: str) -> _Deterministic:
@@ -1738,9 +1754,12 @@ def _never(what: str, name: str) -> _Deterministic:
     return _Deterministic(f"{what}: {name}", code=_NEVER_TRANSIENT_CODES[name])
 
 
-def instructions(task: Task, held_back: Iterable[str] = (), standard: str = "") -> str:
-    """What the agent is told. ``standard`` is the text of ADR-0055. It stands after
-    the rules and before the task. ``held_back`` are the patterns that stop a change
+def instructions(
+    task: Task, held_back: Iterable[str] = (), standard: str = "", correction: str = ""
+) -> str:
+    """What the agent is told. ``standard`` is the text of ADR-0055, and ``correction``
+    the failed checks of an earlier attempt (#347). Both stand after the rules and before
+    the task. ``held_back`` are the patterns that stop a change
     (#246). Naming them only spares the agent a wasted run: the checks decide. They
     compare paths, not meaning, so the agent is also told not to work around them
     (#251); that is a request, and review is what catches it."""
@@ -1756,7 +1775,7 @@ def instructions(task: Task, held_back: Iterable[str] = (), standard: str = "") 
         if listed
         else ""
     )
-    separator = "\n\n" if standard else ""
+    sections = "".join(f"{part}\n\n" for part in (standard, correction) if part)
     return (
         "Make the change the following task asks for, in this repository. "
         "Do not change CI configuration. Your work will be verified independently.\n\n"
@@ -1767,7 +1786,7 @@ def instructions(task: Task, held_back: Iterable[str] = (), standard: str = "") 
         "- A test you add must fail if the behaviour it covers breaks.\n"
         "- Claim only what you ran or checked, and say what you did not.\n"
         "- End with a summary of the change, in at most 1,500 characters.\n\n"
-        f"{standard}{separator}"
+        f"{sections}"
         f"Task: {task.title}\n\n{task.description}"
     )
 
