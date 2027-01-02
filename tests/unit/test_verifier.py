@@ -827,3 +827,145 @@ def test_a_candidate_that_passed_is_never_excused() -> None:
 
     assert judged == candidate
     assert reason is None
+
+
+# -- the standards check judged on the base revision (ADR-0056 §6) --------------------
+
+STANDARDS = VerificationCommand("standards", ("standards",))
+
+
+class MarkerRuntime(RecordingRuntime):
+    """Runs the ``standards`` check: ``slow`` in ``src/app.py`` times out, ``broken`` fails,
+    anything else passes. The markers are read from the checkout the job was given."""
+
+    def run(
+        self,
+        handle: ContainerHandle,
+        argv: Sequence[str],
+        *,
+        timeout_seconds: float,
+        env: Mapping[str, str] | None = None,
+        stop: StopSignal | None = None,
+        idle_timeout_seconds: float | None = None,
+        stdout_consumer: StreamConsumer | None = None,
+    ) -> CommandResult:
+        if argv and argv[0] == "standards":
+            workspace = self._containers[handle.id].spec.host_workspace
+            text = (workspace / "src" / "app.py").read_text()
+            if "slow" in text:
+                return CommandResult(-9, "", "", timeout_seconds, timed_out=True)
+            return CommandResult(1 if "broken" in text else 0, "", "", 0.1)
+        return super().run(
+            handle,
+            argv,
+            timeout_seconds=timeout_seconds,
+            env=env,
+            stop=stop,
+            idle_timeout_seconds=idle_timeout_seconds,
+            stdout_consumer=stdout_consumer,
+        )
+
+
+def marker_world(world: World, base_app: str) -> World:
+    """``world`` whose base revision has ``src/app.py`` set to ``base_app``."""
+    world.runtime = MarkerRuntime()
+    for name in ("lint", "tests", "slow", "optional"):
+        world.runtime.register(name, world._program(name))
+    world.scm.seed(REPO, "main", {**BASE_FILES, "src/app.py": base_app})
+    return world
+
+
+def verify_with_rules(
+    world: World,
+    tmp_path: Path,
+    changes: Mapping[str, str | None],
+    *commands: VerificationCommand,
+    rules: bool = True,
+) -> EvidenceRecord:
+    execution, candidate = world.candidate(changes)
+    folder = tmp_path / "rules"
+    folder.mkdir(exist_ok=True)
+    policy_rules = RuleFiles(folder=folder, digest="sha256:r") if rules else None
+    return world.verifier(*commands, rules=policy_rules).verify(
+        execution=execution,
+        repository=REPO,
+        candidate=candidate,
+        agent_result=COMPLETED,
+        owner=OWNER,
+        run=1,
+    )
+
+
+def _base_sandboxes(world: World) -> list[ContainerSpec]:
+    return [s for s in world.runtime.started if s.host_workspace.name.endswith("-base")]
+
+
+def test_a_standards_failure_the_base_has_too_is_published_for_review(
+    world: World, tmp_path: Path
+) -> None:
+    marker_world(world, "broken = 1\n")
+    record = verify_with_rules(world, tmp_path, {"src/app.py": "broken = 2\n"}, STANDARDS)
+
+    assert record.verdict is Verdict.PUBLISH_FOR_REVIEW
+    (reason,) = record.review_reasons
+    assert reason.startswith("older-code:")
+    (standards,) = [c for c in record.checks if c.name == "standards"]
+    assert standards.required is False
+    (base,) = [c for c in record.checks if c.name == "standards (base)"]
+    assert base.exit_code == 1
+    assert base.job.endswith("-base")
+
+
+def test_a_standards_failure_only_the_candidate_has_is_rejected(
+    world: World, tmp_path: Path
+) -> None:
+    marker_world(world, "print(1)\n")
+    record = verify_with_rules(world, tmp_path, {"src/app.py": "broken = 1\n"}, STANDARDS)
+
+    assert record.verdict is Verdict.REJECTED_CHECKS_FAILED
+    assert record.review_reasons == ()
+    (base,) = [c for c in record.checks if c.name == "standards (base)"]
+    assert base.exit_code == 0
+
+
+def test_a_base_that_times_out_does_not_excuse_the_candidate(world: World, tmp_path: Path) -> None:
+    marker_world(world, "slow = 1\n")
+    record = verify_with_rules(world, tmp_path, {"src/app.py": "broken = 1\n"}, STANDARDS)
+
+    assert record.verdict is Verdict.REJECTED_CHECKS_FAILED
+    assert record.review_reasons == ()
+    (base,) = [c for c in record.checks if c.name == "standards (base)"]
+    assert base.timed_out
+
+
+def test_another_required_failure_rejects_without_a_base_sandbox(
+    world: World, tmp_path: Path
+) -> None:
+    marker_world(world, "broken = 1\n")
+    world.program_results["tests"] = outcome(1, "AssertionError")
+    tests = VerificationCommand("tests", ("tests",))
+    record = verify_with_rules(world, tmp_path, {"src/app.py": "broken = 2\n"}, STANDARDS, tests)
+
+    assert record.verdict is Verdict.REJECTED_CHECKS_FAILED
+    assert record.review_reasons == ()
+    assert _base_sandboxes(world) == []
+    assert not [c for c in record.checks if c.name == "standards (base)"]
+
+
+def test_without_rules_the_base_is_never_checked(world: World, tmp_path: Path) -> None:
+    marker_world(world, "broken = 1\n")
+    record = verify_with_rules(
+        world, tmp_path, {"src/app.py": "broken = 2\n"}, STANDARDS, rules=False
+    )
+
+    assert record.verdict is Verdict.REJECTED_CHECKS_FAILED
+    assert _base_sandboxes(world) == []
+    assert len(world.runtime.started) == 1
+
+
+def test_the_base_sandbox_is_stopped_in_the_end(world: World, tmp_path: Path) -> None:
+    marker_world(world, "broken = 1\n")
+    verify_with_rules(world, tmp_path, {"src/app.py": "broken = 2\n"}, STANDARDS)
+
+    assert len(_base_sandboxes(world)) == 1
+    assert len(world.runtime.stopped) == len(world.runtime.started) == 2

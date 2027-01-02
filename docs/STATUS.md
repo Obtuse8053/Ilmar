@@ -50,6 +50,7 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#373, #262, ADR-0056 §6): a failed `standards` check is judged on the base revision; if the base fails too, the change is published for review (`older-code:`) instead of rejected.
 - 2027-01-02 (#98, ADR-0053): an import in an existing test that only gains names no longer makes a pull request
   wait for the maintainer; any other change to a line of an existing test still does.
 - 2027-01-02 (#337, #262, ADR-0056 §4): a sandbox can be given a read-only standards folder (`ContainerSpec.standards_folder`, mounted at `/opt/ilmar-standards`); nothing uses it yet.

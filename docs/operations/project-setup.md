@@ -73,6 +73,13 @@ The check `standards` holds Ilmar's own limits for the language, read from a fol
 repository cannot change. The repository's own lint settings keep their own check and may be
 stricter. An exception in the code needs its reason next to it.
 
+A rule that is new for a repository may break code that was already there. Ilmar then runs
+`standards` once more on the base revision of the change, in a sandbox of its own. If the base
+fails the same way, the change is not rejected for it. It is published for human review, and
+the review reason starts with `older-code:`. The evidence `standards (base)` shows the base run.
+The way out is a task that brings the older code within the rule. A change that adds new
+breaks of the rule, or fails any other required check, is still rejected.
+
 Expect a short file in `docs/decisions/` when a change makes a design decision. You accept
 the decision by merging it.
 
