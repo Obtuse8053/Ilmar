@@ -133,7 +133,7 @@ class HardenedGit:
     def run(
         self,
         *args: str,
-        input: bytes | None = None,  # noqa: A002 - named as in subprocess.run
+        stdin: bytes | None = None,
         extra_config: Mapping[str, str] = {},
         check: bool = True,
     ) -> GitResult:
@@ -141,8 +141,8 @@ class HardenedGit:
         try:
             done = subprocess.run(  # noqa: S603 - fixed executable, arguments built here
                 argv,
-                input=input,
-                stdin=None if input is not None else subprocess.DEVNULL,
+                input=stdin,
+                stdin=None if stdin is not None else subprocess.DEVNULL,
                 capture_output=True,
                 env=self.environment(extra_config),
                 cwd=self._home,
