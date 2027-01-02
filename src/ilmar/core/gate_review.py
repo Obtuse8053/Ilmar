@@ -124,12 +124,17 @@ def _covers(gate: GateRecord, at: datetime) -> bool:
     return gate.recorded_at <= at and (gate.revoked_at is None or at < gate.revoked_at)
 
 
+# The note of a change request a newer execution of the same task took over (ADR-0048).
+# Nobody merged or closed it, so it is not a decision.
+TAKEN_OVER = "taken over by "
+
+
 def _decided(store: ExecutionStore) -> list[tuple[Execution, tuple[datetime, str]]]:
     """Each succeeded execution whose change request was merged or closed, with when
     Ilmar released it and the note that says which."""
     found: dict[str, tuple[Execution, tuple[datetime, str]]] = {}
     for r in store.resources(statuses={ResourceStatus.RELEASED}):
-        if r.kind is not ResourceKind.CHANGE_REQUEST:
+        if r.kind is not ResourceKind.CHANGE_REQUEST or r.note.startswith(TAKEN_OVER):
             continue
         execution = store.get(r.execution_id)
         if execution is not None and execution.state is ExecutionState.SUCCEEDED:

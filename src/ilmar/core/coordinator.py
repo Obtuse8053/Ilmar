@@ -54,7 +54,7 @@ from ilmar.core.event_context import (
     new_pass_id,
     require_failure_codes,
 )
-from ilmar.core.gate_review import open_change_requests
+from ilmar.core.gate_review import TAKEN_OVER, open_change_requests
 from ilmar.core.journal import Journal
 from ilmar.core.lifetimes import agent_sandbox_lifetime, execution_wall
 from ilmar.core.ownership import ExecutionLeases, Ownership
@@ -733,11 +733,62 @@ class Coordinator:
         ]
         for resource in open_requests:
             blocked = self._isolated(
-                resource.execution_id, partial(self._follow_up_one, resource, completed)
+                resource.execution_id,
+                partial(self._follow_up_or_hand_over, resource, completed),
             )
             if blocked is not None and problems is not None:
                 problems.append(blocked)
         return tuple(completed)
+
+    def _follow_up_or_hand_over(self, resource: Resource, completed: list[str]) -> None:
+        """A change request a newer execution of the task took over is only closed in
+        the ledger, without asking the provider (ADR-0048)."""
+        newer = self._taking_over(resource)
+        if newer is None:
+            self._follow_up_one(resource, completed)
+        else:
+            self._hand_over(resource, newer)
+
+    def _taking_over(self, resource: Resource) -> Execution | None:
+        """The latest newer execution of the same task that succeeded with a change
+        request of the same identity, whatever its status, if there is one."""
+        older = self._store.get(resource.execution_id)
+        if older is None or not resource.identity:
+            return None
+        takers = [
+            e
+            for e in self._executions_of(older.task)
+            if e.state is S.SUCCEEDED
+            and (e.created_at, e.id) > (older.created_at, older.id)
+            and any(
+                r.kind is ResourceKind.CHANGE_REQUEST and r.identity == resource.identity
+                for r in self._store.resources(execution_id=e.id)
+            )
+        ]
+        return max(takers, key=lambda e: (e.created_at, e.id), default=None)
+
+    def _hand_over(self, resource: Resource, newer: Execution) -> None:
+        """Release the older change request in the ledger only. The claim stays, nothing
+        is posted and the provider is not asked: the newer execution owns the task."""
+        with self.leases.acquire(resource.execution_id) as lease:
+            if resource.status is ResourceStatus.ACTIVE:
+                releasing = resource.moved(ResourceStatus.RELEASING, now=self._clock())
+                self._effects.journal.record(
+                    Commit(resources=(releasing,)),
+                    lease=lease,
+                    execution_id=resource.execution_id,
+                )
+                resource = releasing
+            released = resource.moved(
+                ResourceStatus.RELEASED,
+                now=self._clock(),
+                note=f"{TAKEN_OVER}{newer.id}",
+            )
+            self._effects.journal.record(
+                Commit(resources=(released,)),
+                lease=lease,
+                execution_id=resource.execution_id,
+            )
 
     def _follow_up_one(self, resource: Resource, completed: list[str]) -> None:
         execution = self._store.get(resource.execution_id)
