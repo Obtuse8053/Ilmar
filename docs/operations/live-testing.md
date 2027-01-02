@@ -86,7 +86,7 @@ Linux with rootless Podman, Python 3.11+, git, and the `gh` CLI logged in as
 you (`gh auth login`). From a checkout of this repository:
 
 ```sh
-python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
+python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev,sqlite]"
 
 python3 scripts/live_setup.py --claude-version <x.y.z>   # once
 python3 scripts/live_run.py --post                       # each time
@@ -372,7 +372,7 @@ Pick a Claude Code version and keep it pinned (you will record it on #44):
 
 ```sh
 cd /path/to/Ilmar
-python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
+python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev,sqlite]"
 
 export ILMAR_TEST_CLAUDE_VERSION=<x.y.z>          # the Claude Code version to pin
 podman pull docker.io/library/python:3.12-alpine  # egress proxy and verification

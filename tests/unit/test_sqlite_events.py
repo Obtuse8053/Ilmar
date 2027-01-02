@@ -26,6 +26,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from sqlalchemy import Connection
 
 from event_store_support import MACHINE, PATHS, digest, dump, populate
 from ilmar.adapters import sqlite as sqlite_adapter
@@ -292,7 +293,7 @@ def test_a_failure_inside_the_migration_leaves_the_store_unchanged(
     real_append = sqlite_adapter._append_events
     calls = {"n": 0}
 
-    def append(conn: sqlite3.Connection, events: object) -> None:
+    def append(conn: Connection, events: object) -> None:
         calls["n"] += 1
         if where == "half-written":
             real_append(conn, list(events)[:3])  # type: ignore[call-overload]
@@ -306,7 +307,7 @@ def test_a_failure_inside_the_migration_leaves_the_store_unchanged(
 
     real_script = sqlite_adapter._run_script
 
-    def script_then_fail(conn: sqlite3.Connection, text: str) -> None:
+    def script_then_fail(conn: Connection, text: str) -> None:
         real_script(conn, text)  # the events table and its triggers now exist, uncommitted
         raise Boom
 
