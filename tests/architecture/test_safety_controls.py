@@ -51,6 +51,7 @@ REQUIRED = (
     "tests/conftest.py",
     "pyproject.toml",
     "requirements/live.txt",
+    "uv.lock",
     "scripts/live_ci.py",
     "images/claude-code/Containerfile",
     "deploy/systemd/ilmar.service",
