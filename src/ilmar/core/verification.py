@@ -45,6 +45,7 @@ from ilmar.domain.execution import Execution, ExecutionState
 from ilmar.domain.ledger import Fence
 from ilmar.domain.safety_controls import touched
 from ilmar.domain.verification import (
+    STANDARDS_CHECK,
     AgentReport,
     CheckClass,
     CheckEvidence,
@@ -131,6 +132,9 @@ class Verifier:
         verdict = _early_verdict(secrets, safety, ci_changed)
         if verdict is None:
             checks += self._run_candidate_checks(execution, repository, candidate, owner, run)
+            checks, reasons = self._judge_standards_on_base(
+                execution, repository, candidate, owner, run, checks, reasons
+            )
             verdict = _verdict_after_checks(checks, reasons)
         record = EvidenceRecord(
             execution_id=execution.id,
@@ -280,6 +284,42 @@ class Verifier:
                 revision=candidate.revision,
             )
         return results
+
+    def _judge_standards_on_base(
+        self,
+        execution: Execution,
+        repository: RepositoryRef,
+        candidate: CandidateRevision,
+        owner: ResourceOwner,
+        run: int,
+        checks: list[CheckEvidence],
+        reasons: list[str],
+    ) -> tuple[list[CheckEvidence], list[str]]:
+        """ADR-0056 §6: a failed standards check is judged against the base revision, run in a
+        sandbox of its own. That happens only when the standards check failed normally and no
+        other required check failed; otherwise the checks and reasons come back unchanged."""
+        base_command = self._policy.base_check()
+        index = next((i for i, c in enumerate(checks) if c.name == STANDARDS_CHECK), None)
+        if base_command is None or index is None:
+            return checks, reasons
+        standards = checks[index]
+        failed_normally = standards.exit_code not in (None, 0) and not standards.timed_out
+        others_failed = any(c.required and not c.passed for i, c in enumerate(checks) if i != index)
+        if not failed_normally or others_failed:
+            return checks, reasons
+        (base,) = self._run_job(
+            execution,
+            repository,
+            owner,
+            run,
+            base_command.job,
+            (base_command,),
+            revision=candidate.base_revision,
+        )
+        judged, reason = _judged_by_base(standards, base)
+        base_evidence = replace(base, name=f"{STANDARDS_CHECK} (base)")
+        judged_checks = [*checks[:index], judged, *checks[index + 1 :], base_evidence]
+        return judged_checks, [*reasons, reason] if reason else reasons
 
     def _run_job(
         self,
