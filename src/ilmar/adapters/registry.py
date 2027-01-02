@@ -29,7 +29,7 @@ import stat
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, cast
 
 from ilmar.adapters.credentials import read_credentials
 from ilmar.adapters.options import Options, Secrets
@@ -98,6 +98,13 @@ class Plan:
 
 Parser = Callable[[Options, BuildContext], Plan]
 
+
+class StoreReader(ExecutionStore, Protocol):
+    """An execution store that was opened for reading only. Its reader closes it."""
+
+    def close(self) -> None: ...
+
+
 _PORTS: Mapping[str, type] = {
     "task_provider": TaskProvider,
     "source_control": SourceControlProvider,
@@ -140,7 +147,7 @@ class Registry:
         parser = getattr(module, attribute, None)
         if not callable(parser):
             raise ConfigError(f"[adapters.{port}] kind '{kind}': {reference} is not a parser")
-        return parser  # type: ignore[no-any-return]
+        return cast(Parser, parser)
 
 
 DEFAULT_REGISTRY = Registry(
@@ -195,7 +202,7 @@ def plan(config: IlmarConfig, *, registry: Registry = DEFAULT_REGISTRY) -> Bluep
 
 def event_reader(
     config: IlmarConfig, *, registry: Registry = DEFAULT_REGISTRY
-) -> Callable[[], object]:
+) -> Callable[[], StoreReader]:
     """How to open ``config``'s execution store read-only. Only that adapter's options
     are planned, so reading events needs nothing else from the host (no container
     runtime, no agent, no secret). Raises ``ConfigError`` for a store kind that
@@ -216,7 +223,7 @@ def event_reader(
         raise ConfigError(
             f"[adapters.{port}] kind '{adapter.kind}' keeps no event log that can be read here"
         )
-    return store_plan.read_only
+    return cast(Callable[[], StoreReader], store_plan.read_only)
 
 
 def store_writer(
@@ -311,21 +318,23 @@ def build(
                 error.add_note(secrets.redact(note))
         raise
     provider = blueprint.target.repository.provider
-    if created["source_control"].name != provider:  # type: ignore[attr-defined]
+    source_control = cast(SourceControlProvider, created["source_control"])
+    if source_control.name != provider:
         close_all(list(reversed(closers)))
         raise ConfigError(
             "[adapters.source_control] the adapter's name does not match the provider "
             f"'{provider}' of its target repository"
         )
     context = blueprint.context
+    # _check_port has checked that each adapter is what its port needs.
     return Components(
         instance_id=context.instance_id,
         layout=context.layout,
-        task_provider=created["task_provider"],  # type: ignore[arg-type]
-        source_control=created["source_control"],  # type: ignore[arg-type]
-        container_runtime=created["container_runtime"],  # type: ignore[arg-type]
-        agent_runner=created["agent_runner"],  # type: ignore[arg-type]
-        execution_store=created["execution_store"],  # type: ignore[arg-type]
+        task_provider=cast(TaskProvider, created["task_provider"]),
+        source_control=source_control,
+        container_runtime=cast(ContainerRuntime, created["container_runtime"]),
+        agent_runner=cast(AgentRunner, created["agent_runner"]),
+        execution_store=cast(ExecutionStore, created["execution_store"]),
         agent_sandbox=blueprint.agent_sandbox,
         target=blueprint.target,
         verification=context.verification,
