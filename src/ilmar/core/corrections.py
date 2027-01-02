@@ -385,7 +385,7 @@ def _store_allows(
     return (
         _is_newest_succeeded(execution, runs)
         and _is_idle(store, execution.task, runs, needs_attention)
-        and _within_limit(runs, limit) == within
+        and _within_limit(store, runs, limit) == within
         and not _any_refused(store, runs)
     )
 
@@ -416,14 +416,17 @@ def _is_idle(
     return not any(needs_attention(store, run) for run in runs)
 
 
-def _within_limit(runs: Sequence[Execution], limit: int) -> bool:
+def _within_limit(store: ExecutionStore, runs: Sequence[Execution], limit: int) -> bool:
     """Fewer than ``limit`` executions, failed or cancelled ones too, are newer than the
-    task's first ``SUCCEEDED`` one."""
+    task's first ``SUCCEEDED`` one, and than the last one a person released with the retry
+    label (ADR-0052)."""
     succeeded = _succeeded(runs)
     if not succeeded:
         return False
-    first = _age(succeeded[0])
-    return sum(1 for run in runs if _age(run) > first) < limit
+    kind = EventType.EXECUTION_RETRY_REQUESTED
+    released = [_age(r) for r in runs if store.events(execution_id=r.id, types=(kind,))]
+    start = max([_age(succeeded[0]), *released])
+    return sum(1 for run in runs if _age(run) > start) < limit
 
 
 def _any_refused(store: ExecutionStore, runs: Sequence[Execution]) -> bool:

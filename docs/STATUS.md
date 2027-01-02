@@ -50,6 +50,7 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#388, ADR-0052 amendment): the retry label also works on a task whose automatic corrections failed; Ilmar corrects the same open change request again, up to `max_corrections` runs per label.
 - 2027-01-02 (#384): a GitHub connection that is closed or cut off without an answer is `ProviderUnavailableError`, so the loop waits and asks again instead of ending with a traceback.
 - 2027-01-02 (#373, #262, ADR-0056 §6): a failed `standards` check is judged on the base revision; if the base fails too, the change is published for review (`older-code:`) instead of rejected.
 - 2027-01-02 (#98, ADR-0053): an import in an existing test that only gains names no longer makes a pull request

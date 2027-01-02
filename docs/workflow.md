@@ -54,7 +54,7 @@ protocol: at the start of each session, compare the plan with GitHub, and fix
   `status:in-progress` and any assignee as "claimed by someone else" and never
   adds or removes `status:in-progress` (ADR-0013). Labels carry no
   provenance, so each side only writes its own label.
-- `ilmar:retry`: a person asks Ilmar to try a failed task again (ADR-0052).
+- `ilmar:retry`: a person asks Ilmar to try a failed task again (ADR-0052). On a task whose automatic corrections failed, Ilmar goes on with the same pull request.
   Ilmar removes it and starts one new execution. Sessions do not add it unless
   the maintainer asks: it starts a paid run.
 

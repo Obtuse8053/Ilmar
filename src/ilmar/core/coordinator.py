@@ -30,7 +30,7 @@ from __future__ import annotations
 import enum
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import partial
@@ -904,13 +904,34 @@ class Coordinator:
                 otherwise.add(execution.task)
         return failed, otherwise
 
+    def _failed_corrections(self, failed: Mapping[TaskRef, list[Execution]]) -> set[TaskRef]:
+        """The tasks of ``failed`` with an open change request: a failed execution of such a
+        task was a correction. None without corrections allowed, and none that needs
+        attention."""
+        if self._max_corrections <= 0:
+            return set()
+        open_requests = {
+            r.execution_id
+            for r in self._store.resources(statuses={ResourceStatus.ACTIVE})
+            if r.kind is ResourceKind.CHANGE_REQUEST
+        }
+        published = self._store.list_in_states({S.SUCCEEDED})
+        return {
+            e.task
+            for e in published
+            if e.id in open_requests
+            and e.task in failed
+            and not any(needs_attention(self._store, f) for f in failed[e.task])
+        }
+
     def take_retry_requests(
         self, problems: list[WorkerResult], *, not_now: frozenset[TaskRef] = frozenset()
     ) -> None:
         """ADR-0052: for a task that only failed executions hold back, take the
-        retry label off the tracker, then record the release it asks for."""
+        retry label off the tracker, then record the release it asks for. This also covers
+        a task whose open change request a failed correction left behind."""
         failed, otherwise = self._held_back()
-        waiting = failed.keys() - otherwise - not_now
+        waiting = (failed.keys() - otherwise | self._failed_corrections(failed)) - not_now
         if not waiting:
             return
         for task in sorted(self._c.task_provider.list_eligible(), key=lambda t: t.ref.key):
