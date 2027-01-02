@@ -16,6 +16,8 @@ always waits for the maintainer. Whatever it cannot tell counts as a reason to w
 from __future__ import annotations
 
 import argparse
+import ast
+import itertools
 import json
 import os
 import re
@@ -109,6 +111,9 @@ _TASK = re.compile(
 _SILENCER = re.compile(
     r"#\s*(?:noqa\b|type:\s*ignore|(?:ruff|flake8|mypy)\s*:)|\bno_type_check\b", re.IGNORECASE
 )
+# GitHub names the function or class above a change in the hunk's header. At the top of a
+# file there is none.
+_TOP_OF_FILE = re.compile(r"@@ -[\d,]+ \+[\d,]+ @@")
 _PER_PAGE = 100
 _MAX_PAGES = 30
 _SHOWN = 5
@@ -137,7 +142,9 @@ def is_listed(path: str) -> bool:
 
 
 def edits_a_test(file: Mapping[str, Any]) -> bool:
-    """Whether an existing line in ``tests/`` may have been changed or removed."""
+    """Whether an existing line in ``tests/`` may have been changed or removed. An import at
+    the top of a file that only gains names does not count: new tests need it, and it
+    weakens none."""
     if not any(path.startswith("tests/") for path in paths_of(file)):
         return False
     status = file.get("status")
@@ -146,9 +153,56 @@ def edits_a_test(file: Mapping[str, Any]) -> bool:
     if status == "renamed":
         return str(file.get("previous_filename") or "tests/").startswith("tests/")
     # A binary file or a mode change counts no lines, so it is not an addition.
-    return not (
-        status == "modified" and file.get("deletions") == 0 and (file.get("additions") or 0) > 0
-    )
+    if status != "modified" or not file.get("additions"):
+        return True
+    return file.get("deletions") != 0 and not only_adds_imports(file)
+
+
+def only_adds_imports(file: Mapping[str, Any]) -> bool:
+    """Whether each line that is gone was an import at the top of a Python file, and what
+    stands in its place are imports that still have every name it had."""
+    lines = str(file.get("patch") or "").split("\n")
+    shown = tuple(sum(line.startswith(sign) for line in lines) for sign in "+-")
+    # GitHub leaves out the patch of a large file: then nobody has seen the lines.
+    if shown != (file.get("additions"), file.get("deletions")):
+        return False
+    return str(file.get("filename")).endswith(".py") and all(map(_keeps_imports, _replaced(lines)))
+
+
+def _replaced(lines: Sequence[str]) -> list[tuple[bool, str, str]]:
+    """Each run of changed lines where some are gone: whether it is at the top of the
+    file, the lines that are gone, and the new ones."""
+    found = []
+    top = False
+    for changed, run in itertools.groupby(lines, lambda line: line[:1] in ("+", "-")):
+        block = list(run)
+        if changed:
+            old, new = ("\n".join(x[1:] for x in block if x[0] == sign) for sign in "-+")
+            found += [(top, old, new)] if any(x[0] == "-" for x in block) else []
+        for header in (line for line in block if line.startswith("@@")):
+            top = _TOP_OF_FILE.fullmatch(header.rstrip()) is not None
+    return found
+
+
+def _keeps_imports(change: tuple[bool, str, str]) -> bool:
+    top, old, new = change
+    before, after = _imports(old), _imports(new)
+    return bool(top and before and after and before <= after)
+
+
+def _imports(text: str) -> frozenset[tuple[str | None, str, str | None]] | None:
+    """What ``text`` imports: module, name and alias. ``None`` if it is anything else too."""
+    try:
+        body = ast.parse(text).body
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    found = set()
+    for node in body:
+        if not isinstance(node, ast.Import | ast.ImportFrom):
+            return None
+        module = None if isinstance(node, ast.Import) else "." * node.level + (node.module or "")
+        found |= {(module, name.name, name.asname) for name in node.names}
+    return frozenset(found)
 
 
 def silences_a_check(file: Mapping[str, Any]) -> bool:

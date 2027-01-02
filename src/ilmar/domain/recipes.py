@@ -10,7 +10,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ilmar.domain.verification import VerificationCommand
+from ilmar.domain.verification import STANDARDS_CHECK, VerificationCommand
+from ilmar.domain.workspace import STANDARDS_MOUNT
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +40,12 @@ class Recipe:
 _RUST_LIB = "pub const VERSION: u32 = 1;\n"
 _RUST_MAIN = 'fn main() {\n    println!("{}", sample::VERSION);\n}\n'
 _RUST_TEST = "#[test]\nfn version() {\n    assert_eq!(sample::VERSION, 1);\n}\n"
+# One if for each of 1 to 8: the sample for the standards check.
+_RUST_MANY = (
+    "pub fn many(a: u32) -> u32 {\n    let mut total = 0;\n"
+    + "".join(f"    if a > {n} {{\n        total += 1;\n    }}\n" for n in range(1, 9))
+    + "    total\n}\n"
+)
 
 RUST = Recipe(
     name="rust",
@@ -54,6 +61,13 @@ RUST = Recipe(
             "clippy",
             ("cargo", "clippy", "--workspace", "--all-targets", "--offline", "--locked", "--",
              "-D", "warnings"),
+            900.0,
+        ),
+        VerificationCommand(
+            STANDARDS_CHECK,
+            ("env", f"CLIPPY_CONF_DIR={STANDARDS_MOUNT / 'rust'}", "cargo", "clippy",
+             "--workspace", "--all-targets", "--offline", "--locked", "--",
+             "-D", "clippy::cognitive_complexity", "-D", "clippy::too_many_lines"),
             900.0,
         ),
         VerificationCommand(
@@ -77,6 +91,7 @@ RUST = Recipe(
             "src/lib.rs": _RUST_LIB + "\npub fn one() -> u32 {\n    return 1;\n}\n",
         },
         "tests": {"tests/version.rs": _RUST_TEST.replace(", 1)", ", 2)")},
+        STANDARDS_CHECK: {"src/lib.rs": _RUST_LIB + "\n" + _RUST_MANY},
     },
 )  # fmt: skip
 

@@ -50,6 +50,8 @@ What stays in force:
 
 ## Change log
 
+- 2027-01-02 (#98, ADR-0053): an import in an existing test that only gains names no longer makes a pull request
+  wait for the maintainer; any other change to a line of an existing test still does.
 - 2027-01-02 (#337, #262, ADR-0056 §4): a sandbox can be given a read-only standards folder (`ContainerSpec.standards_folder`, mounted at `/opt/ilmar-standards`); nothing uses it yet.
 - 2027-01-02 (#363, #262, ADR-0056 §3): `ilmar project prepare` writes `recipe` and `toolchain` into the
   configuration instead of copied checks; the summary lists the recipe's checks and says that later versions are approved too.
@@ -846,3 +848,4 @@ What stays in force:
   with milestones and labels. Started #2.
 - 2027-01-01: #318: when GitHub cannot answer (no answer, 5xx, 429, a rate-limit 403), `ProviderUnavailableError` is raised; the loop runs no pass, waits 60 s doubling to 15 min (never below `poll_interval`) and checks again, and a failed claim or label read reports WAITING. Other refusals are unchanged (ADR-0041 unchanged).
 - 2027-01-01: #319: `GitHubClient` remembers GET answers that have an `ETag` (at most 100, least recently used out, in memory, one client) and sends `If-None-Match`; a `304` returns the remembered answer, so GitHub is still asked every time and the answer does not count against the rate limit (ADR-0026 §2 allows ETags; no ADR changed).
+- 2027-01-02: #371: the Rust recipe gets the check `standards`, which runs clippy with Ilmar's own limits (`-D clippy::cognitive_complexity -D clippy::too_many_lines`) from the read-only `/opt/ilmar-standards/rust`; part of #262.

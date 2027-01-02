@@ -47,7 +47,13 @@ def test_every_file_is_used_and_the_text_stays_short() -> None:
         for path in FOLDER.rglob("*")
         if path.is_file() and ".ruff_cache" not in path.relative_to(FOLDER).parts
     }
-    assert files == {GENERAL, "rules.toml", "python/ruff.toml", *LANGUAGES.values()}
+    assert files == {
+        GENERAL,
+        "rules.toml",
+        "python/ruff.toml",
+        "rust/clippy.toml",
+        *LANGUAGES.values(),
+    }
     for tool in LANGUAGES:
         assert len(standards([VerificationCommand("check", (tool,), 60.0)])) < 4000
 

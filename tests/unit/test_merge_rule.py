@@ -265,6 +265,76 @@ def test_existing_tests(file: dict[str, Any], edits: bool) -> None:
     assert edits_a_test(file) is edits
 
 
+def edited(old: str, new: str, *, below: str = "", **more: Any) -> dict[str, Any]:
+    """An existing test file where ``new`` stands in the place of ``old``."""
+    gone, added = old.split("\n") if old else [], new.split("\n") if new else []
+    lines = [f"@@ -1,9 +1,9 @@{below}", " import re", *(f"-{x}" for x in gone)]
+    lines += [*(f"+{x}" for x in added), " "]
+    counts = {"additions": len(added), "deletions": len(gone), "patch": "\n".join(lines)}
+    return changed("tests/unit/test_a.py", **{**counts, **more})
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("from a import b", "from a import b, c"),
+        ("from a import b, c", "from a import (\n    b,\n    c,\n    d,\n)"),
+        ("from a import (\n    b,\n)", "from a import b, c"),
+        ("from a import b as x", "import os\nfrom a import b as x, c"),
+        ("from .a import b\nimport os", "import os\nfrom .a import b, c"),
+    ],
+)
+def test_an_import_that_only_gains_names_would_merge(github: GitHub, old: str, new: str) -> None:
+    github.files = [edited(old, new)]
+    assert github.reasons() == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("from a import b, c", "from a import b"),  # a name is gone
+        ("from a import b", ""),
+        ("from a import b", "from x import b, c"),  # the same name from elsewhere
+        ("from a import b", "from .a import b, c"),
+        ("from a import b", "from a import c as b"),
+        ("from a import b as x", "from a import b, x"),
+        ("import a", "from a import a"),
+        ("from a import b", "from a import b, c\nb = None"),  # more than an import
+        ("from a import b", "from a import b, c; b = None"),
+        ("from a import b\nlimit = 8", "from a import b, c\nlimit = 9"),
+        ("assert f() == 1", "assert f() == 2"),
+        ("# a comment", "import os"),
+        ("    b,", "    b, c,"),  # one line of an import: it cannot be told
+        ("    from a import b", "    from a import b, c"),  # inside a function
+    ],
+)
+def test_any_other_change_to_a_line_of_a_test_waits(github: GitHub, old: str, new: str) -> None:
+    github.files = [edited(old, new)]
+    assert github.reasons() == ["changes existing tests: `tests/unit/test_a.py`"]
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        {"below": " def test_a() -> None:"},  # text inside a test can look like an import
+        {"patch": None},
+        {"additions": 2},  # GitHub did not show every line
+        {"deletions": 2},
+        {"filename": "tests/unit/data.txt"},
+        {"status": "renamed", "previous_filename": "tests/unit/test_b.py"},
+    ],
+)
+def test_an_import_that_cannot_be_judged_waits(more: dict[str, Any]) -> None:
+    assert not edits_a_test(edited("from a import b", "from a import b, c"))
+    assert edits_a_test(edited("from a import b", "from a import b, c", **more))
+
+
+def test_one_other_line_makes_a_change_of_imports_wait() -> None:
+    file = edited("from a import b", "from a import b, c")
+    second = "\n@@ -9,2 +9,2 @@ def test_a() -> None:\n x = 1\n-assert x == 1\n+assert x"
+    assert edits_a_test({**file, "additions": 2, "deletions": 2, "patch": file["patch"] + second})
+
+
 def test_a_changed_test_waits(github: GitHub) -> None:
     github.files.append(changed("tests/unit/test_worker.py"))
     assert github.reasons() == ["changes existing tests: `tests/unit/test_worker.py`"]

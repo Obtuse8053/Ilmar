@@ -11,9 +11,13 @@ from typing import Any
 
 import pytest
 
+from ilmar.domain import recipes
+from ilmar.domain.verification import STANDARDS_CHECK
+
 FOLDER = Path(__file__).resolve().parents[2] / "src" / "ilmar" / "standards"
 KINDS = ("rules", "instruction", "reason")
 PYTHON = "python"
+RUST = "rust"
 
 Rules = dict[str, Any]
 Ruff = dict[str, Any]
@@ -91,6 +95,21 @@ def python_problems(rules: Rules, ruff: Ruff) -> list[str]:
     if len(pairs) != len(expected) or dict(pairs) != expected:
         found.append(f"limits {pairs} are not {expected}")
     return found
+
+
+def rust_limits(rules: Rules) -> list[tuple[str, Any]]:
+    """The Rust limits of all entries, as (name, value) pairs."""
+    pairs: list[tuple[str, Any]] = []
+    for entry in rules.values():
+        pairs.extend(entry.get(RUST, {}).get("limits", {}).items())
+    return pairs
+
+
+def rust_problems(rules: Rules, clippy: dict[str, Any]) -> list[str]:
+    pairs = rust_limits(rules)
+    if len(pairs) != len(clippy) or dict(pairs) != clippy:
+        return [f"rust limits {pairs} are not the clippy limits {clippy}"]
+    return []
 
 
 def problems(
@@ -183,3 +202,75 @@ def test_a_broken_rule_fails(change: Change, fragment: str) -> None:
     change(rules, ruff)
     found = problems(rules, ruff, folders, general, parts)
     assert any(fragment in problem for problem in found), found
+
+
+def rust_sample() -> tuple[Rules, dict[str, Any]]:
+    rules: Rules = {
+        "small": {
+            "purpose": "Small.",
+            "rust": {
+                "rules": ["clippy::too_many_lines"],
+                "limits": {"too-many-lines-threshold": 60, "cognitive-complexity-threshold": 8},
+            },
+        },
+    }
+    clippy: dict[str, Any] = {"cognitive-complexity-threshold": 8, "too-many-lines-threshold": 60}
+    return rules, clippy
+
+
+def test_the_rust_limits_are_the_clippy_limits() -> None:
+    assert rust_problems(load("rules.toml"), load("rust/clippy.toml")) == []
+
+
+def test_the_rust_sample_is_valid() -> None:
+    assert rust_problems(*rust_sample()) == []
+
+
+@pytest.mark.parametrize(
+    ("change", "fragment"),
+    [
+        (lambda r, c: c.pop("too-many-lines-threshold"), "not the clippy"),
+        (
+            lambda r, c: r["small"]["rust"]["limits"].pop("too-many-lines-threshold"),
+            "not the clippy",
+        ),
+        (lambda r, c: c.update({"too-many-lines-threshold": 50}), "not the clippy"),
+        (
+            lambda r, c: r["small"]["rust"]["limits"].update({"cognitive-complexity-threshold": 9}),
+            "not the clippy",
+        ),
+        (
+            lambda r, c: r.update(
+                other={"purpose": "Other.", "rust": {"limits": {"too-many-lines-threshold": 60}}}
+            ),
+            "not the clippy",
+        ),
+    ],
+)
+def test_a_broken_rust_limit_fails(
+    change: Callable[[Rules, dict[str, Any]], object], fragment: str
+) -> None:
+    rules, clippy = rust_sample()
+    change(rules, clippy)
+    found = rust_problems(rules, clippy)
+    assert any(fragment in problem for problem in found), found
+
+
+def rust_limited_rules(rules: Rules) -> set[str]:
+    """The Rust rules of the entries that have limits."""
+    found: set[str] = set()
+    for entry in rules.values():
+        table = entry.get(RUST, {})
+        if table.get("limits"):
+            found.update(table.get("rules", []))
+    return found
+
+
+def turned_on(argv: tuple[str, ...]) -> set[str]:
+    """The lint names that the command turns on with -D."""
+    return {argv[i + 1] for i, arg in enumerate(argv[:-1]) if arg == "-D"}
+
+
+def test_the_standards_check_turns_on_the_rust_rules_that_have_limits() -> None:
+    (check,) = [c for c in recipes.RUST.checks if c.name == STANDARDS_CHECK]
+    assert turned_on(check.argv) == rust_limited_rules(load("rules.toml"))

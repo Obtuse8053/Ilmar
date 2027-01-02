@@ -168,3 +168,16 @@ the merge rule would have held it anyway. So a task that needed one line in
 holds the last check that refuses a change to CI configuration. A refactoring of it (#309)
 merged by itself, because the file was not listed. That change was correct, but a mistake in
 this file could remove the check, so a change to it now waits for the maintainer.
+
+### 2027-01-02: an import that only gains names (#98)
+
+A change to an existing line of a test waits, so that Ilmar cannot make a test pass by
+weakening it. But new tests often need another name from a module that the file already
+imports. Of Ilmar's 54 pull requests so far, 12 changed a line of an existing test, and in 5
+of them it was only such an import.
+
+- **Such a line no longer makes a change wait**, when it is at the top of a Python file and
+  everything that stands in its place are imports that still have each name it had, from the
+  same module and under the same alias.
+- **Everything else still waits:** any other line, a name that is gone or comes from elsewhere,
+  and whatever GitHub does not show in full.
